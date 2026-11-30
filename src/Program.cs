@@ -21,7 +21,7 @@ namespace PcActivityMonitor
 
     internal static class Program
     {
-        public const string AppVersion = "2.0.0";
+        public const string AppVersion = "3.0.0";
 
         [STAThread]
         private static int Main(string[] args)
@@ -111,7 +111,7 @@ namespace PcActivityMonitor
 
             if (showVersion)
             {
-                WriteCliOutput("PcActivityMonitor " + AppVersion);
+                WriteCliOutput(BrandAsset.AppName + " " + AppVersion);
                 return 0;
             }
 
@@ -136,11 +136,11 @@ namespace PcActivityMonitor
         private static string BuildHelpText()
         {
             var sb = new StringBuilder();
-            sb.AppendLine("电脑活动监控 (PcActivityMonitor " + AppVersion + ")");
-            sb.AppendLine("用法: PcActivityMonitor.exe [选项]");
+            sb.AppendLine(BrandAsset.AppName + " (" + AppVersion + ") - " + BrandAsset.AppSubtitle);
+            sb.AppendLine("用法: Kora.exe [选项]");
             sb.AppendLine();
             sb.AppendLine("选项:");
-            sb.AppendLine("  --tab <0|1|2|3>         启动后打开指定页面 (0 首页 | 1 USB 拓扑 | 2 后台进程 | 3 活动记录)");
+            sb.AppendLine("  --tab <0|1|2|3|4|5|6>   启动后打开指定页面 (0 首页 | 1 硬件与电源 | 2 USB 拓扑 | 3 后台进程 | 4 剪贴板 | 5 活动记录 | 6 时间分布)");
             sb.AppendLine("  --size <宽x高>          指定初始窗口逻辑尺寸，例如 --size 1320x820");
             sb.AppendLine("  --theme <light|dark>    指定初始主题 (默认 light)");
             sb.AppendLine("  --select-device         首页加载完成后自动选中首个外设");

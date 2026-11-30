@@ -1,0 +1,758 @@
+using System;
+using System.Collections.Generic;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Windows.Forms;
+
+namespace PcActivityMonitor
+{
+    /// <summary>
+    /// 21st.dev Plan 1 (Dashboard 10 #1604 + Feature 08 #26797 + Grid Beam #18024 + Spotlight #1652/#47560)
+    /// Native 60fps GDI+ Kinetic Lattice & Visual Effects Engine.
+    /// </summary>
+    internal sealed class PointerSpotlightTracker
+    {
+        private readonly SpringValue _x = new SpringValue(0f, 260f, 30f);
+        private readonly SpringValue _y = new SpringValue(0f, 260f, 30f);
+        private readonly TweenValue _alpha = new TweenValue(0f, 0.24f, CubicBezier.EaseOutStrong);
+        private bool _inside;
+        private bool _hasPos;
+
+        public bool IsInside { get { return _inside; } }
+        public float X { get { return _x.Value; } }
+        public float Y { get { return _y.Value; } }
+        public float Alpha { get { return _alpha.Value; } }
+        public bool IsActive { get { return _alpha.Value > 0.005f || _alpha.IsActive || !_x.IsSettled || !_y.IsSettled; } }
+
+        public void OnMove(Point pt)
+        {
+            if (!_hasPos || _alpha.Value <= 0.02f)
+            {
+                _x.Snap(pt.X);
+                _y.Snap(pt.Y);
+                _hasPos = true;
+            }
+            else
+            {
+                _x.Target = pt.X;
+                _y.Target = pt.Y;
+            }
+
+            if (!_inside)
+            {
+                _inside = true;
+                _alpha.AnimateTo(1f, 0.20f, CubicBezier.EaseOutStrong);
+            }
+            else if (_alpha.Target < 0.99f)
+            {
+                _alpha.AnimateTo(1f, 0.20f, CubicBezier.EaseOutStrong);
+            }
+            AnimationScheduler.Wake();
+        }
+
+        public void OnLeave()
+        {
+            _inside = false;
+            if (_alpha.Target > 0f || _alpha.Value > 0.005f)
+            {
+                _alpha.AnimateTo(0f, 0.26f, CubicBezier.EaseOutStrong);
+                AnimationScheduler.Wake();
+            }
+        }
+
+        public void Reset()
+        {
+            _inside = false;
+            _hasPos = false;
+            _alpha.Snap(0f);
+        }
+
+        public bool Step(float dt)
+        {
+            bool a = _x.Step(dt);
+            bool b = _y.Step(dt);
+            bool c = _alpha.Step(dt);
+            if (!c && !_inside && _alpha.Value <= 0.005f)
+            {
+                _hasPos = false;
+            }
+            return a || b || c;
+        }
+    }
+
+    internal sealed class PulseWaveList
+    {
+        private sealed class Wave
+        {
+            public float X;
+            public float Y;
+            public float Elapsed;
+            public float Duration;
+            public float MaxRadius;
+            public Color Color;
+        }
+
+        private readonly List<Wave> _waves = new List<Wave>();
+
+        public bool HasActive { get { return _waves.Count > 0; } }
+
+        public void Spawn(float x, float y, float maxRadius, Color color, float durationSeconds = 0.56f)
+        {
+            if (_waves.Count >= 6) _waves.RemoveAt(0);
+            _waves.Add(new Wave
+            {
+                X = x,
+                Y = y,
+                Elapsed = 0f,
+                Duration = durationSeconds > 0.08f ? durationSeconds : 0.45f,
+                MaxRadius = Math.Max(Theme.Sf(24f), maxRadius),
+                Color = color
+            });
+            AnimationScheduler.Wake();
+        }
+
+        public void Clear()
+        {
+            _waves.Clear();
+        }
+
+        public bool Step(float dt)
+        {
+            if (_waves.Count == 0) return false;
+            for (int i = _waves.Count - 1; i >= 0; i--)
+            {
+                _waves[i].Elapsed += dt;
+                if (_waves[i].Elapsed >= _waves[i].Duration)
+                {
+                    _waves.RemoveAt(i);
+                }
+            }
+            return _waves.Count > 0;
+        }
+
+        public void Draw(Graphics g, RectangleF clipRect)
+        {
+            if (_waves.Count == 0 || clipRect.Width <= 1f || clipRect.Height <= 1f) return;
+            GraphicsState st = g.Save();
+            try
+            {
+                g.SetClip(clipRect, CombineMode.Intersect);
+                for (int i = 0; i < _waves.Count; i++)
+                {
+                    Wave w = _waves[i];
+                    float t = Math.Max(0f, Math.Min(1f, w.Elapsed / w.Duration));
+                    float eased = CubicBezier.EaseOutStrong(t);
+                    float r = Math.Max(2f, eased * w.MaxRadius);
+                    float fade = (1f - t) * (1f - t);
+
+                    int ringAlpha = (int)Math.Round((Theme.IsDark ? 155f : 120f) * fade);
+                    int fillAlpha = (int)Math.Round((Theme.IsDark ? 26f : 18f) * fade);
+                    if (ringAlpha <= 2) continue;
+
+                    var ellipse = new RectangleF(w.X - r, w.Y - r, r * 2f, r * 2f);
+                    if (fillAlpha > 1)
+                    {
+                        using (var path = new GraphicsPath())
+                        {
+                            path.AddEllipse(ellipse);
+                            using (var pgb = new PathGradientBrush(path))
+                            {
+                                pgb.CenterPoint = new PointF(w.X, w.Y);
+                                pgb.CenterColor = Color.FromArgb(0, w.Color);
+                                pgb.SurroundColors = new Color[] { Color.FromArgb(fillAlpha, w.Color) };
+                                g.FillEllipse(pgb, ellipse);
+                            }
+                        }
+                    }
+
+                    using (var pen = new Pen(Color.FromArgb(ringAlpha, w.Color), Theme.Sf(1.4f)))
+                    {
+                        g.DrawEllipse(pen, ellipse);
+                    }
+                }
+            }
+            finally
+            {
+                g.Restore(st);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Faithful C# GDI+ port of 21st.dev cult-ui/grid-beam (#18024) tuned to Kora Cobalt + Silver architectural rails.
+    /// Sends soft glowing light beams along horizontal & vertical lattice seams with Gaussian intersection flares.
+    /// </summary>
+    internal sealed class GridBeamField
+    {
+        private float _elapsed;
+        private float _burstTimer;
+        private float _burstDuration = 0.72f;
+        private float _burstBoost;
+
+        public float Elapsed { get { return _elapsed; } }
+
+        public void TriggerBurst(float boost = 1.0f)
+        {
+            _burstTimer = _burstDuration;
+            _burstBoost = Math.Max(_burstBoost, Math.Min(1.6f, boost));
+            AnimationScheduler.Wake();
+        }
+
+        public bool Step(float dt)
+        {
+            float speedMul = 1f;
+            if (_burstTimer > 0f)
+            {
+                _burstTimer = Math.Max(0f, _burstTimer - dt);
+                float bt = _burstTimer / _burstDuration;
+                speedMul = 1f + _burstBoost * bt * 1.15f;
+                if (_burstTimer <= 0f) _burstBoost = 0f;
+            }
+            _elapsed += dt * speedMul;
+            if (_elapsed > 3600f) _elapsed -= 3600f;
+            return true;
+        }
+
+        public float BurstStrength
+        {
+            get
+            {
+                if (_burstTimer <= 0f || _burstDuration <= 0.001f) return 0f;
+                float bt = _burstTimer / _burstDuration;
+                return bt * bt * _burstBoost;
+            }
+        }
+
+        private static float Gaussian(float x, float sigma)
+        {
+            return (float)Math.Exp(-(x * x) / (2f * sigma * sigma));
+        }
+
+        /// <summary>
+        /// Draws traveling horizontal and vertical beams along explicit lattice divider coordinates,
+        /// plus Gaussian spark flares wherever an H-beam and V-beam cross a junction.
+        /// </summary>
+        public void DrawBeamsOnLines(Graphics g, RectangleF area, float[] hLines, float[] vLines, float strength = 1.0f)
+        {
+            if (area.Width < 24f || area.Height < 24f) return;
+
+            float elapsed = _elapsed;
+            float duration = 5.4f;
+            float breathe = 0.86f + 0.22f * (float)Math.Sin(elapsed * 1.45f) + 0.09f * (float)Math.Sin(elapsed * 2.35f);
+            float gs = Math.Min(1.55f, strength * (1f + BurstStrength * 0.65f));
+
+            Color primary = Theme.Accent;
+            Color bright = Theme.AccentBright;
+            Color secondary = Theme.IsDark ? Color.FromArgb(148, 163, 184) : Color.FromArgb(71, 85, 105);
+
+            float[] hPos = hLines != null ? new float[hLines.Length] : null;
+            float[] vPos = vLines != null ? new float[vLines.Length] : null;
+
+            GraphicsState st = g.Save();
+            try
+            {
+                g.SetClip(area, CombineMode.Intersect);
+
+                // Horizontal seam beams
+                if (hLines != null)
+                {
+                    float coreLen = Math.Max(Theme.Sf(56f), Math.Min(Theme.Sf(170f), area.Width * 0.24f)) * breathe;
+                    float bloomH = Theme.Sf(3.8f);
+                    for (int r = 0; r < hLines.Length; r++)
+                    {
+                        float y = hLines[r];
+                        if (y < area.Top - 2f || y > area.Bottom + 2f) continue;
+
+                        float speed = 1f + (r % 3) * 0.14f;
+                        float offset = r * 0.27f + (r % 2) * 0.37f;
+                        float t = ((elapsed * speed) / duration + offset) % 1f;
+                        if (r % 2 == 1) t = 1f - t;
+                        float x = area.Left + t * area.Width;
+                        hPos[r] = x;
+
+                        Color c = (r % 3 == 2) ? secondary : primary;
+                        float baseOp = (r % 3 == 2) ? (Theme.IsDark ? 0.34f : 0.24f) : (Theme.IsDark ? 0.62f : 0.42f);
+                        DrawHorizontalBeam(g, x, y, coreLen, bloomH, c, bright, baseOp * gs);
+                    }
+                }
+
+                // Vertical seam beams
+                if (vLines != null)
+                {
+                    float coreLen = Math.Max(Theme.Sf(46f), Math.Min(Theme.Sf(145f), area.Height * 0.32f)) * breathe;
+                    float bloomW = Theme.Sf(3.8f);
+                    for (int cIdx = 0; cIdx < vLines.Length; cIdx++)
+                    {
+                        float x = vLines[cIdx];
+                        if (x < area.Left - 2f || x > area.Right + 2f) continue;
+
+                        float speed = 1f + (cIdx % 3) * 0.11f;
+                        float offset = cIdx * 0.31f + (cIdx % 2) * 0.41f;
+                        float t = ((elapsed * speed) / (duration * 1.15f) + offset) % 1f;
+                        if (cIdx % 2 == 1) t = 1f - t;
+                        float y = area.Top + t * area.Height;
+                        vPos[cIdx] = y;
+
+                        Color c = (cIdx % 3 == 1) ? secondary : primary;
+                        float baseOp = (cIdx % 3 == 1) ? (Theme.IsDark ? 0.34f : 0.24f) : (Theme.IsDark ? 0.58f : 0.38f);
+                        DrawVerticalBeam(g, x, y, coreLen, bloomW, c, bright, baseOp * gs);
+                    }
+                }
+
+                // Gaussian intersection flares (cult-ui #18024 lines 473-517)
+                if (hLines != null && vLines != null)
+                {
+                    float normW = Math.Max(Theme.Sf(96f), area.Width * 0.25f);
+                    float normH = Math.Max(Theme.Sf(72f), area.Height * 0.25f);
+                    for (int r = 0; r < hLines.Length; r++)
+                    {
+                        float iy = hLines[r];
+                        float hx = hPos[r];
+                        for (int cIdx = 0; cIdx < vLines.Length; cIdx++)
+                        {
+                            float ix = vLines[cIdx];
+                            float vy = vPos[cIdx];
+
+                            float proxH = Gaussian((hx - ix) / normW, 0.28f);
+                            float proxV = Gaussian((vy - iy) / normH, 0.28f);
+                            float prox = Math.Max(proxH * proxV, Math.Max(proxH, proxV) * 0.26f);
+                            if (prox > 0.08f)
+                            {
+                                LatticeChrome.DrawCrosshair(g, ix, iy, Theme.Sf(4.5f),
+                                    Theme.LerpColor(Theme.Crosshair, bright, Math.Min(1f, prox * 1.35f)),
+                                    Theme.Sf(1.25f), Math.Min(1f, prox * gs));
+                            }
+                        }
+                    }
+                }
+            }
+            finally
+            {
+                g.Restore(st);
+            }
+        }
+
+        private static void DrawHorizontalBeam(Graphics g, float cx, float y, float halfLen, float bloomH,
+            Color baseCol, Color brightCol, float op)
+        {
+            float clampedOp = Math.Max(0f, Math.Min(1f, op));
+            if (clampedOp <= 0.02f || halfLen < 4f) return;
+
+            float x1 = cx - halfLen;
+            float x2 = cx + halfLen;
+            using (var bloomGrad = new LinearGradientBrush(new PointF(x1, y), new PointF(x2, y), Color.Transparent, Color.Transparent))
+            {
+                var bBlend = new ColorBlend(3);
+                bBlend.Positions = new float[] { 0f, 0.5f, 1f };
+                bBlend.Colors = new Color[]
+                {
+                    Color.FromArgb(0, baseCol),
+                    Color.FromArgb((int)Math.Round(64f * clampedOp), baseCol),
+                    Color.FromArgb(0, baseCol)
+                };
+                bloomGrad.InterpolationColors = bBlend;
+                using (var bloomPen = new Pen(bloomGrad, Math.Max(Theme.Sf(4.5f), bloomH * 1.4f)))
+                {
+                    g.DrawLine(bloomPen, x1, y, x2, y);
+                }
+            }
+
+            using (var lgb = new LinearGradientBrush(new PointF(x1, y), new PointF(x2, y), Color.Transparent, Color.Transparent))
+            {
+                var blend = new ColorBlend(5);
+                blend.Positions = new float[] { 0f, 0.22f, 0.50f, 0.78f, 1f };
+                blend.Colors = new Color[]
+                {
+                    Color.FromArgb(0, baseCol),
+                    Color.FromArgb((int)Math.Round(135f * clampedOp), baseCol),
+                    Color.FromArgb((int)Math.Round(245f * clampedOp), brightCol),
+                    Color.FromArgb((int)Math.Round(135f * clampedOp), baseCol),
+                    Color.FromArgb(0, baseCol)
+                };
+                lgb.InterpolationColors = blend;
+                using (var pen = new Pen(lgb, Theme.Sf(1.5f)))
+                {
+                    g.DrawLine(pen, x1, y, x2, y);
+                }
+            }
+        }
+
+        private static void DrawVerticalBeam(Graphics g, float x, float cy, float halfLen, float bloomW,
+            Color baseCol, Color brightCol, float op)
+        {
+            float clampedOp = Math.Max(0f, Math.Min(1f, op));
+            if (clampedOp <= 0.02f || halfLen < 4f) return;
+
+            float y1 = cy - halfLen;
+            float y2 = cy + halfLen;
+            using (var bloomGrad = new LinearGradientBrush(new PointF(x, y1), new PointF(x, y2), Color.Transparent, Color.Transparent))
+            {
+                var bBlend = new ColorBlend(3);
+                bBlend.Positions = new float[] { 0f, 0.5f, 1f };
+                bBlend.Colors = new Color[]
+                {
+                    Color.FromArgb(0, baseCol),
+                    Color.FromArgb((int)Math.Round(64f * clampedOp), baseCol),
+                    Color.FromArgb(0, baseCol)
+                };
+                bloomGrad.InterpolationColors = bBlend;
+                using (var bloomPen = new Pen(bloomGrad, Math.Max(Theme.Sf(4.5f), bloomW * 1.4f)))
+                {
+                    g.DrawLine(bloomPen, x, y1, x, y2);
+                }
+            }
+
+            using (var lgb = new LinearGradientBrush(new PointF(x, y1), new PointF(x, y2), Color.Transparent, Color.Transparent))
+            {
+                var blend = new ColorBlend(5);
+                blend.Positions = new float[] { 0f, 0.22f, 0.50f, 0.78f, 1f };
+                blend.Colors = new Color[]
+                {
+                    Color.FromArgb(0, baseCol),
+                    Color.FromArgb((int)Math.Round(135f * clampedOp), baseCol),
+                    Color.FromArgb((int)Math.Round(245f * clampedOp), brightCol),
+                    Color.FromArgb((int)Math.Round(135f * clampedOp), baseCol),
+                    Color.FromArgb(0, baseCol)
+                };
+                lgb.InterpolationColors = blend;
+                using (var pen = new Pen(lgb, Theme.Sf(1.5f)))
+                {
+                    g.DrawLine(pen, x, y1, x, y2);
+                }
+            }
+        }
+    }
+
+    internal static class LatticeChrome
+    {
+        /// <summary>
+        /// Draws a Dashboard 10 (#1604) architectural lattice container: crisp 1px outer border,
+        /// subtle inner highlight, optional pointer surface spotlight + border-only spotlight (#1652),
+        /// and precision corner + survey crosshairs (#26797).
+        /// </summary>
+        public static void DrawLatticeCard(
+            Graphics g,
+            Rectangle bounds,
+            Color fill,
+            Color border,
+            PointerSpotlightTracker spotlight,
+            Color spotlightColor,
+            bool active,
+            bool drawCrosshairs = true,
+            float cornerRadiusDip = 4f)
+        {
+            if (bounds.Width < 4 || bounds.Height < 4) return;
+            var rect = new RectangleF(bounds.X, bounds.Y, bounds.Width - 1f, bounds.Height - 1f);
+            float radius = Theme.Sf(cornerRadiusDip);
+
+            using (GraphicsPath path = Theme.CreateRoundedRect(rect, radius))
+            {
+                using (var bg = new SolidBrush(fill))
+                {
+                    g.FillPath(bg, path);
+                }
+
+                // Subtle top architectural sheen (#26797 / #47560)
+                if (Theme.IsDark)
+                {
+                    float sheenH = Math.Min(rect.Height * 0.42f, Theme.Sf(68f));
+                    if (sheenH > 4f)
+                    {
+                        var sheenRect = new RectangleF(rect.X, rect.Y, rect.Width, sheenH);
+                        GraphicsState stSheen = g.Save();
+                        try
+                        {
+                            g.SetClip(path, CombineMode.Intersect);
+                            using (var lg = new LinearGradientBrush(
+                                new PointF(rect.X, rect.Y),
+                                new PointF(rect.X, rect.Y + sheenH),
+                                Color.FromArgb(active ? 20 : 10, active ? spotlightColor : Color.White),
+                                Color.FromArgb(0, Color.White)))
+                            {
+                                g.FillRectangle(lg, sheenRect);
+                            }
+                        }
+                        finally
+                        {
+                            g.Restore(stSheen);
+                        }
+                    }
+                }
+
+                // Springy pointer-following surface radial spotlight (#47560 + #26797)
+                float spotAlpha = 0f;
+                if (spotlight != null && spotlight.Alpha > 0.01f)
+                {
+                    float pad = Theme.Sf(170f);
+                    if (spotlight.X >= rect.Left - pad && spotlight.X <= rect.Right + pad &&
+                        spotlight.Y >= rect.Top - pad && spotlight.Y <= rect.Bottom + pad)
+                    {
+                        spotAlpha = spotlight.Alpha;
+                        DrawSurfaceSpotlightClipped(g, path, spotlight.X, spotlight.Y, Theme.Sf(180f), spotlightColor, spotAlpha);
+                    }
+                }
+
+                // Base 1px architectural hairline border
+                if (border.A > 0)
+                {
+                    using (var pen = new Pen(border, active ? Theme.Sf(1.25f) : 1f))
+                    {
+                        g.DrawPath(pen, path);
+                    }
+                }
+
+                // Border-only cursor spotlight (#1652 ibelick)
+                if (spotAlpha > 0.01f)
+                {
+                    DrawBorderSpotlight(g, path, spotlight.X, spotlight.Y, Theme.Sf(145f), spotlightColor, spotAlpha);
+                }
+            }
+
+            if (drawCrosshairs)
+            {
+                float arm = Theme.Sf(3.0f);
+                bool nearCursor = spotlight != null && spotlight.Alpha > 0.02f &&
+                    bounds.Contains((int)Math.Round(spotlight.X), (int)Math.Round(spotlight.Y));
+                Color chColor = active
+                    ? Theme.AccentBright
+                    : (nearCursor ? Theme.LerpColor(Theme.Crosshair, spotlightColor, spotlight.Alpha * 0.85f) : Theme.Crosshair);
+                float glow = active ? 0.55f : (nearCursor ? spotlight.Alpha * 0.35f : 0f);
+                DrawCornerCrosshairs(g, rect, arm, chColor, glow);
+            }
+        }
+
+        public static void DrawSurfaceSpotlightClipped(Graphics g, GraphicsPath clipPath, float cx, float cy,
+            float radius, Color color, float alpha)
+        {
+            if (alpha <= 0.01f || radius < 8f) return;
+            GraphicsState st = g.Save();
+            try
+            {
+                g.SetClip(clipPath, CombineMode.Intersect);
+                var ell = new RectangleF(cx - radius, cy - radius, radius * 2f, radius * 2f);
+                using (var gp = new GraphicsPath())
+                {
+                    gp.AddEllipse(ell);
+                    using (var pgb = new PathGradientBrush(gp))
+                    {
+                        pgb.CenterPoint = new PointF(cx, cy);
+                        int centerA = (int)Math.Round((Theme.IsDark ? 38f : 22f) * alpha);
+                        pgb.CenterColor = Color.FromArgb(Math.Max(0, Math.Min(255, centerA)), color);
+                        pgb.SurroundColors = new Color[] { Color.FromArgb(0, color) };
+                        g.FillEllipse(pgb, ell);
+                    }
+                }
+            }
+            finally
+            {
+                g.Restore(st);
+            }
+        }
+
+        public static void DrawBorderSpotlight(Graphics g, GraphicsPath borderPath, float cx, float cy,
+            float radius, Color color, float alpha)
+        {
+            if (alpha <= 0.01f || radius < 8f) return;
+            var ell = new RectangleF(cx - radius, cy - radius, radius * 2f, radius * 2f);
+            using (var gp = new GraphicsPath())
+            {
+                gp.AddEllipse(ell);
+                using (var pgb = new PathGradientBrush(gp))
+                {
+                    pgb.CenterPoint = new PointF(cx, cy);
+                    int centerA = (int)Math.Round((Theme.IsDark ? 210f : 165f) * alpha);
+                    Color core = Theme.IsDark ? Theme.AccentBright : color;
+                    pgb.CenterColor = Color.FromArgb(Math.Max(0, Math.Min(255, centerA)), core);
+                    pgb.SurroundColors = new Color[] { Color.FromArgb(0, color) };
+                    using (var pen = new Pen(pgb, Theme.Sf(1.45f)))
+                    {
+                        g.DrawPath(pen, borderPath);
+                    }
+                }
+            }
+        }
+
+        public static void DrawCornerCrosshairs(Graphics g, RectangleF rect, float armLen, Color color, float glowStrength)
+        {
+            DrawCrosshair(g, rect.Left, rect.Top, armLen, color, Theme.Sf(1.05f), glowStrength);
+            DrawCrosshair(g, rect.Right, rect.Top, armLen, color, Theme.Sf(1.05f), glowStrength);
+            DrawCrosshair(g, rect.Left, rect.Bottom, armLen, color, Theme.Sf(1.05f), glowStrength);
+            DrawCrosshair(g, rect.Right, rect.Bottom, armLen, color, Theme.Sf(1.05f), glowStrength);
+        }
+
+        public static void DrawCrosshair(Graphics g, float x, float y, float armLen, Color color, float strokeWidth, float glowStrength)
+        {
+            if (glowStrength > 0.05f)
+            {
+                float gClamped = Math.Min(1f, glowStrength);
+                float rOuter = armLen * (1.25f + gClamped * 0.55f);
+                float rInner = armLen * 0.72f;
+                int aOuter = (int)Math.Round(gClamped * (Theme.IsDark ? 48f : 32f));
+                int aInner = (int)Math.Round(gClamped * (Theme.IsDark ? 115f : 78f));
+                using (var bOuter = new SolidBrush(Color.FromArgb(Math.Max(0, Math.Min(255, aOuter)), Theme.Accent)))
+                using (var bInner = new SolidBrush(Color.FromArgb(Math.Max(0, Math.Min(255, aInner)), Theme.AccentBright)))
+                {
+                    g.FillEllipse(bOuter, x - rOuter, y - rOuter, rOuter * 2f, rOuter * 2f);
+                    g.FillEllipse(bInner, x - rInner, y - rInner, rInner * 2f, rInner * 2f);
+                }
+            }
+
+            using (var pen = new Pen(color, strokeWidth))
+            {
+                g.DrawLine(pen, x - armLen, y, x + armLen, y);
+                g.DrawLine(pen, x, y - armLen, x, y + armLen);
+            }
+        }
+
+        /// <summary>
+        /// Draws a Dashboard 10 (#1604) 4px double-line architectural gutter between joined lattice bands.
+        /// </summary>
+        public static void DrawDoubleGutterH(Graphics g, float x1, float x2, float yCenter, float thickness)
+        {
+            float half = thickness * 0.5f;
+            using (var bg = new SolidBrush(Theme.GutterBg))
+            {
+                g.FillRectangle(bg, x1, yCenter - half, x2 - x1, thickness);
+            }
+            using (var pen = new Pen(Theme.Hairline, 1f))
+            {
+                g.DrawLine(pen, x1, yCenter - half, x2, yCenter - half);
+                g.DrawLine(pen, x1, yCenter + half, x2, yCenter + half);
+            }
+        }
+
+        public static void DrawDoubleGutterV(Graphics g, float xCenter, float y1, float y2, float thickness)
+        {
+            float half = thickness * 0.5f;
+            using (var bg = new SolidBrush(Theme.GutterBg))
+            {
+                g.FillRectangle(bg, xCenter - half, y1, thickness, y2 - y1);
+            }
+            using (var pen = new Pen(Theme.Hairline, 1f))
+            {
+                g.DrawLine(pen, xCenter - half, y1, xCenter - half, y2);
+                g.DrawLine(pen, xCenter + half, y1, xCenter + half, y2);
+            }
+        }
+
+        /// <summary>
+        /// Draws a Dashboard 10 (#1604) sharp micro-spike sparkline with subtle under-wash and animated live frontier beacon.
+        /// </summary>
+        public static void DrawMicroSpikeSparkline(Graphics g, RectangleF plot, double[] values, double fixedMax,
+            Color strokeColor, float pulsePhase)
+        {
+            if (plot.Width < 16f || plot.Height < 8f) return;
+
+            // Subtle baseline
+            using (var basePen = new Pen(Theme.WithAlpha(Theme.HairlineStrong, Theme.IsDark ? 120 : 150), 1f))
+            {
+                g.DrawLine(basePen, plot.Left, plot.Bottom - 0.5f, plot.Right, plot.Bottom - 0.5f);
+            }
+
+            if (values == null || values.Length < 2) return;
+
+            int count = Math.Min(values.Length, 28);
+            int offset = values.Length - count;
+            double maxVal = fixedMax > 0.0 ? fixedMax : 1.0;
+            if (fixedMax <= 0.0)
+            {
+                for (int i = 0; i < count; i++)
+                {
+                    if (values[offset + i] > maxVal) maxVal = values[offset + i];
+                }
+                maxVal *= 1.18;
+            }
+
+            var pts = new PointF[count];
+            var poly = new PointF[count + 2];
+            float usableH = Math.Max(4f, plot.Height - Theme.Sf(3f));
+            for (int i = 0; i < count; i++)
+            {
+                float nx = count > 1 ? (i / (float)(count - 1)) : 1f;
+                double val = Math.Max(0.0, values[offset + i]);
+                float ny = (float)Math.Max(0.0, Math.Min(1.0, val / maxVal));
+                float px = plot.Left + nx * plot.Width;
+                float py = plot.Bottom - Theme.Sf(1.5f) - ny * usableH;
+                pts[i] = new PointF(px, py);
+                poly[i] = pts[i];
+            }
+            poly[count] = new PointF(plot.Right, plot.Bottom - 0.5f);
+            poly[count + 1] = new PointF(plot.Left, plot.Bottom - 0.5f);
+
+            using (var lg = new LinearGradientBrush(
+                new PointF(plot.Left, plot.Top),
+                new PointF(plot.Left, plot.Bottom),
+                Color.FromArgb(Theme.IsDark ? 48 : 34, strokeColor),
+                Color.FromArgb(0, strokeColor)))
+            {
+                g.FillPolygon(lg, poly);
+            }
+
+            using (var pen = new Pen(strokeColor, Theme.Sf(1.35f)))
+            {
+                pen.LineJoin = LineJoin.Miter;
+                g.DrawLines(pen, pts);
+            }
+
+            // Live frontier sonar beacon dot
+            PointF tip = pts[pts.Length - 1];
+            float sonar = pulsePhase % 1f;
+            float ringR = Theme.Sf(2.2f) + sonar * Theme.Sf(5.2f);
+            int ringA = (int)Math.Round((1f - sonar) * (1f - sonar) * (Theme.IsDark ? 170f : 130f));
+            if (ringA > 4)
+            {
+                using (var rp = new Pen(Color.FromArgb(ringA, strokeColor), Theme.Sf(1.1f)))
+                {
+                    g.DrawEllipse(rp, tip.X - ringR, tip.Y - ringR, ringR * 2f, ringR * 2f);
+                }
+            }
+            float dotR = Theme.Sf(2.3f);
+            using (var db = new SolidBrush(Theme.IsDark ? Theme.AccentBright : strokeColor))
+            {
+                g.FillEllipse(db, tip.X - dotR, tip.Y - dotR, dotR * 2f, dotR * 2f);
+            }
+        }
+
+        /// <summary>
+        /// Draws a Dashboard 10 (#1604) bottom-edge focused traveling beam (monochrome/cobalt, zero rainbow slop).
+        /// </summary>
+        public static void DrawFocusedBottomBeam(Graphics g, RectangleF rect, float phase, Color color, float intensity)
+        {
+            if (intensity <= 0.01f || rect.Width < 20f) return;
+            float t = phase % 1f;
+            float cx = rect.Left + t * rect.Width;
+            float halfLen = Math.Max(Theme.Sf(28f), rect.Width * 0.22f);
+            float y = rect.Bottom - 0.5f;
+
+            GraphicsState st = g.Save();
+            try
+            {
+                g.SetClip(new RectangleF(rect.X + 2f, rect.Bottom - Theme.Sf(3f), Math.Max(1f, rect.Width - 4f), Theme.Sf(4f)), CombineMode.Intersect);
+                using (var lg = new LinearGradientBrush(
+                    new PointF(cx - halfLen, y),
+                    new PointF(cx + halfLen, y),
+                    Color.Transparent,
+                    Color.Transparent))
+                {
+                    var cb = new ColorBlend(3);
+                    cb.Positions = new float[] { 0f, 0.5f, 1f };
+                    cb.Colors = new Color[]
+                    {
+                        Color.FromArgb(0, color),
+                        Color.FromArgb((int)Math.Round(230f * intensity), Theme.IsDark ? Theme.AccentBright : color),
+                        Color.FromArgb(0, color)
+                    };
+                    lg.InterpolationColors = cb;
+                    using (var pen = new Pen(lg, Theme.Sf(1.8f)))
+                    {
+                        g.DrawLine(pen, cx - halfLen, y, cx + halfLen, y);
+                    }
+                }
+            }
+            finally
+            {
+                g.Restore(st);
+            }
+        }
+    }
+}

@@ -45,7 +45,15 @@ namespace PcActivityMonitor
         Moon,
         ChevronRight,
         Export,
-        Alert
+        Alert,
+        Battery,
+        Clipboard,
+        Display,
+        FolderOpen,
+        Pin,
+        Hud,
+        SidebarCollapse,
+        SidebarExpand
     }
 
     internal static class Theme
@@ -67,6 +75,8 @@ namespace PcActivityMonitor
         public static Color Picked;
         public static Color Hairline;
         public static Color HairlineStrong;
+        public static Color GutterBg;
+        public static Color Crosshair;
         public static Color TopHighlight;
         public static Color DotGrid;
 
@@ -75,6 +85,7 @@ namespace PcActivityMonitor
         public static Color TextMuted;
 
         public static Color Accent;
+        public static Color AccentBright;
         public static Color AccentSoft;
         public static Color AccentDim;
         public static Color AccentFill;
@@ -201,97 +212,103 @@ namespace PcActivityMonitor
             IsDark = dark;
             if (!dark)
             {
-                // Meso Light Mode (Default)
-                Chrome = Color.FromArgb(244, 244, 243);         // #F4F4F3
-                Canvas = Color.FromArgb(255, 255, 255);         // #FFFFFF
-                Well = Color.FromArgb(243, 243, 245);           // #F3F3F5
-                Card = Color.FromArgb(247, 247, 248);           // #F7F7F8
-                CardSurface = Color.FromArgb(255, 255, 255);    // #FFFFFF
+                // 21st.dev Dashboard 10 (#1604) + Feature 08 (#26797) Warm Architectural Paper Light Mode
+                Chrome = Color.FromArgb(247, 247, 245);         // #F7F7F5 (Warm paper sidebar)
+                Canvas = Color.FromArgb(242, 242, 238);         // #F2F2EE (Architectural lattice canvas)
+                Well = Color.FromArgb(238, 238, 234);           // #EEEEEA (Recessed surface)
+                Card = Color.FromArgb(250, 250, 248);           // #FAFAF8
+                CardSurface = Color.FromArgb(255, 255, 255);    // #FFFFFF (Crisp flat lattice cell)
                 Raised = Color.FromArgb(255, 255, 255);         // #FFFFFF
-                RaisedHover = Color.FromArgb(240, 241, 244);    // #F0F1F4
-                SelectedRow = Color.FromArgb(232, 241, 255);    // #E8F1FF
-                RowHover = Color.FromArgb(244, 245, 248);       // #F4F5F8
-                Field = Color.FromArgb(236, 237, 240);          // #ECEDF0
-                Picked = Color.FromArgb(232, 232, 234);         // #E8E8EA
-                Hairline = Color.FromArgb(229, 230, 234);       // #E5E6EA
-                HairlineStrong = Color.FromArgb(204, 206, 214); // #CCCED6
+                RaisedHover = Color.FromArgb(244, 244, 240);    // #F4F4F0
+                SelectedRow = Color.FromArgb(238, 245, 255);    // #EEF5FF
+                RowHover = Color.FromArgb(245, 246, 248);       // #F5F6F8
+                Field = Color.FromArgb(232, 233, 230);          // #E8E9E6
+                Picked = Color.FromArgb(228, 230, 233);         // #E4E6E9
+                Hairline = Color.FromArgb(223, 223, 217);       // #DFDFD9 (Crisp 1px lattice rail)
+                HairlineStrong = Color.FromArgb(196, 196, 188); // #C4C4BC
+                GutterBg = Color.FromArgb(234, 234, 228);       // #EAEAE4 (4px double-line gutter)
+                Crosshair = Color.FromArgb(148, 150, 143);      // #94968F (+ survey mark)
                 TopHighlight = Color.FromArgb(0, 255, 255, 255);
-                DotGrid = Color.FromArgb(228, 229, 234);        // #E4E5EA
+                DotGrid = Color.FromArgb(212, 214, 210);        // #D4D6D2
 
-                TextPrimary = Color.FromArgb(26, 26, 28);       // #1A1A1C
-                TextSecondary = Color.FromArgb(100, 102, 110);  // #64666E
-                TextMuted = Color.FromArgb(118, 120, 128);      // #767880
+                TextPrimary = Color.FromArgb(20, 21, 25);       // #141519
+                TextSecondary = Color.FromArgb(74, 80, 92);     // #4A505C
+                TextMuted = Color.FromArgb(110, 116, 128);      // #6E7480
 
-                Accent = Color.FromArgb(26, 124, 255);          // #1A7CFF
-                AccentSoft = Color.FromArgb(232, 241, 255);     // #E8F1FF
-                AccentDim = Color.FromArgb(196, 220, 255);
-                AccentFill = Color.FromArgb(26, 26, 124, 255);
-                AccentBorder = Color.FromArgb(72, 26, 124, 255);
+                Accent = Color.FromArgb(37, 99, 235);           // #2563EB (Kora Cobalt)
+                AccentBright = Color.FromArgb(96, 165, 250);    // #60A5FA (Beam core highlight)
+                AccentSoft = Color.FromArgb(238, 245, 255);     // #EEF5FF
+                AccentDim = Color.FromArgb(191, 219, 254);      // #BFDBFE
+                AccentFill = Color.FromArgb(22, 37, 99, 235);
+                AccentBorder = Color.FromArgb(72, 37, 99, 235);
 
-                Emerald = Color.FromArgb(31, 157, 70);          // #1F9D46
-                EmeraldFill = Color.FromArgb(24, 31, 157, 70);
-                EmeraldBorder = Color.FromArgb(72, 31, 157, 70);
+                Emerald = Color.FromArgb(22, 163, 74);          // #16A34A
+                EmeraldFill = Color.FromArgb(22, 22, 163, 74);
+                EmeraldBorder = Color.FromArgb(68, 22, 163, 74);
 
-                Amber = Color.FromArgb(201, 134, 16);           // #C98610
-                AmberFill = Color.FromArgb(28, 217, 154, 30);
-                AmberBorder = Color.FromArgb(78, 217, 154, 30);
+                Amber = Color.FromArgb(217, 119, 6);            // #D97706
+                AmberFill = Color.FromArgb(24, 217, 119, 6);
+                AmberBorder = Color.FromArgb(74, 217, 119, 6);
 
-                Red = Color.FromArgb(229, 72, 77);              // #E5484D
-                RedFill = Color.FromArgb(24, 229, 72, 77);
-                RedBorder = Color.FromArgb(72, 229, 72, 77);
+                Red = Color.FromArgb(220, 38, 38);              // #DC2626
+                RedFill = Color.FromArgb(22, 220, 38, 38);
+                RedBorder = Color.FromArgb(68, 220, 38, 38);
 
-                MutedFill = Color.FromArgb(16, 0, 0, 0);
-                MutedBorder = Color.FromArgb(38, 0, 0, 0);
+                MutedFill = Color.FromArgb(16, 15, 23, 42);
+                MutedBorder = Color.FromArgb(38, 15, 23, 42);
 
-                WireNormal = Color.FromArgb(212, 214, 220);     // #D4D6DC
-                WireSlow = Color.FromArgb(212, 162, 67);        // #D4A243
+                WireNormal = Color.FromArgb(198, 206, 216);     // #C6CED8
+                WireSlow = Color.FromArgb(217, 119, 6);         // #D97706
             }
             else
             {
-                // Meso Dark Mode
-                Chrome = Color.FromArgb(35, 36, 38);            // #232426
-                Canvas = Color.FromArgb(26, 27, 29);            // #1A1B1D
-                Well = Color.FromArgb(20, 21, 23);              // #141517
-                Card = Color.FromArgb(34, 35, 38);              // #222326
-                CardSurface = Color.FromArgb(38, 39, 43);       // #26272B
-                Raised = Color.FromArgb(46, 48, 53);            // #2E3035
-                RaisedHover = Color.FromArgb(56, 59, 65);       // #383B41
-                SelectedRow = Color.FromArgb(29, 42, 64);       // #1D2A40
-                RowHover = Color.FromArgb(41, 43, 47);          // #292B2F
-                Field = Color.FromArgb(44, 46, 51);             // #2C2E33
-                Picked = Color.FromArgb(51, 53, 58);            // #33353A
-                Hairline = Color.FromArgb(50, 52, 57);          // #323439
-                HairlineStrong = Color.FromArgb(70, 73, 80);    // #464950
-                TopHighlight = Color.FromArgb(18, 255, 255, 255);
-                DotGrid = Color.FromArgb(46, 48, 54);           // #2E3036
+                // 21st.dev Dashboard 10 (#1604) Obsidian Architectural Lattice Dark Mode
+                Chrome = Color.FromArgb(13, 14, 17);            // #0D0E11 (Sidebar obsidian)
+                Canvas = Color.FromArgb(10, 11, 14);            // #0A0B0E (Deep observability black)
+                Well = Color.FromArgb(21, 23, 28);              // #15171C (Recessed panel)
+                Card = Color.FromArgb(16, 17, 21);              // #101115
+                CardSurface = Color.FromArgb(17, 18, 22);       // #111216 (Crisp flat lattice cell)
+                Raised = Color.FromArgb(26, 28, 34);            // #1A1C22
+                RaisedHover = Color.FromArgb(33, 36, 44);       // #21242C
+                SelectedRow = Color.FromArgb(21, 35, 58);       // #15233A
+                RowHover = Color.FromArgb(25, 27, 33);          // #191B21
+                Field = Color.FromArgb(32, 34, 41);             // #202229
+                Picked = Color.FromArgb(38, 41, 49);            // #262931
+                Hairline = Color.FromArgb(35, 38, 46);          // #23262E (Crisp 1px lattice rail)
+                HairlineStrong = Color.FromArgb(54, 59, 72);    // #363B48
+                GutterBg = Color.FromArgb(7, 8, 10);            // #07080A (4px double-line gutter)
+                Crosshair = Color.FromArgb(78, 86, 104);        // #4E5668 (+ survey mark)
+                TopHighlight = Color.FromArgb(16, 255, 255, 255);
+                DotGrid = Color.FromArgb(36, 39, 48);           // #242730
 
-                TextPrimary = Color.FromArgb(242, 242, 244);    // #F2F2F4
-                TextSecondary = Color.FromArgb(161, 161, 166);  // #A1A1A6
-                TextMuted = Color.FromArgb(138, 138, 145);      // #8A8A91
+                TextPrimary = Color.FromArgb(244, 245, 247);    // #F4F5F7
+                TextSecondary = Color.FromArgb(164, 170, 182);  // #A4AAB6
+                TextMuted = Color.FromArgb(112, 118, 132);      // #707684
 
-                Accent = Color.FromArgb(61, 139, 255);          // #3D8BFF
-                AccentSoft = Color.FromArgb(29, 42, 64);        // #1D2A40
-                AccentDim = Color.FromArgb(29, 55, 94);
-                AccentFill = Color.FromArgb(28, 61, 139, 255);
-                AccentBorder = Color.FromArgb(74, 61, 139, 255);
+                Accent = Color.FromArgb(59, 130, 246);          // #3B82F6 (Kora Cobalt)
+                AccentBright = Color.FromArgb(147, 197, 253);   // #93C5FD (Beam core white-blue)
+                AccentSoft = Color.FromArgb(21, 35, 58);        // #15233A
+                AccentDim = Color.FromArgb(30, 58, 138);        // #1E3A8A
+                AccentFill = Color.FromArgb(30, 59, 130, 246);
+                AccentBorder = Color.FromArgb(88, 59, 130, 246);
 
-                Emerald = Color.FromArgb(76, 195, 106);         // #4CC36A
-                EmeraldFill = Color.FromArgb(26, 76, 195, 106);
-                EmeraldBorder = Color.FromArgb(70, 76, 195, 106);
+                Emerald = Color.FromArgb(34, 197, 94);          // #22C55E
+                EmeraldFill = Color.FromArgb(26, 34, 197, 94);
+                EmeraldBorder = Color.FromArgb(74, 34, 197, 94);
 
-                Amber = Color.FromArgb(232, 179, 65);           // #E8B341
-                AmberFill = Color.FromArgb(28, 232, 179, 65);
-                AmberBorder = Color.FromArgb(74, 232, 179, 65);
+                Amber = Color.FromArgb(245, 158, 11);           // #F59E0B
+                AmberFill = Color.FromArgb(28, 245, 158, 11);
+                AmberBorder = Color.FromArgb(78, 245, 158, 11);
 
-                Red = Color.FromArgb(255, 99, 105);             // #FF6369
-                RedFill = Color.FromArgb(28, 255, 99, 105);
-                RedBorder = Color.FromArgb(74, 255, 99, 105);
+                Red = Color.FromArgb(239, 68, 68);              // #EF4444
+                RedFill = Color.FromArgb(28, 239, 68, 68);
+                RedBorder = Color.FromArgb(78, 239, 68, 68);
 
-                MutedFill = Color.FromArgb(26, 161, 161, 166);
-                MutedBorder = Color.FromArgb(54, 161, 161, 166);
+                MutedFill = Color.FromArgb(26, 161, 161, 170);
+                MutedBorder = Color.FromArgb(52, 161, 161, 170);
 
-                WireNormal = Color.FromArgb(72, 73, 80);        // #484950
-                WireSlow = Color.FromArgb(212, 162, 67);        // #D4A243
+                WireNormal = Color.FromArgb(56, 61, 74);        // #383D4A
+                WireSlow = Color.FromArgb(245, 158, 11);        // #F59E0B
             }
 
             if (ThemeChanged != null) ThemeChanged(null, EventArgs.Empty);
@@ -432,6 +449,84 @@ namespace PcActivityMonitor
             }
             TextRenderer.DrawText(g, text, font, Rectangle.Round(rect), ink,
                 TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix | TextFormatFlags.PreserveGraphicsClipping);
+        }
+
+        // 21st.dev #24911 & #14941: Tactile pure-flat kbd shortcut cap
+        public static int MeasureKbdWidth(string text)
+        {
+            if (string.IsNullOrEmpty(text)) return 0;
+            int w = TextRenderer.MeasureText(text, FontMonoMicro, new Size(int.MaxValue, int.MaxValue),
+                TextFormatFlags.NoPadding | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix).Width;
+            return Math.Max(S(18), w + S(10));
+        }
+
+        public static void DrawKbdCap(Graphics g, RectangleF rect, string text, Color? fgOverride = null)
+        {
+            if (string.IsNullOrEmpty(text) || rect.Width < 4f || rect.Height < 4f) return;
+            Color fill = IsDark ? Raised : Well;
+            Color border = HairlineStrong;
+            Color ink = fgOverride.HasValue ? fgOverride.Value : TextMuted;
+            using (GraphicsPath path = CreateRoundedRect(rect, Sf(4f)))
+            using (var brush = new SolidBrush(fill))
+            using (var pen = new Pen(border, 1f))
+            {
+                g.FillPath(brush, path);
+                g.DrawPath(pen, path);
+            }
+            TextRenderer.DrawText(g, text, FontMonoMicro, Rectangle.Round(rect), ink,
+                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix | TextFormatFlags.PreserveGraphicsClipping);
+        }
+
+        // 21st.dev #518 Filter Badge (Tremor-inspired split key | value flat badge)
+        public static int MeasureSplitBadgeWidth(string label, string value, bool withDot)
+        {
+            TextFormatFlags f = TextFormatFlags.NoPadding | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix;
+            int lw = string.IsNullOrEmpty(label) ? 0 : TextRenderer.MeasureText(label, FontMicro, new Size(int.MaxValue, int.MaxValue), f).Width;
+            int vw = string.IsNullOrEmpty(value) ? 0 : TextRenderer.MeasureText(value, FontMonoMicro, new Size(int.MaxValue, int.MaxValue), f).Width;
+            int dotW = withDot ? S(10) : 0;
+            return S(16) + dotW + lw + S(13) + vw;
+        }
+
+        public static void DrawSplitBadge(Graphics g, RectangleF rect, string label, string value, Color valueColor, Color? dotColor)
+        {
+            if (rect.Width < 12f || rect.Height < 10f) return;
+            using (GraphicsPath path = CreateRoundedRect(rect, Sf(6f)))
+            using (var bg = new SolidBrush(CardSurface))
+            using (var borderPen = new Pen(Hairline, 1f))
+            {
+                g.FillPath(bg, path);
+                g.DrawPath(borderPen, path);
+            }
+
+            TextFormatFlags f = TextFormatFlags.NoPadding | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix;
+            int lw = string.IsNullOrEmpty(label) ? 0 : TextRenderer.MeasureText(label, FontMicro, new Size(int.MaxValue, int.MaxValue), f).Width;
+            float x = rect.X + Sf(8f);
+            if (dotColor.HasValue)
+            {
+                float ds = Sf(5.5f);
+                using (var db = new SolidBrush(dotColor.Value))
+                {
+                    g.FillEllipse(db, x, rect.Y + (rect.Height - ds) * 0.5f, ds, ds);
+                }
+                x += Sf(10f);
+            }
+
+            var labelRect = new Rectangle((int)Math.Round(x), (int)Math.Round(rect.Y), lw + 2, (int)Math.Round(rect.Height));
+            TextRenderer.DrawText(g, label ?? "", FontMicro, labelRect, TextMuted,
+                TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix | TextFormatFlags.PreserveGraphicsClipping);
+
+            float divX = x + lw + Sf(6.5f);
+            float divPad = Sf(4f);
+            using (var divPen = new Pen(Hairline, 1f))
+            {
+                g.DrawLine(divPen, divX, rect.Y + divPad, divX, rect.Bottom - divPad);
+            }
+
+            int valX = (int)Math.Round(divX + Sf(6f));
+            int valW = Math.Max(4, (int)Math.Round(rect.Right - Sf(6f)) - valX);
+            var valRect = new Rectangle(valX, (int)Math.Round(rect.Y), valW, (int)Math.Round(rect.Height));
+            TextRenderer.DrawText(g, value ?? "", FontMonoMicro, valRect, valueColor,
+                TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix | TextFormatFlags.PreserveGraphicsClipping);
         }
     }
 
@@ -872,6 +967,99 @@ namespace PcActivityMonitor
                             g.FillEllipse(dotBrush, ox + 8f * u - dotR, oy + 11.1f * u - dotR, dotR * 2f, dotR * 2f);
                         }
                         break;
+
+                    case IconKind.Battery:
+                        using (GraphicsPath bp = Theme.CreateRoundedRect(new RectangleF(ox + 1.8f * u, oy + 4.4f * u, 11.0f * u, 7.2f * u), 1.6f * u))
+                        {
+                            g.DrawPath(pen, bp);
+                        }
+                        g.DrawLine(pen, ox + 14.2f * u, oy + 6.6f * u, ox + 14.2f * u, oy + 9.4f * u);
+                        g.DrawLine(pen, ox + 4.4f * u, oy + 6.6f * u, ox + 4.4f * u, oy + 9.4f * u);
+                        g.DrawLine(pen, ox + 7.2f * u, oy + 6.6f * u, ox + 7.2f * u, oy + 9.4f * u);
+                        break;
+
+                    case IconKind.Clipboard:
+                        using (GraphicsPath cp = Theme.CreateRoundedRect(new RectangleF(ox + 3.0f * u, oy + 3.2f * u, 10.0f * u, 11.0f * u), 1.6f * u))
+                        {
+                            g.DrawPath(pen, cp);
+                        }
+                        g.DrawRectangle(pen, ox + 5.6f * u, oy + 1.8f * u, 4.8f * u, 2.4f * u);
+                        g.DrawLine(pen, ox + 5.4f * u, oy + 7.6f * u, ox + 10.6f * u, oy + 7.6f * u);
+                        g.DrawLine(pen, ox + 5.4f * u, oy + 10.4f * u, ox + 9.2f * u, oy + 10.4f * u);
+                        break;
+
+                    case IconKind.Display:
+                        using (GraphicsPath dp = Theme.CreateRoundedRect(new RectangleF(ox + 1.8f * u, oy + 2.6f * u, 12.4f * u, 8.4f * u), 1.4f * u))
+                        {
+                            g.DrawPath(pen, dp);
+                        }
+                        g.DrawLine(pen, ox + 8.0f * u, oy + 11.0f * u, ox + 8.0f * u, oy + 13.6f * u);
+                        g.DrawLine(pen, ox + 4.8f * u, oy + 13.6f * u, ox + 11.2f * u, oy + 13.6f * u);
+                        break;
+
+                    case IconKind.FolderOpen:
+                        g.DrawLines(pen, new[]
+                        {
+                            new PointF(ox + 2.0f * u, oy + 12.6f * u),
+                            new PointF(ox + 2.0f * u, oy + 3.8f * u),
+                            new PointF(ox + 6.2f * u, oy + 3.8f * u),
+                            new PointF(ox + 7.6f * u, oy + 5.4f * u),
+                            new PointF(ox + 13.4f * u, oy + 5.4f * u),
+                            new PointF(ox + 13.4f * u, oy + 7.4f * u)
+                        });
+                        g.DrawPolygon(pen, new[]
+                        {
+                            new PointF(ox + 2.0f * u, oy + 12.6f * u),
+                            new PointF(ox + 3.6f * u, oy + 7.6f * u),
+                            new PointF(ox + 14.2f * u, oy + 7.6f * u),
+                            new PointF(ox + 12.6f * u, oy + 12.6f * u)
+                        });
+                        break;
+
+                    case IconKind.Pin:
+                        g.DrawLine(pen, ox + 5.0f * u, oy + 3.0f * u, ox + 11.0f * u, oy + 3.0f * u);
+                        g.DrawLine(pen, ox + 6.0f * u, oy + 3.0f * u, ox + 5.2f * u, oy + 8.6f * u);
+                        g.DrawLine(pen, ox + 10.0f * u, oy + 3.0f * u, ox + 10.8f * u, oy + 8.6f * u);
+                        g.DrawLine(pen, ox + 3.4f * u, oy + 8.6f * u, ox + 12.6f * u, oy + 8.6f * u);
+                        g.DrawLine(pen, ox + 8.0f * u, oy + 8.6f * u, ox + 8.0f * u, oy + 13.8f * u);
+                        break;
+
+                    case IconKind.Hud:
+                        using (GraphicsPath hp = Theme.CreateRoundedRect(new RectangleF(ox + 1.8f * u, oy + 4.4f * u, 12.4f * u, 7.2f * u), 3.6f * u))
+                        {
+                            g.DrawPath(pen, hp);
+                        }
+                        g.DrawLine(pen, ox + 5.0f * u, oy + 8.0f * u, ox + 6.6f * u, oy + 8.0f * u);
+                        g.DrawLine(pen, ox + 8.4f * u, oy + 8.0f * u, ox + 11.2f * u, oy + 8.0f * u);
+                        break;
+
+                    case IconKind.SidebarCollapse:
+                        using (GraphicsPath sbp = Theme.CreateRoundedRect(new RectangleF(ox + 2.0f * u, oy + 2.6f * u, 12.0f * u, 10.8f * u), 1.8f * u))
+                        {
+                            g.DrawPath(pen, sbp);
+                        }
+                        g.DrawLine(pen, ox + 6.0f * u, oy + 2.8f * u, ox + 6.0f * u, oy + 13.2f * u);
+                        g.DrawLines(pen, new[]
+                        {
+                            new PointF(ox + 10.6f * u, oy + 6.2f * u),
+                            new PointF(ox + 8.4f * u, oy + 8.0f * u),
+                            new PointF(ox + 10.6f * u, oy + 9.8f * u)
+                        });
+                        break;
+
+                    case IconKind.SidebarExpand:
+                        using (GraphicsPath sep = Theme.CreateRoundedRect(new RectangleF(ox + 2.0f * u, oy + 2.6f * u, 12.0f * u, 10.8f * u), 1.8f * u))
+                        {
+                            g.DrawPath(pen, sep);
+                        }
+                        g.DrawLine(pen, ox + 6.0f * u, oy + 2.8f * u, ox + 6.0f * u, oy + 13.2f * u);
+                        g.DrawLines(pen, new[]
+                        {
+                            new PointF(ox + 8.6f * u, oy + 6.2f * u),
+                            new PointF(ox + 10.8f * u, oy + 8.0f * u),
+                            new PointF(ox + 8.6f * u, oy + 9.8f * u)
+                        });
+                        break;
                 }
             }
 
@@ -889,32 +1077,7 @@ namespace PcActivityMonitor
 
         public static Icon CreateAppIcon()
         {
-            const int size = 32;
-            using (var bmp = new Bitmap(size, size))
-            using (Graphics g = Graphics.FromImage(bmp))
-            {
-                g.SmoothingMode = SmoothingMode.AntiAlias;
-                g.Clear(Color.Transparent);
-                var rect = new RectangleF(1f, 1f, size - 2f, size - 2f);
-                using (GraphicsPath path = Theme.CreateRoundedRect(rect, 8f))
-                using (var bg = new SolidBrush(Color.FromArgb(255, 185, 21)))
-                {
-                    g.FillPath(bg, path);
-                }
-                Icons.Draw(g, IconKind.LogoMark, new RectangleF(5f, 5f, size - 10f, size - 10f), Color.FromArgb(26, 26, 28), 2.1f);
-                IntPtr hIcon = bmp.GetHicon();
-                try
-                {
-                    using (Icon temp = Icon.FromHandle(hIcon))
-                    {
-                        return (Icon)temp.Clone();
-                    }
-                }
-                finally
-                {
-                    DestroyIcon(hIcon);
-                }
-            }
+            return BrandAsset.CreateAppIcon();
         }
 
         public static void Apply(Form form)
@@ -932,7 +1095,7 @@ namespace PcActivityMonitor
                 if (DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, ref dark, sizeof(int)) != 0)
                     DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE_OLD, ref dark, sizeof(int));
 
-                int captionColor = ToColorRef(isDark ? Theme.Canvas : Theme.Chrome);
+                int captionColor = ToColorRef(isDark ? Theme.Chrome : Theme.CardSurface);
                 int textColor = ToColorRef(Theme.TextPrimary);
                 int borderColor = ToColorRef(Theme.Hairline);
 
@@ -951,8 +1114,5 @@ namespace PcActivityMonitor
 
         [DllImport("dwmapi.dll")]
         private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
-
-        [DllImport("user32.dll", SetLastError = true)]
-        private static extern bool DestroyIcon(IntPtr hIcon);
     }
 }

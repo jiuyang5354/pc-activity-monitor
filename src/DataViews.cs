@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Drawing2D;
+using System.Text;
 using System.Windows.Automation;
 using System.Windows.Forms;
 
@@ -949,69 +950,100 @@ namespace PcActivityMonitor
             // Rows region (clipped below header)
             Rectangle body = BodyBounds();
             GraphicsState bodyState = g.Save();
-            g.SetClip(body);
+            try
+            {
+                g.SetClip(body, CombineMode.Intersect);
 
-            if (_rowCount == 0 || _cellProvider == null)
-            {
-                DrawEmptyState(g, body);
-            }
-            else
-            {
-                if (_hoverRowAlpha.Value > 0.01f)
+                if (_rowCount == 0 || _cellProvider == null)
                 {
-                    float hoverY = body.Y + _hoverRowY.Value - _scroll.ScrollOffset;
-                    if (hoverY + RowHeight > body.Top && hoverY < body.Bottom)
+                    DrawEmptyState(g, body);
+                }
+                else
+                {
+                    int pillInsetX = Theme.S(6);
+                    int pillRightInset = _scroll.IsScrollable ? Theme.S(14) : Theme.S(6);
+                    float pillW = Math.Max(Theme.Sf(20f), Width - pillInsetX - pillRightInset);
+                    float pillPadY = Theme.Sf(2f);
+                    float pillH = Math.Max(Theme.Sf(12f), RowHeight - pillPadY * 2f);
+                    float pillRadius = Theme.Sf(6f);
+
+                    if (_hoverRowAlpha.Value > 0.01f)
                     {
-                        int hoverAlpha = (int)Math.Round(255f * Math.Max(0f, Math.Min(1f, _hoverRowAlpha.Value)));
-                        using (var hoverBrush = new SolidBrush(Theme.WithAlpha(Theme.RowHover, hoverAlpha)))
+                        float hoverY = body.Y + _hoverRowY.Value - _scroll.ScrollOffset;
+                        if (hoverY + RowHeight > body.Top && hoverY < body.Bottom)
                         {
-                            g.FillRectangle(hoverBrush, 0f, hoverY, Width, RowHeight);
+                            int hoverAlpha = (int)Math.Round(255f * Math.Max(0f, Math.Min(1f, _hoverRowAlpha.Value)));
+                            var hoverRect = new RectangleF(pillInsetX, hoverY + pillPadY, pillW, pillH);
+                            using (GraphicsPath hp = Theme.CreateRoundedRect(hoverRect, Theme.Sf(4f)))
+                            using (var hoverBrush = new SolidBrush(Theme.WithAlpha(Theme.RowHover, hoverAlpha)))
+                            {
+                                g.FillPath(hoverBrush, hp);
+                            }
+                            float hBarW = Theme.Sf(2.0f);
+                            var hBarRect = new RectangleF(hoverRect.X + Theme.Sf(0.5f), hoverRect.Y + Theme.Sf(5f), hBarW, Math.Max(4f, hoverRect.Height - Theme.Sf(10f)));
+                            using (GraphicsPath hbp = Theme.CreateRoundedRect(hBarRect, hBarW * 0.5f))
+                            using (var hAccent = new SolidBrush(Theme.WithAlpha(Theme.Accent, (int)Math.Round(hoverAlpha * 0.85f))))
+                            {
+                                g.FillPath(hAccent, hbp);
+                            }
+                        }
+                    }
+
+                    int first = Math.Max(0, _scroll.ScrollOffset / RowHeight);
+                    int last = Math.Min(_rowCount - 1, (_scroll.ScrollOffset + body.Height) / RowHeight + 1);
+
+                    for (int r = first; r <= last; r++)
+                    {
+                        int rowY = body.Y + r * RowHeight - _scroll.ScrollOffset;
+                        bool selected = r == _selectedIndex;
+
+                        if (selected)
+                        {
+                            var selRect = new RectangleF(pillInsetX, rowY + pillPadY, pillW - 1f, pillH - 1f);
+                            using (GraphicsPath sp = Theme.CreateRoundedRect(selRect, pillRadius))
+                            using (var selBrush = new SolidBrush(Theme.SelectedRow))
+                            using (var selBorder = new Pen(Theme.WithAlpha(Theme.Accent, Theme.IsDark ? 68 : 54), 1f))
+                            {
+                                g.FillPath(selBrush, sp);
+                                g.DrawPath(selBorder, sp);
+                            }
+                            float barW = Theme.Sf(2.5f);
+                            var barRect = new RectangleF(pillInsetX + Theme.Sf(0.5f), rowY + Theme.Sf(8f), barW, RowHeight - Theme.Sf(16f));
+                            using (GraphicsPath bp = Theme.CreateRoundedRect(barRect, barW * 0.5f))
+                            using (var accentBrush = new SolidBrush(Theme.Accent))
+                            {
+                                g.FillPath(accentBrush, bp);
+                            }
+                        }
+
+                        if (!selected && (r + 1) != _selectedIndex && r < _rowCount - 1)
+                        {
+                            using (var rowPen = new Pen(Theme.Hairline, 1f))
+                            {
+                                g.DrawLine(rowPen, Theme.S(12), rowY + RowHeight - 1, Width - pillRightInset - Theme.S(4), rowY + RowHeight - 1);
+                            }
+                        }
+
+                        int x = padEdge;
+                        for (int c = 0; c < _columns.Count; c++)
+                        {
+                            int cellPad = (compactLayout || widths[c] < Theme.S(48)) ? Theme.S(3) : padCell;
+                            var cellRect = new Rectangle(x + cellPad, rowY, Math.Max(10, widths[c] - cellPad * 2), RowHeight);
+                            TableCellData cell = _cellProvider(r, c);
+                            DrawCell(g, cell, _columns[c], cellRect, selected, compactLayout);
+                            x += widths[c];
                         }
                     }
                 }
-
-                int first = Math.Max(0, _scroll.ScrollOffset / RowHeight);
-                int last = Math.Min(_rowCount - 1, (_scroll.ScrollOffset + body.Height) / RowHeight + 1);
-
-                for (int r = first; r <= last; r++)
-                {
-                    int rowY = body.Y + r * RowHeight - _scroll.ScrollOffset;
-                    var rowRect = new Rectangle(0, rowY, Width, RowHeight);
-                    bool selected = r == _selectedIndex;
-
-                    if (selected)
-                    {
-                        using (var selBrush = new SolidBrush(Theme.SelectedRow))
-                        {
-                            g.FillRectangle(selBrush, rowRect);
-                        }
-                        using (var accentBrush = new SolidBrush(Theme.Accent))
-                        {
-                            g.FillRectangle(accentBrush, 0, rowY + Theme.S(6), Theme.S(2), RowHeight - Theme.S(12));
-                        }
-                    }
-
-                    using (var rowPen = new Pen(Theme.Hairline, 1f))
-                    {
-                        g.DrawLine(rowPen, Theme.S(12), rowY + RowHeight - 1, Width - Theme.S(12), rowY + RowHeight - 1);
-                    }
-
-                    int x = padEdge;
-                    for (int c = 0; c < _columns.Count; c++)
-                    {
-                        int cellPad = (compactLayout || widths[c] < Theme.S(48)) ? Theme.S(3) : padCell;
-                        var cellRect = new Rectangle(x + cellPad, rowY, Math.Max(10, widths[c] - cellPad * 2), RowHeight);
-                        TableCellData cell = _cellProvider(r, c);
-                        DrawCell(g, cell, _columns[c], cellRect, selected, compactLayout);
-                        x += widths[c];
-                    }
-                }
+            }
+            finally
+            {
+                g.Restore(bodyState);
             }
 
-            g.Restore(bodyState);
-
-            // Header bar
-            using (var headerBrush = new SolidBrush(Theme.Well))
+            // Crisp pure-flat header bar
+            Color headerFill = Theme.IsDark ? Theme.Well : Theme.Chrome;
+            using (var headerBrush = new SolidBrush(headerFill))
             {
                 g.FillRectangle(headerBrush, 0, 0, Width, HeaderHeight);
             }
@@ -1031,7 +1063,7 @@ namespace PcActivityMonitor
                 bool hovered = c == _hoveredHeader && col.Sortable;
                 if (hovered)
                 {
-                    using (var hBrush = new SolidBrush(Theme.Raised))
+                    using (var hBrush = new SolidBrush(Theme.RaisedHover))
                     {
                         g.FillRectangle(hBrush, hRect);
                     }
@@ -1156,11 +1188,29 @@ namespace PcActivityMonitor
 
     internal sealed class ActivityTimelineView : Control, IAnimatable
     {
-        private static int ItemHeight { get { return Theme.S(58); } }
+        private sealed class DaySection
+        {
+            public DateTime Date;
+            public string Label;
+            public int HeaderY;
+            public int FirstEntryIndex;
+            public int LastEntryIndex;
+            public int Count { get { return LastEntryIndex - FirstEntryIndex + 1; } }
+        }
+
+        private static int TopPad { get { return Theme.S(10); } }
+        private static int GroupHeaderHeight { get { return Theme.S(30); } }
+        private static int ItemHeight { get { return Theme.S(56); } }
 
         private readonly List<TimelineEntry> _entries = new List<TimelineEntry>();
+        private readonly List<DaySection> _sections = new List<DaySection>();
+        private int[] _entryDocY = new int[0];
+        private int _totalDocHeight;
         private readonly Dictionary<string, float> _entryProgress = new Dictionary<string, float>();
         private readonly CustomScrollbarHelper _scroll = new CustomScrollbarHelper();
+        private readonly SpringValue _hoverRowY = SpringValue.SidebarGlide(0f);
+        private readonly TweenValue _hoverRowAlpha = new TweenValue(0f, 0.12f, CubicBezier.EaseOutStrong);
+        private bool _hoverRowHasPos;
         private string _selectedId;
         private int _hoveredIndex = -1;
         private readonly EventHandler _themeHandler;
@@ -1180,7 +1230,11 @@ namespace PcActivityMonitor
             _themeHandler = delegate
             {
                 BackColor = Theme.CardSurface;
-                UpdateScrollMetrics();
+                RebuildTimelineLayout();
+                if (_hoveredIndex >= 0 && _hoveredIndex < _entryDocY.Length)
+                {
+                    _hoverRowY.Snap(_entryDocY[_hoveredIndex]);
+                }
                 Invalidate();
             };
             Theme.ThemeChanged += _themeHandler;
@@ -1239,15 +1293,108 @@ namespace PcActivityMonitor
                 _selectedId = null;
             }
 
-            UpdateScrollMetrics();
+            RebuildTimelineLayout();
+            if (_entries.Count == 0)
+            {
+                _hoveredIndex = -1;
+                _hoverRowAlpha.Snap(0f);
+                _hoverRowHasPos = false;
+            }
+            else if (_hoveredIndex >= _entries.Count)
+            {
+                _hoveredIndex = -1;
+                UpdateHoverHighlight(-1);
+            }
             if (woke) AnimationScheduler.Wake();
             Invalidate();
+        }
+
+        private void RebuildTimelineLayout()
+        {
+            _sections.Clear();
+            int count = _entries.Count;
+            if (count == 0)
+            {
+                _entryDocY = new int[0];
+                _totalDocHeight = 0;
+                UpdateScrollMetrics();
+                return;
+            }
+
+            _entryDocY = new int[count];
+            int y = TopPad;
+            DateTime today = DateTime.Today;
+            DaySection current = null;
+            for (int i = 0; i < count; i++)
+            {
+                DateTime day = _entries[i].Time.Date;
+                if (current == null || current.Date != day)
+                {
+                    if (current != null) y += Theme.S(8);
+                    string label;
+                    if (day == today) label = "今天 | " + day.ToString("MM-dd");
+                    else if (day == today.AddDays(-1)) label = "昨天 | " + day.ToString("MM-dd");
+                    else label = day.ToString("yyyy-MM-dd");
+
+                    current = new DaySection
+                    {
+                        Date = day,
+                        Label = label,
+                        HeaderY = y,
+                        FirstEntryIndex = i,
+                        LastEntryIndex = i
+                    };
+                    _sections.Add(current);
+                    y += GroupHeaderHeight;
+                }
+                else
+                {
+                    current.LastEntryIndex = i;
+                }
+
+                _entryDocY[i] = y;
+                y += ItemHeight;
+            }
+
+            _totalDocHeight = y + Theme.S(12);
+            UpdateScrollMetrics();
+        }
+
+        private void UpdateHoverHighlight(int nextIndex)
+        {
+            if (nextIndex >= 0 && nextIndex < _entryDocY.Length)
+            {
+                float targetY = _entryDocY[nextIndex];
+                if (!_hoverRowHasPos || _hoverRowAlpha.Value <= 0.02f)
+                {
+                    _hoverRowY.Snap(targetY);
+                    _hoverRowHasPos = true;
+                }
+                else
+                {
+                    _hoverRowY.Target = targetY;
+                }
+                if (Math.Abs(_hoverRowAlpha.Target - 1f) > 0.001f)
+                {
+                    _hoverRowAlpha.AnimateTo(1f, 0.12f, CubicBezier.EaseOutStrong);
+                }
+                AnimationScheduler.Wake();
+            }
+            else
+            {
+                if (_hoverRowAlpha.Target > 0f)
+                {
+                    _hoverRowAlpha.AnimateTo(0f, 0.12f, CubicBezier.EaseOutStrong);
+                    AnimationScheduler.Wake();
+                }
+            }
         }
 
         public bool Advance(float dt)
         {
             if (!Visible || IsDisposed) return false;
             bool any = false;
+            bool dirty = false;
             var keys = new List<string>(_entryProgress.Keys);
             for (int i = 0; i < keys.Count; i++)
             {
@@ -1259,21 +1406,45 @@ namespace PcActivityMonitor
                     if (p >= 1f) p = 1f;
                     else any = true;
                     _entryProgress[k] = p;
+                    dirty = true;
                 }
             }
-            if (any) Invalidate();
+
+            bool yWas = !_hoverRowY.IsSettled;
+            bool aWas = _hoverRowAlpha.IsActive;
+            bool yMov = _hoverRowY.Step(dt);
+            bool aMov = _hoverRowAlpha.Step(dt);
+            if (!aMov && _hoverRowAlpha.Value <= 0.001f && _hoveredIndex < 0)
+            {
+                _hoverRowHasPos = false;
+            }
+            if (yWas || aWas) dirty = true;
+            if (yMov || aMov) any = true;
+
+            if (dirty) Invalidate();
             return any;
         }
 
         private void UpdateScrollMetrics()
         {
-            _scroll.UpdateMetrics(_entries.Count * ItemHeight + Theme.S(16), Height);
+            _scroll.UpdateMetrics(_totalDocHeight, Height);
         }
 
         protected override void OnResize(EventArgs e)
         {
             base.OnResize(e);
             UpdateScrollMetrics();
+        }
+
+        protected override void OnVisibleChanged(EventArgs e)
+        {
+            base.OnVisibleChanged(e);
+            if (!Visible)
+            {
+                _hoveredIndex = -1;
+                _hoverRowAlpha.Snap(0f);
+                _hoverRowHasPos = false;
+            }
         }
 
         protected override void OnMouseWheel(MouseEventArgs e)
@@ -1311,6 +1482,7 @@ namespace PcActivityMonitor
             {
                 _hoveredIndex = hit;
                 Cursor = hit >= 0 ? Cursors.Hand : Cursors.Default;
+                UpdateHoverHighlight(hit);
                 Invalidate();
             }
             base.OnMouseMove(e);
@@ -1328,6 +1500,7 @@ namespace PcActivityMonitor
             if (_hoveredIndex != -1)
             {
                 _hoveredIndex = -1;
+                UpdateHoverHighlight(-1);
                 changed = true;
             }
             Cursor = Cursors.Default;
@@ -1357,8 +1530,20 @@ namespace PcActivityMonitor
 
         private int HitIndex(int y)
         {
-            int idx = (y - Theme.S(8) + _scroll.ScrollOffset) / ItemHeight;
-            return idx >= 0 && idx < _entries.Count ? idx : -1;
+            int count = _entryDocY.Length;
+            if (count == 0) return -1;
+            int docY = y + _scroll.ScrollOffset;
+            int lo = 0;
+            int hi = count - 1;
+            while (lo <= hi)
+            {
+                int mid = lo + (hi - lo) / 2;
+                int top = _entryDocY[mid];
+                if (docY < top) hi = mid - 1;
+                else if (docY >= top + ItemHeight) lo = mid + 1;
+                else return mid;
+            }
+            return -1;
         }
 
         private void SelectAt(int index)
@@ -1367,23 +1552,42 @@ namespace PcActivityMonitor
             string nextId = _entries[index].Id;
             if (_selectedId == nextId) return;
             _selectedId = nextId;
-            int topPad = Theme.S(8);
-            _scroll.EnsureVisible(topPad + index * ItemHeight, topPad + (index + 1) * ItemHeight);
+            if (index < _entryDocY.Length)
+            {
+                int topY = _entryDocY[index];
+                _scroll.EnsureVisible(topY, topY + ItemHeight);
+            }
             Invalidate();
             if (SelectedEntryChanged != null) SelectedEntryChanged(this, EventArgs.Empty);
         }
 
         private void GetVisibleEventRange(out int first, out int last)
         {
-            if (_entries.Count <= 0 || Height <= 0)
+            int count = _entryDocY.Length;
+            if (count <= 0 || Height <= 0)
             {
                 first = 0;
                 last = -1;
                 return;
             }
-            int topPad = Theme.S(8);
-            first = Math.Max(0, (_scroll.ScrollOffset - topPad) / ItemHeight);
-            last = Math.Min(_entries.Count - 1, (_scroll.ScrollOffset + Height - topPad - 1) / ItemHeight);
+            int viewTop = _scroll.ScrollOffset;
+            int viewBottom = viewTop + Height;
+            first = -1;
+            last = -1;
+            for (int i = 0; i < count; i++)
+            {
+                int top = _entryDocY[i];
+                int bottom = top + ItemHeight;
+                if (bottom <= viewTop) continue;
+                if (top >= viewBottom) break;
+                if (first < 0) first = i;
+                last = i;
+            }
+            if (first < 0)
+            {
+                first = 0;
+                last = -1;
+            }
         }
 
         private void SelectAtFromAccessibility(int index)
@@ -1419,6 +1623,15 @@ namespace PcActivityMonitor
             base.WndProc(ref m);
         }
 
+        private Rectangle GetEntryRowRect(int index)
+        {
+            if (index < 0 || index >= _entryDocY.Length) return Rectangle.Empty;
+            int rowX = Theme.S(48);
+            int rightPad = _scroll.IsScrollable ? Theme.S(18) : Theme.S(12);
+            int rowY = _entryDocY[index] - _scroll.ScrollOffset;
+            return new Rectangle(rowX, rowY + Theme.S(3), Math.Max(Theme.S(60), Width - rowX - rightPad), ItemHeight - Theme.S(6));
+        }
+
         private List<UiaVirtualNode> BuildUiaNodes()
         {
             var nodes = new List<UiaVirtualNode>();
@@ -1427,17 +1640,13 @@ namespace PcActivityMonitor
             GetVisibleEventRange(out first, out last);
             if (last < first) return nodes;
 
-            int topPad = Theme.S(8);
-            int cardX = Theme.S(54);
-            int cardRightPad = Theme.S(20);
             int selIdx = SelectedIndex;
             Rectangle client = ClientRectangle;
 
             for (int i = first; i <= last; i++)
             {
                 TimelineEntry item = _entries[i];
-                int rowY = topPad + i * ItemHeight - _scroll.ScrollOffset;
-                var cardRect = new Rectangle(cardX, rowY + Theme.S(4), Math.Max(Theme.S(60), Width - cardX - cardRightPad), ItemHeight - Theme.S(8));
+                Rectangle cardRect = GetEntryRowRect(i);
                 Rectangle clipped = Rectangle.Intersect(client, cardRect);
                 string text = item.Time.ToString("HH:mm:ss") + " " + (item.Kind ?? "") + " " + (item.Subject ?? "");
                 if (!string.IsNullOrEmpty(item.Where)) text += " | " + item.Where;
@@ -1562,11 +1771,7 @@ namespace PcActivityMonitor
                 get
                 {
                     if (_owner.IsDisposed || !_owner.IsHandleCreated) return Rectangle.Empty;
-                    int topPad = Theme.S(8);
-                    int rowY = topPad + _entryIndex * ItemHeight - _owner._scroll.ScrollOffset;
-                    int cardX = Theme.S(54);
-                    int cardRightPad = Theme.S(20);
-                    var cardRect = new Rectangle(cardX, rowY + Theme.S(4), Math.Max(Theme.S(60), _owner.Width - cardX - cardRightPad), ItemHeight - Theme.S(8));
+                    Rectangle cardRect = _owner.GetEntryRowRect(_entryIndex);
                     Rectangle clipped = Rectangle.Intersect(_owner.ClientRectangle, cardRect);
                     if (clipped.IsEmpty) return Rectangle.Empty;
                     return _owner.RectangleToScreen(clipped);
@@ -1603,6 +1808,34 @@ namespace PcActivityMonitor
             }
         }
 
+        private static void ResolveEventMarkerStyle(TimelineEntry item, out Color fill, out Color border, out Color ink)
+        {
+            if (item != null && item.Icon == IconKind.UsbIn)
+            {
+                fill = Theme.EmeraldFill;
+                border = Theme.EmeraldBorder;
+                ink = Theme.Emerald;
+            }
+            else if (item != null && item.Icon == IconKind.UsbOut)
+            {
+                fill = Theme.AmberFill;
+                border = Theme.AmberBorder;
+                ink = Theme.Amber;
+            }
+            else if (item != null && item.Icon == IconKind.ProcStart)
+            {
+                fill = Theme.AccentFill;
+                border = Theme.AccentBorder;
+                ink = Theme.Accent;
+            }
+            else
+            {
+                fill = Theme.Well;
+                border = Theme.HairlineStrong;
+                ink = Theme.TextMuted;
+            }
+        }
+
         protected override void OnPaint(PaintEventArgs e)
         {
             Graphics g = e.Graphics;
@@ -1626,96 +1859,208 @@ namespace PcActivityMonitor
                 return;
             }
 
-            int topPad = Theme.S(8);
-            int railX = Theme.S(32);
-            int totalTailY = topPad + (_entries.Count - 1) * ItemHeight + ItemHeight / 2 - _scroll.ScrollOffset;
-            int firstY = topPad + ItemHeight / 2 - _scroll.ScrollOffset;
-            if (_entries.Count > 1)
+            int scrollY = _scroll.ScrollOffset;
+            float railX = Theme.Sf(27f);
+            float nodeD = Theme.Sf(22f);
+            float nodeR = nodeD * 0.5f;
+            float nodeIconS = Theme.Sf(11.5f);
+            int rowX = Theme.S(48);
+            int rightPad = _scroll.IsScrollable ? Theme.S(18) : Theme.S(12);
+            int rowW = Math.Max(Theme.S(60), Width - rowX - rightPad);
+            TextFormatFlags measureFlags = TextFormatFlags.NoPadding | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix;
+
+            // 1. Date section headers & per-section continuous 1px vertical connector spines (21st.dev #35051)
+            for (int s = 0; s < _sections.Count; s++)
             {
-                using (var railPen = new Pen(Theme.Hairline, Theme.Sf(1.5f)))
+                DaySection sec = _sections[s];
+                int hdrY = sec.HeaderY - scrollY;
+                if (hdrY + GroupHeaderHeight > 0 && hdrY < Height)
                 {
-                    g.DrawLine(railPen, railX, Math.Max(0, firstY), railX, Math.Min(Height, totalTailY));
+                    int labelX = Theme.S(16);
+                    int labelW = TextRenderer.MeasureText(sec.Label, Theme.FontMicro, new Size(int.MaxValue, int.MaxValue), measureFlags).Width + Theme.S(4);
+                    TextRenderer.DrawText(g, sec.Label, Theme.FontMicro,
+                        new Rectangle(labelX, hdrY, labelW, GroupHeaderHeight),
+                        Theme.TextSecondary,
+                        TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix | TextFormatFlags.PreserveGraphicsClipping);
+
+                    string countStr = sec.Count + " 条";
+                    int countW = TextRenderer.MeasureText(countStr, Theme.FontMonoMicro, new Size(int.MaxValue, int.MaxValue), measureFlags).Width + Theme.S(10);
+                    var countRect = new RectangleF(labelX + labelW + Theme.Sf(6f), hdrY + (GroupHeaderHeight - Theme.Sf(16f)) * 0.5f, countW, Theme.Sf(16f));
+                    using (GraphicsPath cp = Theme.CreateRoundedRect(countRect, Theme.Sf(4f)))
+                    using (var cb = new SolidBrush(Theme.Well))
+                    using (var cPen = new Pen(Theme.Hairline, 1f))
+                    {
+                        g.FillPath(cb, cp);
+                        g.DrawPath(cPen, cp);
+                    }
+                    TextRenderer.DrawText(g, countStr, Theme.FontMonoMicro, Rectangle.Round(countRect), Theme.TextMuted,
+                        TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix | TextFormatFlags.PreserveGraphicsClipping);
+
+                    float ruleLeft = countRect.Right + Theme.Sf(10f);
+                    float ruleRight = Width - rightPad;
+                    if (ruleRight > ruleLeft + Theme.Sf(12f))
+                    {
+                        float ruleY = hdrY + GroupHeaderHeight * 0.5f;
+                        using (var rulePen = new Pen(Theme.Hairline, 1f))
+                        {
+                            g.DrawLine(rulePen, ruleLeft, ruleY, ruleRight, ruleY);
+                        }
+                    }
+                }
+
+                // Continuous 1px vertical connector line within this day section only (skips across date headers)
+                if (sec.LastEntryIndex > sec.FirstEntryIndex && sec.LastEntryIndex < _entryDocY.Length)
+                {
+                    float firstNodeBottomY = _entryDocY[sec.FirstEntryIndex] + ItemHeight * 0.5f - scrollY + nodeR;
+                    float lastNodeCenterY = _entryDocY[sec.LastEntryIndex] + ItemHeight * 0.5f - scrollY;
+                    if (lastNodeCenterY > 0f && firstNodeBottomY < Height && lastNodeCenterY > firstNodeBottomY)
+                    {
+                        float y1 = Math.Max(0f, firstNodeBottomY);
+                        float y2 = Math.Min(Height, lastNodeCenterY);
+                        using (var railPen = new Pen(Theme.Hairline, 1f))
+                        {
+                            g.DrawLine(railPen, railX, y1, railX, y2);
+                        }
+                    }
                 }
             }
 
-            int first = Math.Max(0, (_scroll.ScrollOffset - topPad) / ItemHeight);
-            int last = Math.Min(_entries.Count - 1, (_scroll.ScrollOffset + Height) / ItemHeight + 1);
+            // 2. Smooth gliding hover row highlight (6px radius)
+            if (_hoverRowAlpha.Value > 0.01f)
+            {
+                float hoverY = _hoverRowY.Value - scrollY;
+                if (hoverY + ItemHeight > 0 && hoverY < Height)
+                {
+                    int hoverAlpha = (int)Math.Round(255f * Math.Max(0f, Math.Min(1f, _hoverRowAlpha.Value)));
+                    var hoverRect = new RectangleF(rowX, hoverY + Theme.S(3), rowW, ItemHeight - Theme.S(6));
+                    using (GraphicsPath hp = Theme.CreateRoundedRect(hoverRect, Theme.Sf(4f)))
+                    using (var hb = new SolidBrush(Theme.WithAlpha(Theme.RowHover, hoverAlpha)))
+                    {
+                        g.FillPath(hb, hp);
+                    }
+                    float tBarW = Theme.Sf(2.0f);
+                    var tBarRect = new RectangleF(hoverRect.X + Theme.Sf(0.5f), hoverRect.Y + Theme.Sf(6f), tBarW, Math.Max(4f, hoverRect.Height - Theme.Sf(12f)));
+                    using (GraphicsPath tbp = Theme.CreateRoundedRect(tBarRect, tBarW * 0.5f))
+                    using (var tAcc = new SolidBrush(Theme.WithAlpha(Theme.Accent, (int)Math.Round(hoverAlpha * 0.85f))))
+                    {
+                        g.FillPath(tAcc, tbp);
+                    }
+                }
+            }
+
+            // 3. Visible event nodes & rows
+            int first, last;
+            GetVisibleEventRange(out first, out last);
             int selIdx = SelectedIndex;
-            float nodeR = Theme.Sf(13f);
-            float nodeIconS = Theme.Sf(13f);
-            int cardX = Theme.S(54);
-            int cardRightPad = Theme.S(20);
 
             for (int i = first; i <= last; i++)
             {
                 TimelineEntry item = _entries[i];
                 float rawP = _entryProgress.ContainsKey(item.Id) ? _entryProgress[item.Id] : 1f;
                 float eased = CubicBezier.EaseOut(rawP);
-                int slideDy = (int)Math.Round((1f - eased) * -Theme.Sf(8f));
-                int rowY = topPad + i * ItemHeight - _scroll.ScrollOffset + slideDy;
+                int slideDy = (int)Math.Round((1f - eased) * -Theme.Sf(6f));
+                int rowY = _entryDocY[i] - scrollY + slideDy;
 
                 bool selected = i == selIdx;
-                bool hovered = i == _hoveredIndex;
+                var cardRect = new Rectangle(rowX, rowY + Theme.S(3), rowW, ItemHeight - Theme.S(6));
 
-                var cardRect = new Rectangle(cardX, rowY + Theme.S(4), Math.Max(Theme.S(60), Width - cardX - cardRightPad), ItemHeight - Theme.S(8));
-                if (selected || hovered)
+                if (selected)
                 {
-                    Color fill = selected ? Theme.SelectedRow : Theme.RowHover;
-                    Color border = selected ? Theme.HairlineStrong : Theme.Hairline;
-                    using (GraphicsPath rp = Theme.CreateRoundedRect(cardRect, Theme.Sf(8f)))
-                    using (var rb = new SolidBrush(fill))
-                    using (var rPen = new Pen(border, 1f))
+                    var selRectF = new RectangleF(cardRect.X, cardRect.Y, cardRect.Width - 1f, cardRect.Height - 1f);
+                    using (GraphicsPath rp = Theme.CreateRoundedRect(selRectF, Theme.Sf(6f)))
+                    using (var rb = new SolidBrush(Theme.SelectedRow))
+                    using (var rPen = new Pen(Theme.WithAlpha(Theme.Accent, Theme.IsDark ? 68 : 54), 1f))
                     {
                         g.FillPath(rb, rp);
                         g.DrawPath(rPen, rp);
                     }
-                    if (selected)
+                    float barW = Theme.Sf(2.5f);
+                    var barRect = new RectangleF(cardRect.X + Theme.Sf(0.5f), cardRect.Y + Theme.Sf(7f), barW, cardRect.Height - Theme.Sf(14f));
+                    using (GraphicsPath bp = Theme.CreateRoundedRect(barRect, barW * 0.5f))
+                    using (var barBrush = new SolidBrush(Theme.Accent))
                     {
-                        using (var barBrush = new SolidBrush(Theme.Accent))
-                        {
-                            g.FillRectangle(barBrush, cardRect.X, cardRect.Y + Theme.S(8), Theme.S(2), cardRect.Height - Theme.S(16));
-                        }
+                        g.FillPath(barBrush, bp);
                     }
                 }
 
-                int nodeY = rowY + ItemHeight / 2;
-                var nodeRect = new RectangleF(railX - nodeR, nodeY - nodeR, nodeR * 2f, nodeR * 2f);
+                // 22px crisp circular flat marker with semantic soft tint fill + 1px semantic border
+                Color mFill, mBorder, mInk;
+                ResolveEventMarkerStyle(item, out mFill, out mBorder, out mInk);
+                float nodeY = rowY + ItemHeight * 0.5f;
+                var nodeRect = new RectangleF(railX - nodeR, nodeY - nodeR, nodeD, nodeD);
                 int alpha = (int)Math.Round(255f * eased);
-                Color nodeColor = Theme.WithAlpha(item.Accent, alpha);
-                using (var nodeBg = new SolidBrush(Theme.Card))
-                using (var nodeTint = new SolidBrush(Theme.WithAlpha(item.Accent, (int)Math.Round(26f * eased))))
-                using (var nodePen = new Pen(Theme.WithAlpha(item.Accent, (int)Math.Round(100f * eased)), 1.2f))
+                Color drawFill = eased >= 0.999f ? mFill : Theme.WithAlpha(mFill, (int)Math.Round(mFill.A * eased));
+                Color drawBorder = eased >= 0.999f ? mBorder : Theme.WithAlpha(mBorder, (int)Math.Round(mBorder.A * eased));
+                Color drawInk = eased >= 0.999f ? mInk : Theme.WithAlpha(mInk, (int)Math.Round(mInk.A * eased));
+
+                using (var nodeBg = new SolidBrush(Theme.CardSurface))
+                using (var nodeTint = new SolidBrush(drawFill))
+                using (var nodePen = new Pen(drawBorder, 1f))
                 {
                     g.FillEllipse(nodeBg, nodeRect);
                     g.FillEllipse(nodeTint, nodeRect);
                     g.DrawEllipse(nodePen, nodeRect);
                 }
-                Icons.Draw(g, item.Icon, new RectangleF(railX - nodeIconS * 0.5f, nodeY - nodeIconS * 0.5f, nodeIconS, nodeIconS), nodeColor, Theme.Sf(1.4f));
+                Icons.Draw(g, item.Icon, new RectangleF(railX - nodeIconS * 0.5f, nodeY - nodeIconS * 0.5f, nodeIconS, nodeIconS), drawInk, Theme.Sf(1.35f));
 
-                int kindW = TextRenderer.MeasureText(item.Kind, Theme.FontMicro, new Size(int.MaxValue, int.MaxValue),
-                    TextFormatFlags.NoPadding | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix).Width + Theme.S(14);
-                var badgeRect = new RectangleF(cardRect.X + Theme.Sf(12f), cardRect.Y + Theme.Sf(7f), kindW, Theme.Sf(18f));
-                Theme.DrawBadge(g, badgeRect, item.Kind, Theme.FontMicro,
-                    Theme.WithAlpha(item.Accent, 24), Theme.WithAlpha(item.Accent, 68), nodeColor);
-
+                // Right-aligned monospace clock timestamp (HH:mm:ss)
                 string timeText = item.Time.ToString("HH:mm:ss");
-                int timeW = Theme.S(70);
+                int timeW = Theme.S(64);
                 TextRenderer.DrawText(g, timeText, Theme.FontMonoSmall,
-                    new Rectangle(cardRect.Right - timeW - Theme.S(12), cardRect.Y + Theme.S(6), timeW, Theme.S(20)),
+                    new Rectangle(cardRect.Right - timeW - Theme.S(12), cardRect.Y + Theme.S(6), timeW, Theme.S(19)),
                     Theme.TextMuted,
-                    TextFormatFlags.Right | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix | TextFormatFlags.PreserveGraphicsClipping);
+                    TextFormatFlags.Right | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix | TextFormatFlags.PreserveGraphicsClipping);
 
-                int subjectX = (int)Math.Round(badgeRect.Right + Theme.Sf(10f));
-                int subjectW = Math.Max(Theme.S(40), cardRect.Right - timeW - Theme.S(18) - subjectX);
-                TextRenderer.DrawText(g, item.Subject ?? "—", Theme.FontBody,
-                    new Rectangle(subjectX, cardRect.Y + Theme.S(6), subjectW, Theme.S(20)),
-                    Theme.WithAlpha(Theme.TextPrimary, alpha),
+                // Bold title + clean inline semantic category tag
+                string titleText = string.IsNullOrEmpty(item.Subject) ? "—" : item.Subject;
+                string kindText = item.Kind ?? "";
+                int tagW = string.IsNullOrEmpty(kindText)
+                    ? 0
+                    : TextRenderer.MeasureText(kindText, Theme.FontMicro, new Size(int.MaxValue, int.MaxValue), measureFlags).Width + Theme.S(12);
+                int availTopW = Math.Max(Theme.S(40), cardRect.Width - Theme.S(24) - timeW - Theme.S(8));
+                int maxTitleW = tagW > 0 ? Math.Max(Theme.S(36), availTopW - tagW - Theme.S(8)) : availTopW;
+                int naturalTitleW = TextRenderer.MeasureText(titleText, Theme.FontBodyMedium, new Size(int.MaxValue, int.MaxValue), measureFlags).Width + Theme.S(2);
+                int drawTitleW = Math.Min(naturalTitleW, maxTitleW);
+
+                Color titleColor = eased >= 0.999f ? Theme.TextPrimary : Theme.LerpColor(Theme.CardSurface, Theme.TextPrimary, eased);
+                TextRenderer.DrawText(g, titleText, Theme.FontBodyMedium,
+                    new Rectangle(cardRect.X + Theme.S(12), cardRect.Y + Theme.S(6), drawTitleW, Theme.S(19)),
+                    titleColor,
                     TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix | TextFormatFlags.PreserveGraphicsClipping);
 
-                TextRenderer.DrawText(g, item.Where ?? "—", Theme.FontMonoMicro,
-                    new Rectangle(cardRect.X + Theme.S(12), cardRect.Y + Theme.S(28), Math.Max(Theme.S(40), cardRect.Width - Theme.S(24)), Theme.S(16)),
-                    Theme.WithAlpha(Theme.TextMuted, alpha),
+                if (tagW > 0 && cardRect.X + Theme.S(12) + drawTitleW + Theme.S(6) + tagW <= cardRect.Right - timeW - Theme.S(16))
+                {
+                    var badgeRect = new RectangleF(cardRect.X + Theme.S(12) + drawTitleW + Theme.Sf(6f), cardRect.Y + Theme.Sf(7f), tagW, Theme.Sf(17f));
+                    using (GraphicsPath tp = Theme.CreateRoundedRect(badgeRect, Theme.Sf(4f)))
+                    using (var tb = new SolidBrush(drawFill))
+                    using (var tPen = new Pen(drawBorder, 1f))
+                    {
+                        g.FillPath(tb, tp);
+                        g.DrawPath(tPen, tp);
+                    }
+                    Color tagTextColor = eased >= 0.999f ? mInk : Theme.LerpColor(Theme.CardSurface, mInk, eased);
+                    TextRenderer.DrawText(g, kindText, Theme.FontMicro, Rectangle.Round(badgeRect),
+                        tagTextColor,
+                        TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix | TextFormatFlags.PreserveGraphicsClipping);
+                }
+
+                // Detail subtitle
+                Color subColor = eased >= 0.999f ? Theme.TextMuted : Theme.LerpColor(Theme.CardSurface, Theme.TextMuted, eased);
+                TextRenderer.DrawText(g, string.IsNullOrEmpty(item.Where) ? "—" : item.Where, Theme.FontMonoMicro,
+                    new Rectangle(cardRect.X + Theme.S(12), cardRect.Y + Theme.S(27), Math.Max(Theme.S(40), cardRect.Width - Theme.S(24)), Theme.S(16)),
+                    subColor,
                     TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix | TextFormatFlags.PreserveGraphicsClipping);
+
+                // Subtle separator between consecutive rows in the same day section
+                bool sameSectionNext = (i + 1) < _entries.Count && _entries[i + 1].Time.Date == item.Time.Date;
+                if (sameSectionNext && !selected && (i + 1) != selIdx)
+                {
+                    int sepY = rowY + ItemHeight - 1;
+                    using (var sepPen = new Pen(Theme.Hairline, 1f))
+                    {
+                        g.DrawLine(sepPen, cardRect.X + Theme.S(12), sepY, cardRect.Right - Theme.S(10), sepY);
+                    }
+                }
             }
 
             _scroll.Draw(g, _scroll.GetTrackBounds(ClientRectangle));
@@ -1747,6 +2092,14 @@ namespace PcActivityMonitor
         public bool IsMono;
     }
 
+    internal sealed class InspectorAction
+    {
+        public string Label;
+        public IconKind Icon;
+        public Action Callback;
+        public bool IsPrimary;
+    }
+
     internal sealed class InspectorEndpoint
     {
         public string Protocol;
@@ -1767,6 +2120,7 @@ namespace PcActivityMonitor
         public string AlertText;
         public string EmptyTitle;
         public string EmptyBody;
+        public readonly List<InspectorAction> Actions = new List<InspectorAction>();
         public readonly List<InspectorPair> Specs = new List<InspectorPair>();
         public readonly List<InspectorCopyBlock> Blocks = new List<InspectorCopyBlock>();
         public readonly List<InspectorEndpoint> Endpoints = new List<InspectorEndpoint>();
@@ -1774,6 +2128,17 @@ namespace PcActivityMonitor
 
     internal sealed class InspectorPanelControl : Control, IAnimatable
     {
+        private sealed class ActionHitTarget
+        {
+            public Rectangle Bounds;
+            public string Label;
+            public IconKind Icon;
+            public Action Callback;
+            public bool IsPrimary;
+            public int Index;
+            public bool VisibleInViewport;
+        }
+
         private sealed class CopyHitTarget
         {
             public Rectangle Bounds;
@@ -1790,6 +2155,7 @@ namespace PcActivityMonitor
             public bool CanCopy;
             public Rectangle BoxRect;
             public int BoxInnerW;
+            public string WrappedContent;
         }
 
         private sealed class EndpointLayout
@@ -1800,15 +2166,20 @@ namespace PcActivityMonitor
 
         private InspectorModel _model;
         private readonly CustomScrollbarHelper _scroll = new CustomScrollbarHelper();
+        private readonly List<ActionHitTarget> _actionTargets = new List<ActionHitTarget>();
         private readonly List<CopyHitTarget> _copyTargets = new List<CopyHitTarget>();
         private readonly List<BlockLayout> _blockLayouts = new List<BlockLayout>();
         private readonly List<EndpointLayout> _endpointLayouts = new List<EndpointLayout>();
         private readonly Timer _copiedTimer = new Timer { Interval = 1500 };
         private readonly SpringValue _copyCheckProgress = SpringValue.CheckDraw(0f);
         private readonly SpringValue _copyPressScale = SpringValue.ButtonTactile(1f);
+        private readonly SpringValue _actionPressScale = SpringValue.ButtonTactile(1f);
         private readonly SpringValue _closePressScale = SpringValue.ButtonTactile(1f);
         private readonly TweenValue _contentEnter = new TweenValue(1f, 0.16f, CubicBezier.EaseOutStrong);
         private string _lastModelIdentity = "";
+        private int _hoveredActionIdx = -1;
+        private int _pressedActionIdx = -1;
+        private int _pressAnimActionIdx = -1;
         private int _hoveredCopyIdx = -1;
         private int _pressedCopyIdx = -1;
         private int _pressAnimCopyIdx = -1;
@@ -1880,11 +2251,13 @@ namespace PcActivityMonitor
 
             bool checkWas = !_copyCheckProgress.IsSettled;
             bool copyPressWas = !_copyPressScale.IsSettled;
+            bool actionPressWas = !_actionPressScale.IsSettled;
             bool closePressWas = !_closePressScale.IsSettled;
             bool contentWas = _contentEnter.IsActive;
 
             bool checkMov = _copyCheckProgress.Step(dt);
             bool copyPressMov = _copyPressScale.Step(dt);
+            bool actionPressMov = _actionPressScale.Step(dt);
             bool closePressMov = _closePressScale.Step(dt);
             bool contentMov = _contentEnter.Step(dt);
 
@@ -1892,13 +2265,17 @@ namespace PcActivityMonitor
             {
                 _pressAnimCopyIdx = -1;
             }
+            if (!actionPressMov && _pressedActionIdx < 0 && Math.Abs(_actionPressScale.Value - 1f) < 0.001f)
+            {
+                _pressAnimActionIdx = -1;
+            }
 
-            if (checkWas || copyPressWas || closePressWas || contentWas)
+            if (checkWas || copyPressWas || actionPressWas || closePressWas || contentWas)
             {
                 Invalidate();
             }
 
-            return checkMov || copyPressMov || closePressMov || contentMov;
+            return checkMov || copyPressMov || actionPressMov || closePressMov || contentMov;
         }
 
         public void SetModel(InspectorModel model, bool resetScroll)
@@ -1915,6 +2292,10 @@ namespace PcActivityMonitor
             {
                 if (resetScroll) _scroll.ScrollOffset = 0;
                 _copiedIdx = -1;
+                _hoveredActionIdx = -1;
+                _pressedActionIdx = -1;
+                _pressAnimActionIdx = -1;
+                _actionPressScale.Snap(1f);
                 _hoveredCopyIdx = -1;
                 _pressedCopyIdx = -1;
                 _pressAnimCopyIdx = -1;
@@ -1942,6 +2323,7 @@ namespace PcActivityMonitor
         {
             return _model == null
                 || (string.IsNullOrEmpty(_model.AlertText)
+                    && _model.Actions.Count == 0
                     && _model.Specs.Count == 0
                     && _model.Blocks.Count == 0
                     && _model.Endpoints.Count == 0);
@@ -1955,6 +2337,7 @@ namespace PcActivityMonitor
 
         private void RecalculateLayout()
         {
+            _actionTargets.Clear();
             _copyTargets.Clear();
             _blockLayouts.Clear();
             _endpointLayouts.Clear();
@@ -1996,10 +2379,99 @@ namespace PcActivityMonitor
             MeasureAndBuildLayout(_scroll.IsScrollable, true);
         }
 
+        private static bool IsPreferredWrapBreakChar(char ch)
+        {
+            return ch == '\\' || ch == '/' || ch == '&' || ch == '#' || ch == ';' || ch == ',' || ch == ' ' || ch == '-' || ch == '_';
+        }
+
+        private static int MeasureSingleLineWidth(string text, Font font)
+        {
+            if (string.IsNullOrEmpty(text)) return 0;
+            return TextRenderer.MeasureText(text, font, new Size(int.MaxValue, int.MaxValue),
+                TextFormatFlags.NoPadding | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix).Width;
+        }
+
+        private static string WrapBlockText(string text, Font font, int maxWidth)
+        {
+            if (string.IsNullOrEmpty(text) || font == null) return text ?? "";
+            int safeMaxW = Math.Max(Theme.S(16), maxWidth - Theme.S(2));
+            string normalized = text.Replace("\r\n", "\n").Replace('\r', '\n');
+            string[] paragraphs = normalized.Split('\n');
+            var sb = new StringBuilder(text.Length + 16);
+
+            for (int p = 0; p < paragraphs.Length; p++)
+            {
+                if (p > 0) sb.Append("\r\n");
+                string line = paragraphs[p];
+                if (line.Length == 0 || MeasureSingleLineWidth(line, font) <= safeMaxW)
+                {
+                    sb.Append(line);
+                    continue;
+                }
+
+                int pos = 0;
+                bool firstSeg = true;
+                while (pos < line.Length)
+                {
+                    if (!firstSeg) sb.Append("\r\n");
+                    firstSeg = false;
+
+                    string rem = line.Substring(pos);
+                    if (MeasureSingleLineWidth(rem, font) <= safeMaxW)
+                    {
+                        sb.Append(rem);
+                        break;
+                    }
+
+                    int lo = 1;
+                    int hi = rem.Length;
+                    while (lo < hi)
+                    {
+                        int mid = lo + (hi - lo + 1) / 2;
+                        if (MeasureSingleLineWidth(rem.Substring(0, mid), font) <= safeMaxW)
+                        {
+                            lo = mid;
+                        }
+                        else
+                        {
+                            hi = mid - 1;
+                        }
+                    }
+
+                    int fitLen = lo;
+                    int take = fitLen;
+                    int minBreakIdx = Math.Max(0, fitLen / 3);
+                    for (int idx = fitLen - 1; idx >= minBreakIdx; idx--)
+                    {
+                        if (IsPreferredWrapBreakChar(rem[idx]))
+                        {
+                            take = idx + 1;
+                            break;
+                        }
+                    }
+
+                    if (take <= 0) take = 1;
+                    string seg = rem.Substring(0, take);
+                    if (seg.Length > 1 && seg[seg.Length - 1] == ' ')
+                    {
+                        sb.Append(seg.TrimEnd(' '));
+                    }
+                    else
+                    {
+                        sb.Append(seg);
+                    }
+                    pos += take;
+                }
+            }
+
+            return sb.ToString();
+        }
+
         private int MeasureAndBuildLayout(bool assumeScrollable, bool populateRects)
         {
             if (populateRects)
             {
+                _actionTargets.Clear();
                 _copyTargets.Clear();
                 _blockLayouts.Clear();
                 _endpointLayouts.Clear();
@@ -2029,6 +2501,45 @@ namespace PcActivityMonitor
                     _alertTextW = textW;
                 }
                 relY += bannerH + Theme.S(12);
+            }
+
+            // 0.5 Action buttons row (horizontal wrap, immediately discoverable above Specs)
+            if (_model.Actions != null && _model.Actions.Count > 0)
+            {
+                int btnH = Theme.S(28);
+                int btnGapX = Theme.S(8);
+                int btnGapY = Theme.S(6);
+                int curX = leftX;
+                for (int i = 0; i < _model.Actions.Count; i++)
+                {
+                    InspectorAction act = _model.Actions[i];
+                    string label = act != null && !string.IsNullOrEmpty(act.Label) ? act.Label : "操作";
+                    IconKind icon = act != null ? act.Icon : IconKind.None;
+                    int labelW = MeasureSingleLineWidth(label, Theme.FontSmall);
+                    int iconSpace = icon != IconKind.None ? Theme.S(18) : 0;
+                    int bw = Math.Min(contentW, Theme.S(20) + iconSpace + labelW);
+                    if (curX > leftX && curX + bw > leftX + contentW)
+                    {
+                        curX = leftX;
+                        relY += btnH + btnGapY;
+                    }
+                    var btnRect = new Rectangle(curX, offsetBase + relY, bw, btnH);
+                    if (populateRects)
+                    {
+                        _actionTargets.Add(new ActionHitTarget
+                        {
+                            Bounds = btnRect,
+                            Label = label,
+                            Icon = icon,
+                            Callback = act != null ? act.Callback : null,
+                            IsPrimary = act != null && act.IsPrimary,
+                            Index = i,
+                            VisibleInViewport = _viewport.IntersectsWith(btnRect)
+                        });
+                    }
+                    curX += bw + btnGapX;
+                }
+                relY += btnH + Theme.S(12);
             }
 
             // 1. Key-value specs
@@ -2064,8 +2575,9 @@ namespace PcActivityMonitor
                 Font cFont = block.IsMono ? Theme.FontMonoMicro : Theme.FontSmall;
                 int boxPad = Theme.S(10);
                 int boxInnerW = Math.Max(Theme.S(40), contentW - boxPad * 2);
-                Size textSize = TextRenderer.MeasureText(content, cFont, new Size(boxInnerW, 2000),
-                    TextFormatFlags.WordBreak | TextFormatFlags.TextBoxControl | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix);
+                string wrapped = WrapBlockText(content, cFont, boxInnerW);
+                Size textSize = TextRenderer.MeasureText(wrapped, cFont, new Size(boxInnerW, 2000),
+                    TextFormatFlags.WordBreak | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix);
                 int boxH = Math.Max(Theme.S(32), textSize.Height + Theme.S(16));
                 var boxRect = new Rectangle(leftX, offsetBase + relY, contentW, boxH);
 
@@ -2077,7 +2589,8 @@ namespace PcActivityMonitor
                         ButtonRect = btnRect,
                         CanCopy = canCopy,
                         BoxRect = boxRect,
-                        BoxInnerW = boxInnerW
+                        BoxInnerW = boxInnerW,
+                        WrappedContent = wrapped
                     });
                     if (canCopy)
                     {
@@ -2144,6 +2657,22 @@ namespace PcActivityMonitor
             catch (Exception) { }
         }
 
+        private void InvokeActionSafe(int actionIndex, Action capturedCallback)
+        {
+            if (IsDisposed) return;
+            Action cb = null;
+            if (_model != null && _model.Actions != null && actionIndex >= 0 && actionIndex < _model.Actions.Count)
+            {
+                InspectorAction act = _model.Actions[actionIndex];
+                if (act != null) cb = act.Callback;
+            }
+            if (cb == null) cb = capturedCallback;
+            if (cb != null)
+            {
+                try { cb(); } catch (Exception) { }
+            }
+        }
+
         protected override void OnResize(EventArgs e)
         {
             base.OnResize(e);
@@ -2155,11 +2684,15 @@ namespace PcActivityMonitor
             base.OnVisibleChanged(e);
             if (!Visible)
             {
+                _hoveredActionIdx = -1;
+                _pressedActionIdx = -1;
+                _pressAnimActionIdx = -1;
                 _hoveredCopyIdx = -1;
                 _pressedCopyIdx = -1;
                 _pressAnimCopyIdx = -1;
                 _closeHovered = false;
                 _closePressed = false;
+                _actionPressScale.Snap(1f);
                 _copyPressScale.Snap(1f);
                 _closePressScale.Snap(1f);
             }
@@ -2203,6 +2736,17 @@ namespace PcActivityMonitor
                 }
                 if (_viewport.Contains(e.Location))
                 {
+                    for (int i = 0; i < _actionTargets.Count; i++)
+                    {
+                        if (_actionTargets[i].VisibleInViewport && _actionTargets[i].Bounds.Contains(e.Location))
+                        {
+                            _pressedActionIdx = _actionTargets[i].Index;
+                            _pressAnimActionIdx = _actionTargets[i].Index;
+                            _actionPressScale.Snap(0.96f);
+                            Invalidate(_actionTargets[i].Bounds);
+                            return;
+                        }
+                    }
                     for (int i = 0; i < _copyTargets.Count; i++)
                     {
                         if (_copyTargets[i].VisibleInViewport && _copyTargets[i].Bounds.Contains(e.Location))
@@ -2230,15 +2774,27 @@ namespace PcActivityMonitor
             if (_scroll.IsDragging) return;
 
             bool overClose = _showCloseButton && !_closeBounds.IsEmpty && _closeBounds.Contains(e.Location);
-            int hit = -1;
+            int hitAction = -1;
+            int hitCopy = -1;
             if (!overClose && _viewport.Contains(e.Location))
             {
-                for (int i = 0; i < _copyTargets.Count; i++)
+                for (int i = 0; i < _actionTargets.Count; i++)
                 {
-                    if (_copyTargets[i].VisibleInViewport && _copyTargets[i].Bounds.Contains(e.Location))
+                    if (_actionTargets[i].VisibleInViewport && _actionTargets[i].Bounds.Contains(e.Location))
                     {
-                        hit = _copyTargets[i].Index;
+                        hitAction = _actionTargets[i].Index;
                         break;
+                    }
+                }
+                if (hitAction < 0)
+                {
+                    for (int i = 0; i < _copyTargets.Count; i++)
+                    {
+                        if (_copyTargets[i].VisibleInViewport && _copyTargets[i].Bounds.Contains(e.Location))
+                        {
+                            hitCopy = _copyTargets[i].Index;
+                            break;
+                        }
                     }
                 }
             }
@@ -2253,9 +2809,19 @@ namespace PcActivityMonitor
                 }
             }
 
+            if (_pressedActionIdx >= 0)
+            {
+                float targetActionScale = (hitAction == _pressedActionIdx) ? 0.96f : 1f;
+                if (Math.Abs(_actionPressScale.Target - targetActionScale) > 0.001f)
+                {
+                    _actionPressScale.Target = targetActionScale;
+                    AnimationScheduler.Wake();
+                }
+            }
+
             if (_pressedCopyIdx >= 0)
             {
-                float targetCopyScale = (hit == _pressedCopyIdx) ? 0.96f : 1f;
+                float targetCopyScale = (hitCopy == _pressedCopyIdx) ? 0.96f : 1f;
                 if (Math.Abs(_copyPressScale.Target - targetCopyScale) > 0.001f)
                 {
                     _copyPressScale.Target = targetCopyScale;
@@ -2263,11 +2829,12 @@ namespace PcActivityMonitor
                 }
             }
 
-            if (hit != _hoveredCopyIdx || overClose != _closeHovered)
+            if (hitAction != _hoveredActionIdx || hitCopy != _hoveredCopyIdx || overClose != _closeHovered)
             {
-                _hoveredCopyIdx = hit;
+                _hoveredActionIdx = hitAction;
+                _hoveredCopyIdx = hitCopy;
                 _closeHovered = overClose;
-                Cursor = (hit >= 0 || overClose) ? Cursors.Hand : Cursors.Default;
+                Cursor = (hitAction >= 0 || hitCopy >= 0 || overClose) ? Cursors.Hand : Cursors.Default;
                 Invalidate();
             }
             base.OnMouseMove(e);
@@ -2287,6 +2854,35 @@ namespace PcActivityMonitor
                 if (shouldClose && CloseRequested != null)
                 {
                     CloseRequested(this, EventArgs.Empty);
+                }
+                base.OnMouseUp(e);
+                return;
+            }
+
+            if (_pressedActionIdx >= 0)
+            {
+                int pressedIdx = _pressedActionIdx;
+                _pressedActionIdx = -1;
+                _actionPressScale.Target = 1f;
+                AnimationScheduler.Wake();
+
+                ActionHitTarget hitTarget = null;
+                if (e.Button == MouseButtons.Left && _viewport.Contains(e.Location))
+                {
+                    for (int i = 0; i < _actionTargets.Count; i++)
+                    {
+                        if (_actionTargets[i].Index == pressedIdx && _actionTargets[i].VisibleInViewport && _actionTargets[i].Bounds.Contains(e.Location))
+                        {
+                            hitTarget = _actionTargets[i];
+                            break;
+                        }
+                    }
+                }
+
+                Invalidate();
+                if (hitTarget != null)
+                {
+                    InvokeActionSafe(hitTarget.Index, hitTarget.Callback);
                 }
                 base.OnMouseUp(e);
                 return;
@@ -2335,6 +2931,13 @@ namespace PcActivityMonitor
                 AnimationScheduler.Wake();
                 changed = true;
             }
+            if (_pressedActionIdx >= 0)
+            {
+                _pressedActionIdx = -1;
+                _actionPressScale.Target = 1f;
+                AnimationScheduler.Wake();
+                changed = true;
+            }
             if (_pressedCopyIdx >= 0)
             {
                 _pressedCopyIdx = -1;
@@ -2342,8 +2945,9 @@ namespace PcActivityMonitor
                 AnimationScheduler.Wake();
                 changed = true;
             }
-            if (_hoveredCopyIdx != -1 || _closeHovered)
+            if (_hoveredActionIdx != -1 || _hoveredCopyIdx != -1 || _closeHovered)
             {
+                _hoveredActionIdx = -1;
                 _hoveredCopyIdx = -1;
                 _closeHovered = false;
                 changed = true;
@@ -2360,6 +2964,13 @@ namespace PcActivityMonitor
             {
                 _closePressed = false;
                 _closePressScale.Target = 1f;
+                AnimationScheduler.Wake();
+                changed = true;
+            }
+            if (_pressedActionIdx >= 0)
+            {
+                _pressedActionIdx = -1;
+                _actionPressScale.Target = 1f;
                 AnimationScheduler.Wake();
                 changed = true;
             }
@@ -2393,6 +3004,11 @@ namespace PcActivityMonitor
             {
                 if (CloseRequested != null) CloseRequested(this, EventArgs.Empty);
             });
+        }
+
+        private void TriggerActionFromAccessibility(int actionIndex, Action capturedCallback)
+        {
+            InvokeFromAccessibility(delegate { InvokeActionSafe(actionIndex, capturedCallback); });
         }
 
         private void TriggerCopyFromAccessibility(int blockIndex)
@@ -2451,6 +3067,24 @@ namespace PcActivityMonitor
             }
 
             Rectangle viewport = _viewport;
+            for (int i = 0; i < _actionTargets.Count; i++)
+            {
+                ActionHitTarget target = _actionTargets[i];
+                int actionIndex = target.Index;
+                Action capturedCb = target.Callback;
+                Rectangle bounds = target.VisibleInViewport ? Rectangle.Intersect(viewport, target.Bounds) : target.Bounds;
+                nodes.Add(new UiaVirtualNode
+                {
+                    StableId = "action:" + actionIndex,
+                    Name = target.Label ?? "",
+                    ControlTypeId = ControlType.Button.Id,
+                    ClientBounds = bounds,
+                    IsSelected = false,
+                    IsOffscreen = !target.VisibleInViewport || bounds.IsEmpty,
+                    InvokeAction = delegate { InvokeActionSafe(actionIndex, capturedCb); }
+                });
+            }
+
             for (int i = 0; i < _copyTargets.Count; i++)
             {
                 CopyHitTarget target = _copyTargets[i];
@@ -2511,18 +3145,27 @@ namespace PcActivityMonitor
             public override int GetChildCount()
             {
                 if (_owner.IsDisposed) return 0;
-                return (HasCloseButton() ? 1 : 0) + _owner._copyTargets.Count;
+                return (HasCloseButton() ? 1 : 0) + _owner._actionTargets.Count + _owner._copyTargets.Count;
             }
 
             public override AccessibleObject GetChild(int index)
             {
                 int total = GetChildCount();
                 if (index < 0 || index >= total) return null;
-                bool hasClose = HasCloseButton();
-                if (hasClose && index == 0)
-                    return new InspectorButtonAccessibleObject(this, _owner, true, -1, index);
-                int copyListIdx = hasClose ? (index - 1) : index;
-                return new InspectorButtonAccessibleObject(this, _owner, false, copyListIdx, index);
+                int offset = 0;
+                if (HasCloseButton())
+                {
+                    if (index == 0)
+                        return new InspectorButtonAccessibleObject(this, _owner, 0, -1, index);
+                    offset = 1;
+                }
+                int actionCount = _owner._actionTargets.Count;
+                if (index < offset + actionCount)
+                {
+                    return new InspectorButtonAccessibleObject(this, _owner, 1, index - offset, index);
+                }
+                int copyListIdx = index - offset - actionCount;
+                return new InspectorButtonAccessibleObject(this, _owner, 2, copyListIdx, index);
             }
 
             public override AccessibleObject HitTest(int x, int y)
@@ -2533,13 +3176,20 @@ namespace PcActivityMonitor
                 Rectangle closeBounds = _owner._closeBounds;
                 if (hasClose && closeBounds.Contains(pt))
                     return GetChild(0);
+                int offset = hasClose ? 1 : 0;
                 Rectangle viewport = _owner._viewport;
                 if (viewport.Contains(pt))
                 {
+                    for (int i = 0; i < _owner._actionTargets.Count; i++)
+                    {
+                        if (_owner._actionTargets[i].VisibleInViewport && _owner._actionTargets[i].Bounds.Contains(pt))
+                            return GetChild(offset + i);
+                    }
+                    int copyOffset = offset + _owner._actionTargets.Count;
                     for (int i = 0; i < _owner._copyTargets.Count; i++)
                     {
                         if (_owner._copyTargets[i].VisibleInViewport && _owner._copyTargets[i].Bounds.Contains(pt))
-                            return GetChild(hasClose ? (i + 1) : i);
+                            return GetChild(copyOffset + i);
                     }
                 }
                 return base.HitTest(x, y);
@@ -2550,16 +3200,16 @@ namespace PcActivityMonitor
         {
             private readonly InspectorAccessibleObject _parent;
             private readonly InspectorPanelControl _owner;
-            private readonly bool _isClose;
-            private readonly int _copyListIdx;
+            private readonly int _kind; // 0 = close, 1 = action, 2 = copy
+            private readonly int _targetListIdx;
             private readonly int _childIndex;
 
-            public InspectorButtonAccessibleObject(InspectorAccessibleObject parent, InspectorPanelControl owner, bool isClose, int copyListIdx, int childIndex)
+            public InspectorButtonAccessibleObject(InspectorAccessibleObject parent, InspectorPanelControl owner, int kind, int targetListIdx, int childIndex)
             {
                 _parent = parent;
                 _owner = owner;
-                _isClose = isClose;
-                _copyListIdx = copyListIdx;
+                _kind = kind;
+                _targetListIdx = targetListIdx;
                 _childIndex = childIndex;
             }
 
@@ -2577,9 +3227,15 @@ namespace PcActivityMonitor
             {
                 get
                 {
-                    if (_isClose) return "关闭详情面板";
-                    if (_copyListIdx >= 0 && _copyListIdx < _owner._copyTargets.Count)
-                        return "复制 " + _owner._copyTargets[_copyListIdx].Label;
+                    if (_kind == 0) return "关闭详情面板";
+                    if (_kind == 1)
+                    {
+                        if (_targetListIdx >= 0 && _targetListIdx < _owner._actionTargets.Count)
+                            return _owner._actionTargets[_targetListIdx].Label ?? "";
+                        return "操作";
+                    }
+                    if (_targetListIdx >= 0 && _targetListIdx < _owner._copyTargets.Count)
+                        return "复制 " + _owner._copyTargets[_targetListIdx].Label;
                     return "复制";
                 }
             }
@@ -2594,14 +3250,25 @@ namespace PcActivityMonitor
                 get
                 {
                     if (_owner.IsDisposed || !_owner.IsHandleCreated) return Rectangle.Empty;
-                    if (_isClose)
+                    if (_kind == 0)
                     {
                         Rectangle closeBounds = _owner._closeBounds;
                         return closeBounds.IsEmpty ? Rectangle.Empty : _owner.RectangleToScreen(closeBounds);
                     }
-                    if (_copyListIdx >= 0 && _copyListIdx < _owner._copyTargets.Count)
+                    if (_kind == 1)
                     {
-                        CopyHitTarget t = _owner._copyTargets[_copyListIdx];
+                        if (_targetListIdx >= 0 && _targetListIdx < _owner._actionTargets.Count)
+                        {
+                            ActionHitTarget t = _owner._actionTargets[_targetListIdx];
+                            Rectangle viewport = _owner._viewport;
+                            Rectangle r = t.VisibleInViewport ? Rectangle.Intersect(viewport, t.Bounds) : t.Bounds;
+                            return r.IsEmpty ? Rectangle.Empty : _owner.RectangleToScreen(r);
+                        }
+                        return Rectangle.Empty;
+                    }
+                    if (_targetListIdx >= 0 && _targetListIdx < _owner._copyTargets.Count)
+                    {
+                        CopyHitTarget t = _owner._copyTargets[_targetListIdx];
                         Rectangle viewport = _owner._viewport;
                         Rectangle r = t.VisibleInViewport ? Rectangle.Intersect(viewport, t.Bounds) : t.Bounds;
                         return r.IsEmpty ? Rectangle.Empty : _owner.RectangleToScreen(r);
@@ -2615,7 +3282,11 @@ namespace PcActivityMonitor
                 get
                 {
                     AccessibleStates st = AccessibleStates.Focusable;
-                    if (!_isClose && _copyListIdx >= 0 && _copyListIdx < _owner._copyTargets.Count && !_owner._copyTargets[_copyListIdx].VisibleInViewport)
+                    if (_kind == 1 && _targetListIdx >= 0 && _targetListIdx < _owner._actionTargets.Count && !_owner._actionTargets[_targetListIdx].VisibleInViewport)
+                    {
+                        st |= AccessibleStates.Offscreen;
+                    }
+                    else if (_kind == 2 && _targetListIdx >= 0 && _targetListIdx < _owner._copyTargets.Count && !_owner._copyTargets[_targetListIdx].VisibleInViewport)
                     {
                         st |= AccessibleStates.Offscreen;
                     }
@@ -2625,13 +3296,18 @@ namespace PcActivityMonitor
 
             public override void DoDefaultAction()
             {
-                if (_isClose)
+                if (_kind == 0)
                 {
                     _owner.TriggerCloseFromAccessibility();
                 }
-                else if (_copyListIdx >= 0 && _copyListIdx < _owner._copyTargets.Count)
+                else if (_kind == 1 && _targetListIdx >= 0 && _targetListIdx < _owner._actionTargets.Count)
                 {
-                    _owner.TriggerCopyFromAccessibility(_owner._copyTargets[_copyListIdx].Index);
+                    ActionHitTarget t = _owner._actionTargets[_targetListIdx];
+                    _owner.TriggerActionFromAccessibility(t.Index, t.Callback);
+                }
+                else if (_kind == 2 && _targetListIdx >= 0 && _targetListIdx < _owner._copyTargets.Count)
+                {
+                    _owner.TriggerCopyFromAccessibility(_owner._copyTargets[_targetListIdx].Index);
                 }
             }
 
@@ -2661,7 +3337,8 @@ namespace PcActivityMonitor
             Graphics g = e.Graphics;
             g.SmoothingMode = SmoothingMode.AntiAlias;
 
-            Theme.DrawRoundedCard(g, ClientRectangle, Theme.Sf(12f), Theme.CardSurface, Theme.Hairline, true);
+            LatticeChrome.DrawLatticeCard(g, ClientRectangle, Theme.CardSurface, Theme.Hairline,
+                null, Theme.Accent, false, true, 4f);
 
             int pad = Theme.S(16);
             if (IsModelEmpty())
@@ -2779,7 +3456,7 @@ namespace PcActivityMonitor
             GraphicsState st = g.Save();
             try
             {
-                g.SetClip(viewport);
+                g.SetClip(viewport, CombineMode.Intersect);
 
                 int contentW = _layoutContentWidth > 0 ? _layoutContentWidth : Math.Max(Theme.S(80), Width - Theme.S(32));
                 int leftX = pad + slideDx;
@@ -2788,7 +3465,7 @@ namespace PcActivityMonitor
                 if (!string.IsNullOrEmpty(_model.AlertText) && !_alertRect.IsEmpty)
                 {
                     var drawAlert = new Rectangle(_alertRect.X + slideDx, _alertRect.Y, _alertRect.Width, _alertRect.Height);
-                    using (GraphicsPath ap = Theme.CreateRoundedRect(drawAlert, Theme.Sf(8f)))
+                    using (GraphicsPath ap = Theme.CreateRoundedRect(drawAlert, Theme.Sf(6f)))
                     using (var ab = new SolidBrush(FadeGdi(Theme.AmberFill, enter)))
                     using (var aPen = new Pen(FadeGdi(Theme.AmberBorder, enter), 1f))
                     {
@@ -2805,6 +3482,89 @@ namespace PcActivityMonitor
                         new Rectangle(drawAlert.X + Theme.S(30), drawAlert.Y + Theme.S(8), textW, Math.Max(Theme.S(16), drawAlert.Height - Theme.S(16))),
                         FadeText(Theme.CardSurface, Theme.TextPrimary, enter),
                         TextFormatFlags.Left | TextFormatFlags.Top | TextFormatFlags.WordBreak | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix | TextFormatFlags.PreserveGraphicsClipping);
+                }
+
+                // 0.5 Action buttons row (crisp 6px pure-flat buttons)
+                if (_actionTargets.Count > 0)
+                {
+                    for (int i = 0; i < _actionTargets.Count; i++)
+                    {
+                        ActionHitTarget target = _actionTargets[i];
+                        var btnRect = new Rectangle(target.Bounds.X + slideDx, target.Bounds.Y, target.Bounds.Width, target.Bounds.Height);
+                        if (btnRect.Bottom < viewport.Top || btnRect.Top > viewport.Bottom) continue;
+
+                        bool isHover = _hoveredActionIdx == target.Index;
+                        bool isPressed = _pressedActionIdx == target.Index;
+                        Color fill;
+                        Color border;
+                        Color textInk;
+                        Color iconInk;
+                        if (target.IsPrimary)
+                        {
+                            fill = isPressed
+                                ? Theme.LerpColor(Theme.Accent, Color.Black, 0.18f)
+                                : (isHover ? Theme.LerpColor(Theme.Accent, Color.Black, 0.08f) : Theme.Accent);
+                            border = Color.Transparent;
+                            textInk = Color.White;
+                            iconInk = Color.White;
+                        }
+                        else
+                        {
+                            fill = isPressed ? Theme.Picked : (isHover ? Theme.RaisedHover : Theme.CardSurface);
+                            border = Theme.HairlineStrong;
+                            textInk = Theme.TextPrimary;
+                            iconInk = isHover ? Theme.Accent : Theme.TextSecondary;
+                        }
+
+                        Color drawFill = enter >= 0.999f ? fill : Theme.LerpColor(Theme.CardSurface, fill, enter);
+                        float btnScale = (target.Index == _pressAnimActionIdx) ? _actionPressScale.Value : 1f;
+                        GraphicsState actBtnState = g.Save();
+                        try
+                        {
+                            if (Math.Abs(btnScale - 1f) > 0.0005f)
+                            {
+                                float acx = btnRect.X + btnRect.Width * 0.5f;
+                                float acy = btnRect.Y + btnRect.Height * 0.5f;
+                                g.TranslateTransform(acx, acy);
+                                g.ScaleTransform(btnScale, btnScale);
+                                g.TranslateTransform(-acx, -acy);
+                            }
+
+                            var rectF = new RectangleF(btnRect.X, btnRect.Y, btnRect.Width - 1f, btnRect.Height - 1f);
+                            using (GraphicsPath bp = Theme.CreateRoundedRect(rectF, Theme.Sf(6f)))
+                            using (var bb = new SolidBrush(drawFill))
+                            {
+                                g.FillPath(bb, bp);
+                                if (border.A > 0)
+                                {
+                                    using (var bPen = new Pen(FadeGdi(border, enter), 1f))
+                                    {
+                                        g.DrawPath(bPen, bp);
+                                    }
+                                }
+                            }
+
+                            int textStartX = btnRect.X + Theme.S(10);
+                            if (target.Icon != IconKind.None)
+                            {
+                                float actIconS = Theme.Sf(13f);
+                                Icons.Draw(g, target.Icon,
+                                    new RectangleF(btnRect.X + Theme.Sf(9f), btnRect.Y + (btnRect.Height - actIconS) * 0.5f, actIconS, actIconS),
+                                    FadeGdi(iconInk, enter), Theme.Sf(1.4f));
+                                textStartX = btnRect.X + Theme.S(27);
+                            }
+
+                            int labelAreaW = Math.Max(Theme.S(16), btnRect.Right - Theme.S(8) - textStartX);
+                            TextRenderer.DrawText(g, target.Label ?? "", Theme.FontSmall,
+                                new Rectangle(textStartX, btnRect.Y, labelAreaW, btnRect.Height),
+                                FadeText(drawFill, textInk, enter),
+                                TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix | TextFormatFlags.PreserveGraphicsClipping);
+                        }
+                        finally
+                        {
+                            g.Restore(actBtnState);
+                        }
+                    }
                 }
 
                 // 1. Key-value specs
@@ -2905,13 +3665,15 @@ namespace PcActivityMonitor
                         }
                     }
 
-                    string content = string.IsNullOrEmpty(block.Content) ? "—" : block.Content;
+                    string content = string.IsNullOrEmpty(layout.WrappedContent)
+                        ? (string.IsNullOrEmpty(block.Content) ? "—" : block.Content)
+                        : layout.WrappedContent;
                     Font cFont = block.IsMono ? Theme.FontMonoMicro : Theme.FontSmall;
                     int boxPad = Theme.S(10);
                     var boxRect = new Rectangle(layout.BoxRect.X + slideDx, layout.BoxRect.Y, layout.BoxRect.Width, layout.BoxRect.Height);
                     Color drawBoxFill = enter >= 0.999f ? Theme.Well : Theme.LerpColor(Theme.CardSurface, Theme.Well, enter);
 
-                    using (GraphicsPath kp = Theme.CreateRoundedRect(boxRect, Theme.Sf(8f)))
+                    using (GraphicsPath kp = Theme.CreateRoundedRect(boxRect, Theme.Sf(6f)))
                     using (var kb = new SolidBrush(drawBoxFill))
                     using (var kPen = new Pen(FadeGdi(Theme.Hairline, enter), 1f))
                     {
@@ -2940,7 +3702,7 @@ namespace PcActivityMonitor
                         EndpointLayout epLayout = _endpointLayouts[i];
                         var epRect = new Rectangle(epLayout.CardRect.X + slideDx, epLayout.CardRect.Y, epLayout.CardRect.Width, epLayout.CardRect.Height);
 
-                        using (GraphicsPath epPath = Theme.CreateRoundedRect(epRect, Theme.Sf(8f)))
+                        using (GraphicsPath epPath = Theme.CreateRoundedRect(epRect, Theme.Sf(6f)))
                         using (var epBrush = new SolidBrush(drawEpFill))
                         using (var epPen = new Pen(FadeGdi(Theme.Hairline, enter), 1f))
                         {

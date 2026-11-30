@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Drawing2D;
+using System.Globalization;
 using System.Windows.Automation;
 using System.Windows.Forms;
 
@@ -14,11 +15,13 @@ namespace PcActivityMonitor
             public string Label;
             public IconKind Icon;
             public string CountText;
+            public string ShortcutText;
         }
 
         private readonly List<NavItem> _navItems = new List<NavItem>();
         private readonly List<UsbPort> _devices = new List<UsbPort>();
         private readonly CustomScrollbarHelper _scroll = new CustomScrollbarHelper();
+        private readonly ToolTip _tip = new ToolTip();
         private readonly EventHandler _themeHandler;
         private readonly UiaHostRoot _uiaHost;
 
@@ -38,6 +41,9 @@ namespace PcActivityMonitor
         private readonly SpringValue _activeDevY;
         private readonly TweenValue _activeDevAlpha;
         private readonly SpringValue _devPressSpring;
+        private readonly GridBeamField _railBeam = new GridBeamField();
+        private readonly PulseWaveList _pulses = new PulseWaveList();
+        private float _railPaintAccum;
 
         private int _selectedPage;
         private string _selectedDeviceKey;
@@ -60,10 +66,16 @@ namespace PcActivityMonitor
         private int _lastPressedDev = -1;
         private bool _snapNextSelection;
         private int _focusedIndex = -1;
+        private bool _initialized;
+        private bool _compactMode;
+        private bool _hoveredToggle;
+        private bool _pressedToggle;
+        private string _lastTipText;
 
         public event EventHandler<int> PageSelected;
         public event EventHandler<string> DeviceSelected;
         public event EventHandler PcSelected;
+        public event EventHandler ToggleCompactRequested;
 
         public MesoSidebar()
         {
@@ -72,13 +84,15 @@ namespace PcActivityMonitor
             TabStop = true;
             AccessibleRole = AccessibleRole.Grouping;
             AccessibleName = "侧边导航栏";
-            BackColor = Theme.Chrome;
-            Width = Theme.S(224);
 
-            _navItems.Add(new NavItem { Label = "首页", Icon = IconKind.Home, CountText = "" });
-            _navItems.Add(new NavItem { Label = "USB 拓扑", Icon = IconKind.Usb, CountText = "0" });
-            _navItems.Add(new NavItem { Label = "后台进程", Icon = IconKind.Process, CountText = "0" });
-            _navItems.Add(new NavItem { Label = "活动记录", Icon = IconKind.Timeline, CountText = "0" });
+            // Initialize navigation before sizing and resize hooks.
+            _navItems.Add(new NavItem { Label = "首页", Icon = IconKind.Home, CountText = "", ShortcutText = "^1" });
+            _navItems.Add(new NavItem { Label = "硬件与电源", Icon = IconKind.Battery, CountText = "AC", ShortcutText = "^2" });
+            _navItems.Add(new NavItem { Label = "USB 拓扑", Icon = IconKind.Usb, CountText = "0", ShortcutText = "^3" });
+            _navItems.Add(new NavItem { Label = "后台进程", Icon = IconKind.Process, CountText = "0", ShortcutText = "^4" });
+            _navItems.Add(new NavItem { Label = "剪贴板", Icon = IconKind.Clipboard, CountText = "", ShortcutText = "^5" });
+            _navItems.Add(new NavItem { Label = "活动记录", Icon = IconKind.Timeline, CountText = "0", ShortcutText = "^6" });
+            _navItems.Add(new NavItem { Label = "时间分布", Icon = IconKind.Timeline, CountText = "", ShortcutText = "^7" });
 
             _navHoverY = SpringValue.SidebarGlide(NavStartY());
             _navHoverH = SpringValue.SidebarGlide(NavRowH());
@@ -94,10 +108,15 @@ namespace PcActivityMonitor
             _devPressSpring = SpringValue.ButtonTactile(0f);
 
             _uiaHost = new UiaHostRoot(this, "侧边导航栏", ControlType.Group.Id, BuildUiaNodes);
+            _initialized = true;
+
+            BackColor = Theme.Chrome;
+            Width = Theme.S(224);
 
             AnimationScheduler.Register(this);
             _themeHandler = delegate
             {
+                if (IsDisposed) return;
                 BackColor = Theme.Chrome;
                 UpdateDeviceScrollMetrics();
                 SnapGeometryToCurrentState();
@@ -120,6 +139,36 @@ namespace PcActivityMonitor
             }
         }
 
+        public int ActivePage
+        {
+            get { return SelectedPage; }
+            set { SelectedPage = value; }
+        }
+
+        public bool CompactMode
+        {
+            get { return _compactMode; }
+            set
+            {
+                if (_compactMode == value) return;
+                _compactMode = value;
+                _hoveredToggle = false;
+                _pressedToggle = false;
+                UpdateTip(null);
+                UpdateDeviceScrollMetrics();
+                SnapGeometryToCurrentState();
+                Invalidate();
+            }
+        }
+
+        private void UpdateTip(string text)
+        {
+            string safe = text ?? "";
+            if (_lastTipText == safe) return;
+            _lastTipText = safe;
+            if (!IsDisposed) _tip.SetToolTip(this, safe);
+        }
+
         public string SelectedDeviceKey
         {
             get { return _selectedDeviceKey; }
@@ -134,19 +183,81 @@ namespace PcActivityMonitor
             }
         }
 
+        public void UpdateData(
+            int connectedUsb,
+            int totalUsb,
+            int processCount,
+            int eventCount,
+            double? cpuPercent,
+            List<UsbPort> connectedPorts,
+            bool paused,
+            DateTime? lastUpdated,
+            int? batteryPercent = null,
+            int clipboardCount = 0)
+        {
+            string powerBadge = batteryPercent.HasValue
+                ? (batteryPercent.Value.ToString(CultureInfo.InvariantCulture) + "%")
+                : "AC";
+            string usbBadge = totalUsb > 0
+                ? (connectedUsb.ToString(CultureInfo.InvariantCulture) + "/" + totalUsb.ToString(CultureInfo.InvariantCulture))
+                : connectedUsb.ToString(CultureInfo.InvariantCulture);
+            string procBadge = Math.Max(0, processCount).ToString(CultureInfo.InvariantCulture);
+            string clipBadge = clipboardCount > 0 ? clipboardCount.ToString(CultureInfo.InvariantCulture) : "";
+            string eventBadge = Math.Max(0, eventCount).ToString(CultureInfo.InvariantCulture);
+
+            SetCounts(powerBadge, usbBadge, procBadge, clipBadge, eventBadge);
+            SetSystemCpu(cpuPercent);
+            SetDevices(connectedPorts);
+
+            string timePart = lastUpdated.HasValue
+                ? (" | " + lastUpdated.Value.ToString("HH:mm:ss", CultureInfo.InvariantCulture))
+                : "";
+            if (paused)
+            {
+                SetStatus(StatusPillControl.StatusTone.Paused, "已暂停" + timePart);
+            }
+            else if (!lastUpdated.HasValue)
+            {
+                SetStatus(StatusPillControl.StatusTone.Paused, "等待采集");
+            }
+            else
+            {
+                SetStatus(StatusPillControl.StatusTone.Live, "实时监控" + timePart);
+            }
+        }
+
         public void SetCounts(string usbCount, string procCount, string histCount)
         {
             bool dirty = false;
-            if (_navItems[1].CountText != (usbCount ?? "0")) { _navItems[1].CountText = usbCount ?? "0"; dirty = true; }
-            if (_navItems[2].CountText != (procCount ?? "0")) { _navItems[2].CountText = procCount ?? "0"; dirty = true; }
-            if (_navItems[3].CountText != (histCount ?? "0")) { _navItems[3].CountText = histCount ?? "0"; dirty = true; }
+            string u = usbCount ?? "0";
+            string p = procCount ?? "0";
+            string h = histCount ?? "0";
+            if (_navItems.Count > 2 && _navItems[2].CountText != u) { _navItems[2].CountText = u; dirty = true; }
+            if (_navItems.Count > 3 && _navItems[3].CountText != p) { _navItems[3].CountText = p; dirty = true; }
+            if (_navItems.Count > 5 && _navItems[5].CountText != h) { _navItems[5].CountText = h; dirty = true; }
+            if (dirty) Invalidate(new Rectangle(0, NavStartY(), Width, NavBlockHeight()));
+        }
+
+        public void SetCounts(string powerText, string usbCount, string procCount, string clipboardText, string histCount)
+        {
+            bool dirty = false;
+            string pw = powerText ?? "AC";
+            string u = usbCount ?? "0";
+            string p = procCount ?? "0";
+            string c = clipboardText ?? "";
+            string h = histCount ?? "0";
+            if (_navItems.Count > 1 && _navItems[1].CountText != pw) { _navItems[1].CountText = pw; dirty = true; }
+            if (_navItems.Count > 2 && _navItems[2].CountText != u) { _navItems[2].CountText = u; dirty = true; }
+            if (_navItems.Count > 3 && _navItems[3].CountText != p) { _navItems[3].CountText = p; dirty = true; }
+            if (_navItems.Count > 4 && _navItems[4].CountText != c) { _navItems[4].CountText = c; dirty = true; }
+            if (_navItems.Count > 5 && _navItems[5].CountText != h) { _navItems[5].CountText = h; dirty = true; }
             if (dirty) Invalidate(new Rectangle(0, NavStartY(), Width, NavBlockHeight()));
         }
 
         public void SetSystemCpu(double? cpu)
         {
             _cpuValue = cpu;
-            string next = cpu.HasValue ? cpu.Value.ToString("0") + "%" : "—";
+            string next = cpu.HasValue ? cpu.Value.ToString("0", CultureInfo.InvariantCulture) + "%" : "—";
             if (_cpuText != next)
             {
                 _cpuText = next;
@@ -245,33 +356,30 @@ namespace PcActivityMonitor
 
         public bool Advance(float dt)
         {
-            if (!Visible || IsDisposed)
+            if (!_initialized || !Visible || IsDisposed)
             {
-                SnapAllToTargets();
+                if (_initialized) SnapAllToTargets();
                 _pulseActive = false;
                 return false;
             }
 
-            bool navMoving = false;
             bool navDirty = false;
-            bool devMoving = false;
             bool devDirty = false;
-            bool pulseMoving = false;
             bool d;
 
-            if (StepPixelSpring(_navHoverY, dt, out d)) navMoving = true;
+            StepPixelSpring(_navHoverY, dt, out d);
             if (d) navDirty = true;
-            if (StepPixelSpring(_navHoverH, dt, out d)) navMoving = true;
+            StepPixelSpring(_navHoverH, dt, out d);
             if (d) navDirty = true;
-            if (StepTween(_navHoverAlpha, dt, out d)) navMoving = true;
-            if (d) navDirty = true;
-
-            if (StepPixelSpring(_activeNavY, dt, out d)) navMoving = true;
-            if (d) navDirty = true;
-            if (StepTween(_activeNavAlpha, dt, out d)) navMoving = true;
+            StepTween(_navHoverAlpha, dt, out d);
             if (d) navDirty = true;
 
-            if (StepUnitSpring(_navPressSpring, dt, out d)) navMoving = true;
+            StepPixelSpring(_activeNavY, dt, out d);
+            if (d) navDirty = true;
+            StepTween(_activeNavAlpha, dt, out d);
+            if (d) navDirty = true;
+
+            StepUnitSpring(_navPressSpring, dt, out d);
             if (d) navDirty = true;
             if (_navPressSpring.IsSettled && _navPressSpring.Value <= 0.001f && _pressedNav < 0 && !_pressedPc)
             {
@@ -279,17 +387,17 @@ namespace PcActivityMonitor
                 _lastPressedPc = false;
             }
 
-            if (StepPixelSpring(_devHoverY, dt, out d)) devMoving = true;
+            StepPixelSpring(_devHoverY, dt, out d);
             if (d) devDirty = true;
-            if (StepTween(_devHoverAlpha, dt, out d)) devMoving = true;
-            if (d) devDirty = true;
-
-            if (StepPixelSpring(_activeDevY, dt, out d)) devMoving = true;
-            if (d) devDirty = true;
-            if (StepTween(_activeDevAlpha, dt, out d)) devMoving = true;
+            StepTween(_devHoverAlpha, dt, out d);
             if (d) devDirty = true;
 
-            if (StepUnitSpring(_devPressSpring, dt, out d)) devMoving = true;
+            StepPixelSpring(_activeDevY, dt, out d);
+            if (d) devDirty = true;
+            StepTween(_activeDevAlpha, dt, out d);
+            if (d) devDirty = true;
+
+            StepUnitSpring(_devPressSpring, dt, out d);
             if (d) devDirty = true;
             if (_devPressSpring.IsSettled && _devPressSpring.Value <= 0.001f && _pressedDev < 0)
             {
@@ -308,7 +416,6 @@ namespace PcActivityMonitor
                 }
                 else
                 {
-                    pulseMoving = true;
                     if (Math.Abs(_pingPhase - _lastPaintedPhase) >= 0.06f)
                     {
                         _lastPaintedPhase = _pingPhase;
@@ -321,10 +428,27 @@ namespace PcActivityMonitor
                 _pulseActive = false;
             }
 
+            _railBeam.Step(dt);
+            bool pulseWave = _pulses.Step(dt);
+            if (pulseWave)
+            {
+                _railPaintAccum = 0f;
+                Invalidate();
+            }
+            else
+            {
+                _railPaintAccum += dt;
+                if (_railPaintAccum >= 0.042f)
+                {
+                    _railPaintAccum = 0f;
+                    Invalidate(new Rectangle(Math.Max(0, Width - Theme.S(7)), 0, Theme.S(7), Height));
+                }
+            }
+
             if (navDirty) Invalidate(NavAndPcRegion());
             if (devDirty) Invalidate(DeviceListViewport());
 
-            return navMoving || devMoving || pulseMoving;
+            return true;
         }
 
         private static bool StepPixelSpring(SpringValue spring, float dt, out bool dirty)
@@ -395,6 +519,7 @@ namespace PcActivityMonitor
 
         private bool HasActiveMotion()
         {
+            if (!_initialized) return false;
             return !_navHoverY.IsSettled || !_navHoverH.IsSettled || _navHoverAlpha.IsActive
                 || !_activeNavY.IsSettled || _activeNavAlpha.IsActive || !_navPressSpring.IsSettled
                 || !_devHoverY.IsSettled || _devHoverAlpha.IsActive
@@ -414,6 +539,7 @@ namespace PcActivityMonitor
 
         private void UpdateActiveTargets(bool instant)
         {
+            if (!_initialized) return;
             bool navSelected = string.IsNullOrEmpty(_selectedDeviceKey);
             int devIdx = navSelected ? -1 : FindSelectedDeviceIndex();
 
@@ -472,6 +598,7 @@ namespace PcActivityMonitor
 
         private void UpdateNavHoverTarget()
         {
+            if (!_initialized) return;
             if (_hoveredNav >= 0 && _hoveredNav < _navItems.Count)
             {
                 Rectangle targetRect = NavRowRect(_hoveredNav);
@@ -510,6 +637,7 @@ namespace PcActivityMonitor
 
         private void UpdateDeviceHoverTarget()
         {
+            if (!_initialized) return;
             if (_hoveredDev >= 0 && _hoveredDev < _devices.Count)
             {
                 float targetContentY = _hoveredDev * DeviceRowH();
@@ -530,6 +658,7 @@ namespace PcActivityMonitor
 
         private void SnapAllToTargets()
         {
+            if (!_initialized) return;
             _navHoverY.Snap(_navHoverY.Target);
             _navHoverH.Snap(_navHoverH.Target);
             _navHoverAlpha.Snap(_navHoverAlpha.Target);
@@ -547,6 +676,7 @@ namespace PcActivityMonitor
 
         private void SnapGeometryToCurrentState()
         {
+            if (!_initialized) return;
             _activeNavY.Snap(NavRowRect(_selectedPage).Y);
             bool navSelected = string.IsNullOrEmpty(_selectedDeviceKey);
             _activeNavAlpha.Snap(navSelected ? 1f : 0f);
@@ -599,30 +729,72 @@ namespace PcActivityMonitor
             _devPressSpring.Snap(_pressedDev >= 0 ? 1f : 0f);
         }
 
-        private int BrandHeight() { return Theme.S(48); }
-        private int NavStartY() { return BrandHeight() + Theme.S(4); }
-        private int NavRowH() { return Theme.S(34); }
+        private int BrandHeight() { return Theme.S(58); }
+        private int NavStartY() { return BrandHeight() + Theme.S(10); }
+        private int NavRowH() { return Theme.S(32); }
         private int NavGap() { return Theme.S(2); }
         private int NavBlockHeight() { return _navItems.Count * (NavRowH() + NavGap()); }
-        private int DevicesHeaderY() { return NavStartY() + NavBlockHeight() + Theme.S(14); }
-        private Rectangle PcRowRect() { return new Rectangle(Theme.S(10), DevicesHeaderY() + Theme.S(24), Width - Theme.S(20), Theme.S(32)); }
+        private int DevicesHeaderY() { return NavStartY() + NavBlockHeight() + (_compactMode ? Theme.S(10) : Theme.S(14)); }
+        private int FooterHeight() { return _compactMode ? Theme.S(64) : Theme.S(42); }
+
+        private Rectangle ToggleButtonRect()
+        {
+            int btnW = Theme.S(26);
+            int btnH = Theme.S(26);
+            Rectangle sb = StatusBarRect();
+            if (_compactMode)
+            {
+                return new Rectangle((Width - btnW) / 2, sb.Y + Theme.S(6), btnW, btnH);
+            }
+            return new Rectangle(Math.Max(Theme.S(8), Width - Theme.S(10) - btnW), sb.Y + (sb.Height - btnH) / 2, btnW, btnH);
+        }
+
+        private Rectangle PcRowRect()
+        {
+            if (_compactMode)
+            {
+                int w = Math.Max(Theme.S(34), Width - Theme.S(16));
+                return new Rectangle((Width - w) / 2, DevicesHeaderY() + Theme.S(4), w, Theme.S(30));
+            }
+            return new Rectangle(Theme.S(10), DevicesHeaderY() + Theme.S(22), Math.Max(0, Width - Theme.S(20)), Theme.S(30));
+        }
+
+        private int TreeGuideX() { return _compactMode ? Theme.S(8) : Theme.S(25); }
+        private int DeviceRowLeft() { return _compactMode ? Theme.S(8) : (TreeGuideX() + Theme.S(8)); }
+        private int DeviceRowWidth()
+        {
+            if (_compactMode)
+            {
+                return Math.Max(Theme.S(34), Width - Theme.S(16));
+            }
+            int rightReserve = (_scroll != null && _scroll.IsScrollable) ? Theme.S(14) : Theme.S(10);
+            return Math.Max(Theme.S(40), Width - DeviceRowLeft() - rightReserve);
+        }
+
         private Rectangle NavAndPcRegion()
         {
             int top = BrandHeight();
             int bottom = PcRowRect().Bottom + Theme.S(2);
-            int maxBottom = Math.Max(top, Height - Theme.S(44));
+            int maxBottom = Math.Max(top, Height - FooterHeight() - Theme.S(2));
             if (bottom > maxBottom) bottom = maxBottom;
             return new Rectangle(0, top, Math.Max(0, Width - 1), Math.Max(0, bottom - top));
         }
+
         private Rectangle DeviceListViewport()
         {
             int top = PcRowRect().Bottom + Theme.S(2);
-            int bottom = Height - Theme.S(44);
-            return new Rectangle(0, top, Width - 1, Math.Max(0, bottom - top));
+            int bottom = Height - FooterHeight() - Theme.S(2);
+            return new Rectangle(0, top, Math.Max(0, Width - 1), Math.Max(0, bottom - top));
         }
-        private Rectangle StatusBarRect() { return new Rectangle(0, Height - Theme.S(42), Width, Theme.S(42)); }
-        private Rectangle StatusDotRect() { return new Rectangle(0, Height - Theme.S(42), Theme.S(29), Theme.S(42)); }
-        private int DeviceRowH() { return Theme.S(32); }
+
+        private Rectangle StatusBarRect() { int fh = FooterHeight(); return new Rectangle(0, Height - fh, Width, fh); }
+        private Rectangle StatusDotRect()
+        {
+            Rectangle sb = StatusBarRect();
+            if (_compactMode) return new Rectangle(0, sb.Y + Theme.S(34), Width, Math.Max(Theme.S(16), sb.Height - Theme.S(34)));
+            return new Rectangle(0, sb.Y, Theme.S(29), sb.Height);
+        }
+        private int DeviceRowH() { return Theme.S(30); }
 
         private int TotalInteractiveCount()
         {
@@ -632,20 +804,24 @@ namespace PcActivityMonitor
         private Rectangle NavRowRect(int index)
         {
             int step = NavRowH() + NavGap();
-            return new Rectangle(Theme.S(10), NavStartY() + index * step, Width - Theme.S(20), NavRowH());
+            if (_compactMode)
+            {
+                int w = Math.Max(Theme.S(34), Width - Theme.S(16));
+                return new Rectangle((Width - w) / 2, NavStartY() + index * step, w, NavRowH());
+            }
+            return new Rectangle(Theme.S(10), NavStartY() + index * step, Math.Max(0, Width - Theme.S(20)), NavRowH());
         }
 
         private Rectangle DeviceRowRect(int deviceIndex)
         {
             Rectangle vp = DeviceListViewport();
-            int y = vp.Y + deviceIndex * DeviceRowH() - _scroll.ScrollOffset;
-            int rightReserve = _scroll.IsScrollable ? Theme.S(14) : Theme.S(10);
-            return new Rectangle(Theme.S(10), y, Width - Theme.S(10) - rightReserve, DeviceRowH());
+            int y = vp.Y + deviceIndex * DeviceRowH() - (_scroll == null ? 0 : _scroll.ScrollOffset);
+            return new Rectangle(DeviceRowLeft(), y, DeviceRowWidth(), DeviceRowH());
         }
 
         private void EnsureDeviceVisible(int deviceIndex)
         {
-            if (deviceIndex < 0 || deviceIndex >= _devices.Count) return;
+            if (deviceIndex < 0 || deviceIndex >= _devices.Count || _scroll == null) return;
             UpdateDeviceScrollMetrics();
             int rowH = DeviceRowH();
             _scroll.EnsureVisible(deviceIndex * rowH, (deviceIndex + 1) * rowH);
@@ -770,13 +946,31 @@ namespace PcActivityMonitor
                 string devName = string.IsNullOrEmpty(port.Device) ? "USB 设备" : port.Device;
                 nodes.Add(new UiaVirtualNode
                 {
-                    StableId = "dev:" + (string.IsNullOrEmpty(capturedKey) ? i.ToString() : capturedKey),
+                    StableId = "dev:" + (string.IsNullOrEmpty(capturedKey) ? i.ToString(CultureInfo.InvariantCulture) : capturedKey),
                     Name = devName + " " + DeviceClassifier.ShortSpeed(port),
                     ControlTypeId = ControlType.ListItem.Id,
                     ClientBounds = vis,
                     IsSelected = capturedKey == _selectedDeviceKey,
                     IsOffscreen = false,
                     InvokeAction = delegate { ActivateDeviceByKey(capturedKey); }
+                });
+            }
+
+            Rectangle toggleRect = ToggleButtonRect();
+            if (toggleRect.Width > 0 && toggleRect.Height > 0)
+            {
+                nodes.Add(new UiaVirtualNode
+                {
+                    StableId = "sidebar:toggle",
+                    Name = _compactMode ? "展开侧边栏" : "收起侧边栏",
+                    ControlTypeId = ControlType.Button.Id,
+                    ClientBounds = toggleRect,
+                    IsSelected = false,
+                    IsOffscreen = false,
+                    InvokeAction = delegate
+                    {
+                        if (!IsDisposed && ToggleCompactRequested != null) ToggleCompactRequested(this, EventArgs.Empty);
+                    }
                 });
             }
 
@@ -824,6 +1018,7 @@ namespace PcActivityMonitor
 
         private void UpdateDeviceScrollMetrics()
         {
+            if (_scroll == null || _navItems == null || _devices == null) return;
             Rectangle vp = DeviceListViewport();
             _scroll.UpdateMetrics(_devices.Count * DeviceRowH() + Theme.S(8), vp.Height);
         }
@@ -831,13 +1026,14 @@ namespace PcActivityMonitor
         protected override void OnResize(EventArgs e)
         {
             base.OnResize(e);
+            if (!_initialized) return;
             UpdateDeviceScrollMetrics();
         }
 
         protected override void OnMouseWheel(MouseEventArgs e)
         {
             Rectangle vp = DeviceListViewport();
-            if (vp.Contains(e.Location) && _scroll.HandleMouseWheel(e.Delta, DeviceRowH() * 2))
+            if (_scroll != null && vp.Contains(e.Location) && _scroll.HandleMouseWheel(e.Delta, DeviceRowH() * 2))
             {
                 Rectangle track = _scroll.GetTrackBounds(vp);
                 int nextDev = (_scroll.IsScrollable && track.Contains(e.Location)) ? -1 : HitDeviceIndex(e.Location);
@@ -957,6 +1153,13 @@ namespace PcActivityMonitor
             if (e.Button != MouseButtons.Left) { base.OnMouseDown(e); return; }
 
             Focus();
+            if (ToggleButtonRect().Contains(e.Location))
+            {
+                _pressedToggle = true;
+                Invalidate(StatusBarRect());
+                return;
+            }
+
             Rectangle vp = DeviceListViewport();
             Rectangle track = _scroll.GetTrackBounds(vp);
             if (_scroll.HandleMouseDown(e.Location, track))
@@ -976,6 +1179,8 @@ namespace PcActivityMonitor
             {
                 _pressedNav = navHit;
                 _pressedPc = false;
+                _pulses.Spawn(e.X, e.Y, Math.Max(Theme.Sf(72f), Width * 0.55f), Theme.Accent, 0.42f);
+                _railBeam.TriggerBurst(1.10f);
                 _lastPressedNav = navHit;
                 _lastPressedPc = false;
                 _navPressSpring.Target = 1f;
@@ -1026,10 +1231,17 @@ namespace PcActivityMonitor
             int nextNav = HitNavIndex(e.Location);
             bool nextPc = PcRowRect().Contains(e.Location);
             int nextDev = (_scroll.IsScrollable && track.Contains(e.Location)) ? -1 : HitDeviceIndex(e.Location);
+            bool nextToggle = ToggleButtonRect().Contains(e.Location);
 
             bool navChanged = nextNav != _hoveredNav || nextPc != _hoveredPc;
             bool devChanged = nextDev != _hoveredDev;
+            bool toggleChanged = nextToggle != _hoveredToggle;
 
+            if (_pressedToggle && !nextToggle)
+            {
+                _pressedToggle = false;
+                toggleChanged = true;
+            }
             if (_pressedNav >= 0 && nextNav != _pressedNav)
             {
                 _pressedNav = -1;
@@ -1062,9 +1274,57 @@ namespace PcActivityMonitor
                 UpdateDeviceHoverTarget();
                 Invalidate(vp);
             }
-            if (navChanged || devChanged)
+            if (toggleChanged)
             {
-                Cursor = (nextNav >= 0 || nextPc || nextDev >= 0) ? Cursors.Hand : Cursors.Default;
+                _hoveredToggle = nextToggle;
+                Invalidate(StatusBarRect());
+            }
+
+            // Contextual tooltip in CompactMode (and for the collapse/expand button in both modes)
+            if (nextToggle)
+            {
+                UpdateTip(_compactMode ? "展开侧边栏 (Ctrl+B)" : "收起侧边栏 (Ctrl+B)");
+            }
+            else if (_compactMode)
+            {
+                if (nextNav >= 0 && nextNav < _navItems.Count)
+                {
+                    NavItem ni = _navItems[nextNav];
+                    string tip = string.IsNullOrEmpty(ni.CountText) ? ni.Label : (ni.Label + " (" + ni.CountText + ")");
+                    UpdateTip(tip);
+                }
+                else if (nextPc)
+                {
+                    UpdateTip("本机 " + Environment.MachineName + " | CPU " + _cpuText);
+                }
+                else if (nextDev >= 0 && nextDev < _devices.Count)
+                {
+                    UsbPort dp = _devices[nextDev];
+                    string devName = string.IsNullOrEmpty(dp.Device) ? "USB 设备" : dp.Device;
+                    string spd = DeviceClassifier.ShortSpeed(dp);
+                    UpdateTip(spd == "—" ? devName : (devName + " | " + spd));
+                }
+                else if (StatusDotRect().Contains(e.Location))
+                {
+                    UpdateTip(_statusLabel);
+                }
+                else if (e.Y < BrandHeight())
+                {
+                    UpdateTip(BrandAsset.AppName + " | " + BrandAsset.AppSubtitle);
+                }
+                else
+                {
+                    UpdateTip(null);
+                }
+            }
+            else
+            {
+                UpdateTip(null);
+            }
+
+            if (navChanged || devChanged || toggleChanged)
+            {
+                Cursor = (nextNav >= 0 || nextPc || nextDev >= 0 || nextToggle) ? Cursors.Hand : Cursors.Default;
                 if (HasActiveMotion()) AnimationScheduler.Wake();
             }
             base.OnMouseMove(e);
@@ -1072,6 +1332,15 @@ namespace PcActivityMonitor
 
         protected override void OnMouseUp(MouseEventArgs e)
         {
+            if (_pressedToggle)
+            {
+                _pressedToggle = false;
+                Invalidate(StatusBarRect());
+                if (e.Button == MouseButtons.Left && ToggleButtonRect().Contains(e.Location))
+                {
+                    if (ToggleCompactRequested != null) ToggleCompactRequested(this, EventArgs.Empty);
+                }
+            }
             bool navReleased = _pressedNav >= 0 || _pressedPc;
             bool devReleased = _pressedDev >= 0;
 
@@ -1101,6 +1370,15 @@ namespace PcActivityMonitor
             bool scrollChanged = _scroll.HandleMouseLeave();
             bool navChanged = _hoveredNav != -1 || _hoveredPc || _pressedNav >= 0 || _pressedPc;
             bool devChanged = _hoveredDev != -1 || _pressedDev >= 0;
+            bool toggleChanged = _hoveredToggle || _pressedToggle;
+
+            if (toggleChanged)
+            {
+                _hoveredToggle = false;
+                _pressedToggle = false;
+                Invalidate(StatusBarRect());
+            }
+            UpdateTip(null);
 
             if (navChanged)
             {
@@ -1130,15 +1408,9 @@ namespace PcActivityMonitor
 
         private int HitNavIndex(Point pt)
         {
-            int x = Theme.S(10);
-            int w = Width - Theme.S(20);
-            int y = NavStartY();
-            int rowH = NavRowH();
-            int step = rowH + NavGap();
             for (int i = 0; i < _navItems.Count; i++)
             {
-                var rect = new Rectangle(x, y + i * step, w, rowH);
-                if (rect.Contains(pt)) return i;
+                if (NavRowRect(i).Contains(pt)) return i;
             }
             return -1;
         }
@@ -1148,7 +1420,10 @@ namespace PcActivityMonitor
             Rectangle vp = DeviceListViewport();
             if (!vp.Contains(pt)) return -1;
             int idx = (pt.Y - vp.Y + _scroll.ScrollOffset) / DeviceRowH();
-            return idx >= 0 && idx < _devices.Count ? idx : -1;
+            if (idx < 0 || idx >= _devices.Count) return -1;
+            Rectangle row = DeviceRowRect(idx);
+            if (_compactMode) return row.Contains(pt) ? idx : -1;
+            return (pt.X >= TreeGuideX() && pt.X <= row.Right) ? idx : -1;
         }
 
         protected override void OnPaint(PaintEventArgs e)
@@ -1172,43 +1447,73 @@ namespace PcActivityMonitor
             {
                 g.FillRectangle(bg, clip);
             }
-            if (clip.Right >= Width - 1)
+            if (clip.Right >= Width - Theme.S(7))
             {
                 using (var rightPen = new Pen(Theme.Hairline, 1f))
                 {
                     g.DrawLine(rightPen, Width - 1, clip.Top, Width - 1, clip.Bottom);
                 }
+                _railBeam.DrawBeamsOnLines(g, new RectangleF(Width - Theme.Sf(6f), 0f, Theme.Sf(6f), Height),
+                    null, new float[] { Width - 1f }, Theme.IsDark ? 0.85f : 0.62f);
+                LatticeChrome.DrawCrosshair(g, Width - 1f, BrandHeight() - 1f, Theme.Sf(3.4f), Theme.Crosshair, Theme.Sf(1f), 0f);
+                if (clip.Left >= Width - Theme.S(7) && !_pulses.HasActive) return;
+            }
+            if (_pulses.HasActive)
+            {
+                _pulses.Draw(g, ClientRectangle);
             }
 
             bool drawFocus = Focused && ShowFocusCues;
-            Color hoverBase = Theme.IsDark ? Theme.RowHover : Theme.LerpColor(Theme.Chrome, Theme.Picked, 0.58f);
+            float rowRadius = Theme.Sf(6f);
 
-            // Brand header
-            Rectangle brandRect = new Rectangle(0, 0, Width, BrandHeight());
+            // Pure flat neutral architectural fills (#14941 Dashboard Sidebar)
+            Color selectedNavFill = Theme.IsDark ? Color.FromArgb(24, 255, 255, 255) : Color.FromArgb(14, 15, 23, 42);
+            Color hoverNavFill = Theme.IsDark ? Color.FromArgb(14, 255, 255, 255) : Color.FromArgb(8, 15, 23, 42);
+
+            // 1. Architectural Workspace Header (58 DIP)
+            int brandH = BrandHeight();
+            Rectangle brandRect = new Rectangle(0, 0, Width, brandH);
             if (clip.IntersectsWith(brandRect))
             {
-                int padX = Theme.S(14);
-                float markS = Theme.Sf(20f);
-                float markY = (BrandHeight() - markS) * 0.5f;
-                using (GraphicsPath mp = Theme.CreateRoundedRect(new RectangleF(padX, markY, markS, markS), Theme.Sf(6f)))
-                using (var mb = new SolidBrush(Color.FromArgb(255, 185, 21)))
+                float markS = Theme.Sf(30f);
+                float markY = (brandH - markS) * 0.5f;
+                if (_compactMode)
                 {
-                    g.FillPath(mb, mp);
+                    float markX = (Width - 1 - markS) * 0.5f;
+                    BrandAsset.DrawLogo(g, new RectangleF(markX, markY, markS, markS), Theme.IsDark);
                 }
-                Icons.Draw(g, IconKind.LogoMark, new RectangleF(padX + Theme.Sf(3f), markY + Theme.Sf(3f), markS - Theme.Sf(6f), markS - Theme.Sf(6f)),
-                    Color.FromArgb(26, 26, 28), Theme.Sf(1.4f));
+                else
+                {
+                    int padX = Theme.S(14);
+                    BrandAsset.DrawLogo(g, new RectangleF(padX, markY, markS, markS), Theme.IsDark);
 
-                TextRenderer.DrawText(g, "电脑活动监控", Theme.FontAppTitle,
-                    new Rectangle(padX + Theme.S(28), 0, Width - padX - Theme.S(36), BrandHeight()),
-                    Theme.TextPrimary, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix);
+                    int tx = padX + Theme.S(39);
+                    int tw = Math.Max(Theme.S(40), Width - tx - Theme.S(12));
+                    int topTextY = (brandH - Theme.S(33)) / 2;
+                    TextRenderer.DrawText(g, BrandAsset.AppName, Theme.FontSection,
+                        new Rectangle(tx, topTextY, tw, Theme.S(18)),
+                        Theme.TextPrimary,
+                        TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix | TextFormatFlags.PreserveGraphicsClipping);
+
+                    TextRenderer.DrawText(g, BrandAsset.AppSubtitle, Theme.FontMicro,
+                        new Rectangle(tx, topTextY + Theme.S(18), tw, Theme.S(15)),
+                        Theme.TextMuted,
+                        TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix | TextFormatFlags.PreserveGraphicsClipping);
+                }
+
+                using (var headerSep = new Pen(Theme.Hairline, 1f))
+                {
+                    g.DrawLine(headerSep, 0, brandH - 1, Width - 1, brandH - 1);
+                }
             }
 
-            // Primary Navigation & Local PC Section
+            // 2. Primary navigation and host workstation row
             Rectangle navPcRect = NavAndPcRegion();
             if (clip.IntersectsWith(navPcRect))
             {
-                int navX = Theme.S(10);
-                int navW = Width - Theme.S(20);
+                Rectangle sampleNav = NavRowRect(0);
+                int navX = sampleNav.X;
+                int navW = sampleNav.Width;
                 int navY = NavStartY();
                 int rowH = NavRowH();
                 int step = rowH + NavGap();
@@ -1218,47 +1523,47 @@ namespace PcActivityMonitor
                 {
                     g.SetClip(navPcRect, CombineMode.Intersect);
 
-                    // Shared spring-gliding hover pill across nav items and PC row
+                    // Spring-gliding hover fill across nav rows and PC row
                     if (_navHoverAlpha.Value > 0.005f)
                     {
-                        int ha = (int)Math.Round(255f * Clamp01(_navHoverAlpha.Value));
-                        if (ha > 2)
+                        int ha = (int)Math.Round(hoverNavFill.A * Clamp01(_navHoverAlpha.Value));
+                        if (ha > 1)
                         {
                             var hoverRect = new RectangleF(navX, _navHoverY.Value, navW, _navHoverH.Value);
-                            using (GraphicsPath hp = Theme.CreateRoundedRect(hoverRect, Theme.Sf(8f)))
-                            using (var hb = new SolidBrush(Theme.WithAlpha(hoverBase, ha)))
+                            using (GraphicsPath hp = Theme.CreateRoundedRect(hoverRect, rowRadius))
+                            using (var hb = new SolidBrush(Color.FromArgb(ha, hoverNavFill.R, hoverNavFill.G, hoverNavFill.B)))
                             {
                                 g.FillPath(hb, hp);
                             }
                         }
                     }
 
-                    // Spring-gliding active nav pill
+                    // Spring-gliding active nav fill
                     RectangleF activeNavRect = RectangleF.Empty;
                     float activeNavAlpha = Clamp01(_activeNavAlpha.Value);
                     if (activeNavAlpha > 0.005f)
                     {
-                        int aa = (int)Math.Round(255f * activeNavAlpha);
-                        if (aa > 2)
+                        int aa = (int)Math.Round(selectedNavFill.A * activeNavAlpha);
+                        if (aa > 1)
                         {
                             float insetX = 0f;
                             float insetY = 0f;
                             if (_lastPressedNav == _selectedPage && string.IsNullOrEmpty(_selectedDeviceKey) && _navPressSpring.Value > 0.005f)
                             {
                                 float p = Math.Max(0f, _navPressSpring.Value);
-                                insetX = p * Theme.Sf(1.2f);
-                                insetY = p * Theme.Sf(0.6f);
+                                insetX = p * Theme.Sf(1.0f);
+                                insetY = p * Theme.Sf(0.5f);
                             }
                             activeNavRect = new RectangleF(navX + insetX, _activeNavY.Value + insetY, navW - insetX * 2f, rowH - insetY * 2f);
-                            using (GraphicsPath ap = Theme.CreateRoundedRect(activeNavRect, Theme.Sf(8f)))
-                            using (var ab = new SolidBrush(Theme.WithAlpha(Theme.Picked, aa)))
+                            using (GraphicsPath ap = Theme.CreateRoundedRect(activeNavRect, rowRadius))
+                            using (var ab = new SolidBrush(Color.FromArgb(aa, selectedNavFill.R, selectedNavFill.G, selectedNavFill.B)))
                             {
                                 g.FillPath(ab, ap);
                             }
                         }
                     }
 
-                    // Subtle 1px inset tactile press tint for nav items and PC row
+                    // Subtle tactile press tint
                     if (_navPressSpring.Value > 0.005f)
                     {
                         Rectangle pressTarget = Rectangle.Empty;
@@ -1270,13 +1575,11 @@ namespace PcActivityMonitor
                         if (pressTarget.Width > 0 && pressTarget.Height > 0)
                         {
                             float p = Clamp01(_navPressSpring.Value);
-                            float insetX = Math.Max(0f, _navPressSpring.Value) * Theme.Sf(1.2f);
-                            float insetY = Math.Max(0f, _navPressSpring.Value) * Theme.Sf(0.6f);
-                            int pa = (int)Math.Round((Theme.IsDark ? 56f : 18f) * p);
+                            int pa = (int)Math.Round((Theme.IsDark ? 36f : 14f) * p);
                             if (pa > 1)
                             {
-                                var pressRect = new RectangleF(pressTarget.X + insetX, pressTarget.Y + insetY, pressTarget.Width - insetX * 2f, pressTarget.Height - insetY * 2f);
-                                using (GraphicsPath pp = Theme.CreateRoundedRect(pressRect, Theme.Sf(8f)))
+                                var pressRect = new RectangleF(pressTarget.X, pressTarget.Y, pressTarget.Width, pressTarget.Height);
+                                using (GraphicsPath pp = Theme.CreateRoundedRect(pressRect, rowRadius))
                                 using (var pb = new SolidBrush(Theme.WithAlpha(Color.Black, pa)))
                                 {
                                     g.FillPath(pb, pp);
@@ -1285,7 +1588,7 @@ namespace PcActivityMonitor
                         }
                     }
 
-                    // Crisp 3px rounded vertical accent bar on active nav pill
+                    // Crisp 2.5px vertical Accent left bar on active nav row
                     if (activeNavRect.Width > 0f && activeNavRect.Height > 0f)
                     {
                         DrawVerticalAccentBar(g, activeNavRect, activeNavAlpha);
@@ -1296,6 +1599,7 @@ namespace PcActivityMonitor
                     g.Restore(navPillState);
                 }
 
+                // Draw nav items
                 for (int i = 0; i < _navItems.Count; i++)
                 {
                     NavItem item = _navItems[i];
@@ -1310,63 +1614,136 @@ namespace PcActivityMonitor
 
                     Color iconInk = selected ? Theme.Accent : (hovered ? Theme.TextPrimary : Theme.TextSecondary);
                     Color textInk = selected ? Theme.TextPrimary : (hovered ? Theme.TextPrimary : Theme.TextSecondary);
-                    float iconS = Theme.Sf(15f);
-                    Icons.Draw(g, item.Icon, new RectangleF(rowRect.X + Theme.Sf(10f), rowRect.Y + (rowH - iconS) * 0.5f, iconS, iconS),
+                    float iconS = Theme.Sf(_compactMode ? 16f : 15f);
+                    if (_compactMode)
+                    {
+                        Icons.Draw(g, item.Icon,
+                            new RectangleF(rowRect.X + (rowRect.Width - iconS) * 0.5f, rowRect.Y + (rowH - iconS) * 0.5f, iconS, iconS),
+                            iconInk, Theme.Sf(1.5f));
+                        continue;
+                    }
+                    Icons.Draw(g, item.Icon,
+                        new RectangleF(rowRect.X + Theme.Sf(10f), rowRect.Y + (rowH - iconS) * 0.5f, iconS, iconS),
                         iconInk, Theme.Sf(1.45f));
 
-                    int countW = 0;
-                    if (!string.IsNullOrEmpty(item.CountText))
+                    int labelX = rowRect.X + Theme.S(32);
+                    int rightEdge = rowRect.Right - Theme.S(6);
+                    int rightUsed = 0;
+
+                    bool hasBadge = !string.IsNullOrEmpty(item.CountText);
+                    bool showKbd = hovered && !selected && !string.IsNullOrEmpty(item.ShortcutText);
+                    int badgeW = 0;
+                    if (hasBadge)
                     {
-                        countW = TextRenderer.MeasureText(item.CountText, Theme.FontMonoMicro, new Size(int.MaxValue, int.MaxValue),
-                            TextFormatFlags.NoPadding | TextFormatFlags.SingleLine).Width + Theme.S(8);
-                        TextRenderer.DrawText(g, item.CountText, Theme.FontMonoMicro,
-                            new Rectangle(rowRect.Right - countW - Theme.S(6), rowRect.Y, countW, rowH),
-                            selected ? Theme.TextPrimary : Theme.TextMuted,
-                            TextFormatFlags.Right | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix);
+                        int tw = TextRenderer.MeasureText(item.CountText, Theme.FontMonoMicro, new Size(int.MaxValue, int.MaxValue),
+                            TextFormatFlags.NoPadding | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix).Width;
+                        badgeW = Math.Max(Theme.S(20), tw + Theme.S(10));
+                    }
+                    int kbdW = showKbd ? Theme.MeasureKbdWidth(item.ShortcutText) : 0;
+
+                    Font labelFont = selected ? Theme.FontBodyMedium : Theme.FontBody;
+                    int labelNatW = TextRenderer.MeasureText(item.Label, labelFont, new Size(int.MaxValue, int.MaxValue),
+                        TextFormatFlags.NoPadding | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix).Width + Theme.S(4);
+
+                    int pillH = Theme.S(18);
+                    int pillY = rowRect.Y + (rowH - pillH) / 2;
+
+                    if (showKbd)
+                    {
+                        int bothNeed = kbdW + (hasBadge ? (Theme.S(5) + badgeW) : 0);
+                        bool fitBoth = hasBadge && (labelX + labelNatW + Theme.S(6) + bothNeed <= rightEdge);
+
+                        if (fitBoth)
+                        {
+                            // Draw badge on far right, kbd cap cleanly to its left
+                            var badgeRect = new RectangleF(rightEdge - badgeW, pillY, badgeW, pillH);
+                            DrawNavBadge(g, badgeRect, item.CountText, selected);
+                            var kbdRect = new RectangleF(rightEdge - badgeW - Theme.S(5) - kbdW, pillY, kbdW, pillH);
+                            Theme.DrawKbdCap(g, kbdRect, item.ShortcutText, Theme.TextSecondary);
+                            rightUsed = bothNeed + Theme.S(6);
+                        }
+                        else
+                        {
+                            // Replace badge cleanly with kbd cap on hover so text never collides
+                            var kbdRect = new RectangleF(rightEdge - kbdW, pillY, kbdW, pillH);
+                            Theme.DrawKbdCap(g, kbdRect, item.ShortcutText, Theme.TextSecondary);
+                            rightUsed = kbdW + Theme.S(6);
+                        }
+                    }
+                    else if (hasBadge)
+                    {
+                        var badgeRect = new RectangleF(rightEdge - badgeW, pillY, badgeW, pillH);
+                        DrawNavBadge(g, badgeRect, item.CountText, selected);
+                        rightUsed = badgeW + Theme.S(6);
                     }
 
-                    int labelX = rowRect.X + Theme.S(32);
-                    int labelW = Math.Max(Theme.S(40), rowRect.Right - labelX - countW - Theme.S(10));
-                    TextRenderer.DrawText(g, item.Label, selected ? Theme.FontBodyMedium : Theme.FontBody,
+                    int labelW = Math.Max(Theme.S(36), rightEdge - labelX - rightUsed);
+                    TextRenderer.DrawText(g, item.Label, labelFont,
                         new Rectangle(labelX, rowRect.Y, labelW, rowH), textInk,
-                        TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix);
+                        TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix | TextFormatFlags.PreserveGraphicsClipping);
                 }
 
-                // Divider & Devices header
-                int divY = DevicesHeaderY() - Theme.S(7);
+                // Divider & Devices micro-header
+                int divY = DevicesHeaderY() - (_compactMode ? Theme.S(3) : Theme.S(7));
                 using (var sepPen = new Pen(Theme.Hairline, 1f))
                 {
-                    g.DrawLine(sepPen, Theme.S(14), divY, Width - Theme.S(14), divY);
+                    int sepPad = _compactMode ? Theme.S(10) : Theme.S(14);
+                    g.DrawLine(sepPen, sepPad, divY, Width - sepPad, divY);
                 }
 
-                TextRenderer.DrawText(g, "设备", Theme.FontSmall,
-                    new Rectangle(Theme.S(16), DevicesHeaderY(), Width - Theme.S(32), Theme.S(20)),
-                    Theme.TextMuted, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix);
+                if (!_compactMode)
+                {
+                    int devHeaderY = DevicesHeaderY();
+                    TextRenderer.DrawText(g, "设备", Theme.FontMicro,
+                        new Rectangle(Theme.S(16), devHeaderY, Theme.S(80), Theme.S(18)),
+                        Theme.TextMuted,
+                        TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix | TextFormatFlags.PreserveGraphicsClipping);
 
-                // Fixed Local PC row
+                    if (_devices.Count > 0)
+                    {
+                        string devCountText = _devices.Count.ToString(CultureInfo.InvariantCulture) + " 台";
+                        TextRenderer.DrawText(g, devCountText, Theme.FontMonoMicro,
+                            new Rectangle(Width - Theme.S(60), devHeaderY, Theme.S(46), Theme.S(18)),
+                            Theme.TextMuted,
+                            TextFormatFlags.Right | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix | TextFormatFlags.PreserveGraphicsClipping);
+                    }
+                }
+
+                // Host Workstation Row (Tree Root)
                 Rectangle pcRect = PcRowRect();
                 bool pcSelected = _selectedPage == 0 && string.IsNullOrEmpty(_selectedDeviceKey);
                 if (drawFocus && _focusedIndex == _navItems.Count)
                 {
                     DrawFocusRing(g, pcRect);
                 }
-                float pcIconS = Theme.Sf(14f);
-                Icons.Draw(g, IconKind.PcWorkstation,
-                    new RectangleF(pcRect.X + Theme.Sf(10f), pcRect.Y + (pcRect.Height - pcIconS) * 0.5f, pcIconS, pcIconS),
-                    pcSelected ? Theme.Accent : (_hoveredPc ? Theme.TextPrimary : Theme.TextSecondary), Theme.Sf(1.4f));
+                float pcIconS = Theme.Sf(_compactMode ? 15f : 14f);
+                if (_compactMode)
+                {
+                    Icons.Draw(g, IconKind.PcWorkstation,
+                        new RectangleF(pcRect.X + (pcRect.Width - pcIconS) * 0.5f, pcRect.Y + (pcRect.Height - pcIconS) * 0.5f, pcIconS, pcIconS),
+                        pcSelected ? Theme.Accent : (_hoveredPc ? Theme.TextPrimary : Theme.TextSecondary), Theme.Sf(1.45f));
+                }
+                else
+                {
+                    Icons.Draw(g, IconKind.PcWorkstation,
+                        new RectangleF(pcRect.X + Theme.Sf(8f), pcRect.Y + (pcRect.Height - pcIconS) * 0.5f, pcIconS, pcIconS),
+                        pcSelected ? Theme.Accent : (_hoveredPc ? Theme.TextPrimary : Theme.TextSecondary), Theme.Sf(1.4f));
 
-                Color cpuInk = _cpuValue.HasValue ? Theme.PickThresholdColor(_cpuValue.Value) : Theme.TextMuted;
-                if (_cpuValue.HasValue && _cpuValue.Value < 75.0) cpuInk = Theme.TextMuted;
-                TextRenderer.DrawText(g, _cpuText, Theme.FontMonoMicro,
-                    new Rectangle(pcRect.Right - Theme.S(44), pcRect.Y, Theme.S(36), pcRect.Height),
-                    cpuInk, TextFormatFlags.Right | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix);
+                    Color cpuInk = _cpuValue.HasValue ? Theme.PickThresholdColor(_cpuValue.Value) : Theme.TextMuted;
+                    if (_cpuValue.HasValue && _cpuValue.Value < 75.0) cpuInk = Theme.TextMuted;
+                    TextRenderer.DrawText(g, _cpuText, Theme.FontMonoMicro,
+                        new Rectangle(pcRect.Right - Theme.S(42), pcRect.Y, Theme.S(36), pcRect.Height),
+                        cpuInk,
+                        TextFormatFlags.Right | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix | TextFormatFlags.PreserveGraphicsClipping);
 
-                TextRenderer.DrawText(g, Environment.MachineName, Theme.FontBody,
-                    new Rectangle(pcRect.X + Theme.S(31), pcRect.Y, Math.Max(Theme.S(40), pcRect.Width - Theme.S(76)), pcRect.Height),
-                    Theme.TextPrimary, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix);
+                    TextRenderer.DrawText(g, Environment.MachineName, Theme.FontBody,
+                        new Rectangle(pcRect.X + Theme.S(29), pcRect.Y, Math.Max(Theme.S(40), pcRect.Width - Theme.S(74)), pcRect.Height),
+                        Theme.TextPrimary,
+                        TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix | TextFormatFlags.PreserveGraphicsClipping);
+                }
             }
 
-            // Scrollable Connected USB Devices
+            // 3. Scrollable Connected USB Device Tree with #14941 1px vertical architectural tree rail
             Rectangle vp = DeviceListViewport();
             if (vp.Width > 0 && vp.Height > 0 && clip.IntersectsWith(vp))
             {
@@ -1378,24 +1755,39 @@ namespace PcActivityMonitor
                     g.SetClip(vp, CombineMode.Intersect);
 
                     int devRowH = DeviceRowH();
+                    int devX = DeviceRowLeft();
+                    int devW = DeviceRowWidth();
+                    int guideX = TreeGuideX();
+
+                    // Draw 1px architectural vertical tree guide line (#14941 border-l rail)
+                    if (!_compactMode && _devices.Count > 0)
+                    {
+                        int lastBottom = vp.Y + _devices.Count * devRowH - _scroll.ScrollOffset - Theme.S(6);
+                        int railEnd = Math.Min(vp.Bottom - Theme.S(4), lastBottom);
+                        if (railEnd > vp.Top)
+                        {
+                            using (var railPen = new Pen(Theme.Hairline, 1f))
+                            {
+                                g.DrawLine(railPen, guideX, vp.Top, guideX, railEnd);
+                            }
+                        }
+                    }
+
                     int first = Math.Max(0, _scroll.ScrollOffset / devRowH);
                     int last = Math.Min(_devices.Count - 1, (_scroll.ScrollOffset + vp.Height) / devRowH + 1);
-                    int rightReserve = _scroll.IsScrollable ? Theme.S(14) : Theme.S(10);
-                    int devX = Theme.S(10);
-                    int devW = Width - Theme.S(10) - rightReserve;
 
-                    // Clipped spring-gliding device hover pill
+                    // Clipped spring-gliding device hover fill
                     if (_devices.Count > 0 && _devHoverAlpha.Value > 0.005f)
                     {
-                        int ha = (int)Math.Round(255f * Clamp01(_devHoverAlpha.Value));
-                        if (ha > 2)
+                        int ha = (int)Math.Round(hoverNavFill.A * Clamp01(_devHoverAlpha.Value));
+                        if (ha > 1)
                         {
                             float hy = vp.Y + _devHoverY.Value - _scroll.ScrollOffset;
                             var dHoverRect = new RectangleF(devX, hy, devW, devRowH);
                             if (dHoverRect.Bottom > vp.Top && dHoverRect.Top < vp.Bottom)
                             {
-                                using (GraphicsPath hp = Theme.CreateRoundedRect(dHoverRect, Theme.Sf(8f)))
-                                using (var hb = new SolidBrush(Theme.WithAlpha(hoverBase, ha)))
+                                using (GraphicsPath hp = Theme.CreateRoundedRect(dHoverRect, rowRadius))
+                                using (var hb = new SolidBrush(Color.FromArgb(ha, hoverNavFill.R, hoverNavFill.G, hoverNavFill.B)))
                                 {
                                     g.FillPath(hb, hp);
                                 }
@@ -1403,7 +1795,7 @@ namespace PcActivityMonitor
                         }
                     }
 
-                    // Clipped spring-gliding active USB device pill
+                    // Clipped spring-gliding active USB device fill
                     RectangleF activeDevRect = RectangleF.Empty;
                     float activeDevAlpha = Clamp01(_activeDevAlpha.Value);
                     if (_devices.Count > 0 && activeDevAlpha > 0.005f)
@@ -1412,21 +1804,11 @@ namespace PcActivityMonitor
                         if (aa > 2)
                         {
                             float ay = vp.Y + _activeDevY.Value - _scroll.ScrollOffset;
-                            float insetX = 0f;
-                            float insetY = 0f;
-                            if (_lastPressedDev >= 0 && _lastPressedDev < _devices.Count
-                                && _devices[_lastPressedDev].Key == _selectedDeviceKey
-                                && _devPressSpring.Value > 0.005f)
-                            {
-                                float p = Math.Max(0f, _devPressSpring.Value);
-                                insetX = p * Theme.Sf(1.2f);
-                                insetY = p * Theme.Sf(0.6f);
-                            }
-                            var candidate = new RectangleF(devX + insetX, ay + insetY, devW - insetX * 2f, devRowH - insetY * 2f);
+                            var candidate = new RectangleF(devX, ay, devW, devRowH);
                             if (candidate.Bottom > vp.Top && candidate.Top < vp.Bottom)
                             {
                                 activeDevRect = candidate;
-                                using (GraphicsPath ap = Theme.CreateRoundedRect(activeDevRect, Theme.Sf(8f)))
+                                using (GraphicsPath ap = Theme.CreateRoundedRect(activeDevRect, rowRadius))
                                 using (var ab = new SolidBrush(Theme.WithAlpha(Theme.SelectedRow, aa)))
                                 {
                                     g.FillPath(ab, ap);
@@ -1435,20 +1817,18 @@ namespace PcActivityMonitor
                         }
                     }
 
-                    // Subtle 1px inset tactile press tint for device rows
+                    // Subtle tactile press tint for device rows
                     if (_devPressSpring.Value > 0.005f && _lastPressedDev >= 0 && _lastPressedDev < _devices.Count)
                     {
                         float p = Clamp01(_devPressSpring.Value);
-                        float insetX = Math.Max(0f, _devPressSpring.Value) * Theme.Sf(1.2f);
-                        float insetY = Math.Max(0f, _devPressSpring.Value) * Theme.Sf(0.6f);
-                        int pa = (int)Math.Round((Theme.IsDark ? 56f : 18f) * p);
+                        int pa = (int)Math.Round((Theme.IsDark ? 36f : 14f) * p);
                         if (pa > 1)
                         {
                             float py = vp.Y + _lastPressedDev * devRowH - _scroll.ScrollOffset;
-                            var dPressRect = new RectangleF(devX + insetX, py + insetY, devW - insetX * 2f, devRowH - insetY * 2f);
+                            var dPressRect = new RectangleF(devX, py, devW, devRowH);
                             if (dPressRect.Bottom > vp.Top && dPressRect.Top < vp.Bottom)
                             {
-                                using (GraphicsPath pp = Theme.CreateRoundedRect(dPressRect, Theme.Sf(8f)))
+                                using (GraphicsPath pp = Theme.CreateRoundedRect(dPressRect, rowRadius))
                                 using (var pb = new SolidBrush(Theme.WithAlpha(Color.Black, pa)))
                                 {
                                     g.FillPath(pb, pp);
@@ -1457,7 +1837,6 @@ namespace PcActivityMonitor
                         }
                     }
 
-                    // Crisp 3px rounded vertical accent bar on active USB device row
                     if (activeDevRect.Width > 0f && activeDevRect.Height > 0f)
                     {
                         DrawVerticalAccentBar(g, activeDevRect, activeDevAlpha);
@@ -1479,19 +1858,36 @@ namespace PcActivityMonitor
                         bool hasWarning = port.HasWarning || DeviceClassifier.IsSlowOrFault(port);
                         IconKind devIcon = DeviceClassifier.Classify(port);
                         Color dIconInk = hasWarning ? Theme.Amber : (selected ? Theme.Accent : (hovered ? Theme.TextPrimary : Theme.TextSecondary));
-                        float dIconS = Theme.Sf(14f);
-                        Icons.Draw(g, devIcon, new RectangleF(dRect.X + Theme.Sf(10f), dRect.Y + (devRowH - dIconS) * 0.5f, dIconS, dIconS),
-                            dIconInk, Theme.Sf(1.4f));
+                        float dIconS = Theme.Sf(_compactMode ? 14f : 13f);
+                        if (_compactMode)
+                        {
+                            Icons.Draw(g, devIcon,
+                                new RectangleF(dRect.X + (dRect.Width - dIconS) * 0.5f, dRect.Y + (devRowH - dIconS) * 0.5f, dIconS, dIconS),
+                                dIconInk, Theme.Sf(1.4f));
+                            if (hasWarning)
+                            {
+                                float wd = Theme.Sf(5f);
+                                using (var wb = new SolidBrush(Theme.Amber))
+                                {
+                                    g.FillEllipse(wb, dRect.Right - wd - Theme.Sf(5f), dRect.Y + Theme.Sf(5f), wd, wd);
+                                }
+                            }
+                            continue;
+                        }
+                        Icons.Draw(g, devIcon,
+                            new RectangleF(dRect.X + Theme.Sf(8f), dRect.Y + (devRowH - dIconS) * 0.5f, dIconS, dIconS),
+                            dIconInk, Theme.Sf(1.35f));
 
                         string spd = DeviceClassifier.ShortSpeed(port);
                         Color spdInk = hasWarning ? Theme.Amber : Theme.TextMuted;
-                        int spdW = Theme.S(38);
+                        int spdW = Theme.S(34);
                         TextRenderer.DrawText(g, spd, Theme.FontMonoMicro,
-                            new Rectangle(dRect.Right - spdW - Theme.S(8), dRect.Y, spdW, devRowH),
-                            spdInk, TextFormatFlags.Right | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix | TextFormatFlags.PreserveGraphicsClipping);
+                            new Rectangle(dRect.Right - spdW - Theme.S(6), dRect.Y, spdW, devRowH),
+                            spdInk,
+                            TextFormatFlags.Right | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix | TextFormatFlags.PreserveGraphicsClipping);
 
                         TextRenderer.DrawText(g, port.Device ?? "USB 设备", selected ? Theme.FontBodyMedium : Theme.FontBody,
-                            new Rectangle(dRect.X + Theme.S(31), dRect.Y, Math.Max(Theme.S(40), dRect.Width - Theme.S(78)), devRowH),
+                            new Rectangle(dRect.X + Theme.S(26), dRect.Y, Math.Max(Theme.S(36), dRect.Width - Theme.S(68)), devRowH),
                             (selected || hasWarning || hovered) ? Theme.TextPrimary : Theme.TextSecondary,
                             TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix | TextFormatFlags.PreserveGraphicsClipping);
                     }
@@ -1504,19 +1900,40 @@ namespace PcActivityMonitor
                 _scroll.Draw(g, _scroll.GetTrackBounds(vp));
             }
 
-            // Bottom live status strip
+            // 4. Bottom Live Status Footer
             if (clip.IntersectsWith(sb))
             {
                 DrawStatusBar(g, sb, Rectangle.Empty);
             }
         }
 
+        private static void DrawNavBadge(Graphics g, RectangleF rect, string text, bool active)
+        {
+            Color fill = active ? Theme.AccentFill : Theme.Well;
+            Color border = active ? Color.Transparent : Theme.Hairline;
+            Color ink = active ? Theme.Accent : Theme.TextMuted;
+            using (GraphicsPath bp = Theme.CreateRoundedRect(rect, Theme.Sf(5f)))
+            using (var bb = new SolidBrush(fill))
+            {
+                g.FillPath(bb, bp);
+                if (border.A > 0)
+                {
+                    using (var pen = new Pen(border, 1f))
+                    {
+                        g.DrawPath(pen, bp);
+                    }
+                }
+            }
+            TextRenderer.DrawText(g, text, Theme.FontMonoMicro, Rectangle.Round(rect), ink,
+                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix | TextFormatFlags.PreserveGraphicsClipping);
+        }
+
         private static void DrawVerticalAccentBar(Graphics g, RectangleF pillRect, float alpha)
         {
             int a = (int)Math.Round(255f * Clamp01(alpha));
             if (a <= 2) return;
-            float barW = Theme.Sf(3f);
-            float insetY = Theme.Sf(8f);
+            float barW = Theme.Sf(2.5f);
+            float insetY = Theme.Sf(6f);
             float barH = Math.Max(Theme.Sf(6f), pillRect.Height - insetY * 2f);
             float barY = pillRect.Y + (pillRect.Height - barH) * 0.5f;
             var barRect = new RectangleF(pillRect.X, barY, barW, barH);
@@ -1530,7 +1947,7 @@ namespace PcActivityMonitor
         private static void DrawFocusRing(Graphics g, Rectangle rect)
         {
             var focusRect = new RectangleF(rect.X + 0.5f, rect.Y + 0.5f, rect.Width - 1f, rect.Height - 1f);
-            using (GraphicsPath fp = Theme.CreateRoundedRect(focusRect, Theme.Sf(8f)))
+            using (GraphicsPath fp = Theme.CreateRoundedRect(focusRect, Theme.Sf(6f)))
             using (var focusPen = new Pen(Theme.AccentBorder, 1.5f))
             {
                 g.DrawPath(focusPen, fp);
@@ -1557,8 +1974,8 @@ namespace PcActivityMonitor
 
             Color dotColor = _statusTone == StatusPillControl.StatusTone.Live ? Theme.Emerald
                 : (_statusTone == StatusPillControl.StatusTone.Error ? Theme.Red : Theme.Amber);
-            float dotCx = Theme.Sf(18f);
-            float dotCy = sb.Y + sb.Height * 0.5f;
+            float dotCx = _compactMode ? ((Width - 1) * 0.5f) : Theme.Sf(18f);
+            float dotCy = _compactMode ? (sb.Y + Theme.Sf(48f)) : (sb.Y + sb.Height * 0.5f);
             float dotR = Theme.Sf(3f);
 
             if (_statusTone == StatusPillControl.StatusTone.Live && _pulseActive)
@@ -1579,11 +1996,31 @@ namespace PcActivityMonitor
                 g.FillEllipse(db, dotCx - dotR, dotCy - dotR, dotR * 2f, dotR * 2f);
             }
 
-            if (clip.IsEmpty || clip.Right > Theme.S(29))
+            Rectangle toggleRect = ToggleButtonRect();
+            if (!_compactMode && (clip.IsEmpty || clip.Right > Theme.S(29)))
             {
+                int labelRight = Math.Max(Theme.S(60), toggleRect.Left - Theme.S(6));
                 TextRenderer.DrawText(g, _statusLabel, Theme.FontSmall,
-                    new Rectangle(Theme.S(30), sb.Y, Math.Max(Theme.S(40), Width - 1 - Theme.S(40)), sb.Height),
-                    Theme.TextSecondary, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix);
+                    new Rectangle(Theme.S(30), sb.Y, Math.Max(Theme.S(30), labelRight - Theme.S(30)), sb.Height),
+                    Theme.TextSecondary,
+                    TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix | TextFormatFlags.PreserveGraphicsClipping);
+            }
+
+            if (clip.IsEmpty || clip.IntersectsWith(toggleRect))
+            {
+                if (_hoveredToggle || _pressedToggle)
+                {
+                    Color tFill = _pressedToggle ? Theme.Picked : Theme.RaisedHover;
+                    using (GraphicsPath tp = Theme.CreateRoundedRect(toggleRect, Theme.Sf(5f)))
+                    using (var tb = new SolidBrush(tFill))
+                    {
+                        g.FillPath(tb, tp);
+                    }
+                }
+                float ti = Theme.Sf(14f);
+                Icons.Draw(g, _compactMode ? IconKind.SidebarExpand : IconKind.SidebarCollapse,
+                    new RectangleF(toggleRect.X + (toggleRect.Width - ti) * 0.5f, toggleRect.Y + (toggleRect.Height - ti) * 0.5f, ti, ti),
+                    (_hoveredToggle || _pressedToggle) ? Theme.TextPrimary : Theme.TextMuted, Theme.Sf(1.4f));
             }
         }
 
@@ -1806,6 +2243,7 @@ namespace PcActivityMonitor
         {
             if (disposing)
             {
+                _tip.Dispose();
                 AnimationScheduler.Unregister(this);
                 Theme.ThemeChanged -= _themeHandler;
             }

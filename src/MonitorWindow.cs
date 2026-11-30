@@ -1,12 +1,15 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Globalization;
+using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
 using System.Threading.Tasks;
 using System.Windows.Forms;
+using Microsoft.Win32;
 
 namespace PcActivityMonitor
 {
@@ -15,50 +18,95 @@ namespace PcActivityMonitor
         private const int HistoryCapacity = 40;
         private const int WM_DEVICECHANGE = 0x0219;
         private const int WM_DPICHANGED = 0x02E0;
+        private const int WM_CLIPBOARDUPDATE = 0x031D;
         private const int DBT_DEVNODES_CHANGED = 0x0007;
         private const int DBT_DEVICEARRIVAL = 0x8000;
         private const int DBT_DEVICEREMOVECOMPLETE = 0x8004;
         private const uint SWP_NOZORDER = 0x0004;
         private const uint SWP_NOACTIVATE = 0x0010;
 
-        private static int SidebarWidth { get { return Theme.S(224); } }
-        private static int TopBarHeight { get { return Theme.S(48); } }
+        private const int PageHome = 0;
+        private const int PageHardware = 1;
+        private const int PageUsb = 2;
+        private const int PageProcesses = 3;
+        private const int PageClipboard = 4;
+        private const int PageActivity = 5;
+        private const int PageDaily = 6;
+        private const int PageCount = 7;
+
+        private int SidebarWidth
+        {
+            get
+            {
+                if (IsSidebarCompact()) return Theme.S(60);
+                if (ClientSize.Width >= Theme.S(1680)) return Theme.S(236);
+                if (ClientSize.Width > 0 && ClientSize.Width < Theme.S(1060)) return Theme.S(204);
+                return Theme.S(224);
+            }
+        }
+        private static int TopBarHeight { get { return Theme.S(50); } }
+        private static int SubBarHeight { get { return Theme.S(42); } }
         private static int StagePad { get { return Theme.S(16); } }
         private static int SectionGap { get { return Theme.S(12); } }
+
+        private bool IsSidebarCompact()
+        {
+            if (ClientSize.Width > 0 && ClientSize.Width < Theme.S(720)) return true;
+            if (userSidebarCompactOverride.HasValue) return userSidebarCompactOverride.Value;
+            return ClientSize.Width > 0 && ClientSize.Width < Theme.S(900);
+        }
 
         private readonly Timer timer = new Timer { Interval = 1500 };
         private readonly Timer deviceChangeTimer = new Timer { Interval = 250 };
         private readonly Timer eventSaveTimer = new Timer { Interval = 5000 };
 
+        // Meso telemetry & local stores
+        private readonly SystemHardwareSampler hardwareSampler = new SystemHardwareSampler();
+        private readonly DeviceProfileStore deviceProfiles = new DeviceProfileStore();
+        private readonly ClipboardHistoryStore clipboardStore = new ClipboardHistoryStore();
+        private readonly GlobalClipboardController globalClipboard;
+        private string initialClipboardNotice;
+        private readonly KeepAwake keepAwake = new KeepAwake();
+
         // Meso 2-pane layout controls
         private readonly MesoSidebar sidebar = new MesoSidebar();
         private readonly SpatialOverviewView overviewView = new SpatialOverviewView();
+        private readonly HardwarePowerView hardwareView = new HardwarePowerView();
+        private readonly DailyActivityTracker dailyTracker = new DailyActivityTracker();
+        private readonly DailyActivityView dailyView;
 
-        // Top bar controls
-        private readonly ActionButtonControl themeButton = new ActionButtonControl
+        // Top bar persistent controls (21st.dev #26923 Segmented Tabs + #24911 KBD in Button)
+        private readonly SegmentedTabControl themeTabs = new SegmentedTabControl();
+        private readonly ActionButtonControl hudButton = new ActionButtonControl
         {
-            Variant = ActionButtonControl.ButtonVariant.Subtle
+            Text = "悬浮岛",
+            Icon = IconKind.Hud,
+            ShortcutHint = "Ctrl+H",
+            Variant = ActionButtonControl.ButtonVariant.Secondary
         };
         private readonly ActionButtonControl exportButton = new ActionButtonControl
         {
             Text = "导出",
             Icon = IconKind.Export,
+            ShortcutHint = "Ctrl+E",
             Variant = ActionButtonControl.ButtonVariant.Secondary
         };
         private readonly ActionButtonControl refreshButton = new ActionButtonControl
         {
             Text = "立即刷新",
             Icon = IconKind.Refresh,
+            ShortcutHint = "F5",
             Variant = ActionButtonControl.ButtonVariant.Secondary
         };
         private readonly ActionButtonControl pauseButton = new ActionButtonControl
         {
             Text = "暂停",
             Icon = IconKind.Pause,
+            ShortcutHint = "Ctrl+P",
             Variant = ActionButtonControl.ButtonVariant.Secondary
         };
 
-        // Contextual page toolbar controls (shown in top bar per active tab)
+        // Contextual page toolbar controls
         private readonly AnimatedSwitchControl connectedOnlySwitch = new AnimatedSwitchControl
         {
             Text = "仅显示已连接"
@@ -68,22 +116,18 @@ namespace PcActivityMonitor
             Placeholder = "搜索进程或 PID",
             ShortcutHint = "Ctrl+F"
         };
-        private readonly ActionButtonControl filterAllButton = new ActionButtonControl
+        private readonly SegmentedTabControl clipFilterTabs = new SegmentedTabControl();
+        private readonly AnimatedSwitchControl clipPauseSwitch = new AnimatedSwitchControl
         {
-            Text = "全部",
-            Variant = ActionButtonControl.ButtonVariant.Subtle,
-            ActiveToggle = true
+            Text = "暂停记录"
         };
-        private readonly ActionButtonControl filterUsbButton = new ActionButtonControl
+        private readonly ActionButtonControl clearClipButton = new ActionButtonControl
         {
-            Text = "USB",
-            Variant = ActionButtonControl.ButtonVariant.Subtle
+            Text = "清空",
+            Icon = IconKind.Clear,
+            Variant = ActionButtonControl.ButtonVariant.Secondary
         };
-        private readonly ActionButtonControl filterProcButton = new ActionButtonControl
-        {
-            Text = "进程",
-            Variant = ActionButtonControl.ButtonVariant.Subtle
-        };
+        private readonly SegmentedTabControl activityFilterTabs = new SegmentedTabControl();
         private readonly ActionButtonControl clearHistoryButton = new ActionButtonControl
         {
             Text = "清空",
@@ -91,7 +135,7 @@ namespace PcActivityMonitor
             Variant = ActionButtonControl.ButtonVariant.Secondary
         };
 
-        // Pages 1..3 main views
+        // Pages 2..5 main views
         private readonly CardFramePanel leftCardHost = new CardFramePanel();
         private readonly MonitorTableView tableView = new MonitorTableView();
         private readonly ActivityTimelineView timelineView = new ActivityTimelineView();
@@ -100,22 +144,28 @@ namespace PcActivityMonitor
         private readonly DrawerSlideAnimator drawerAnimator;
         private readonly List<string> pendingHotplugBeamKeys = new List<string>();
 
+        // Mini HUD floating pill (lazy-created)
+        private MiniHudForm miniHud;
+
         // System tray controls
         private readonly bool trayEnabled;
         private NotifyIcon trayIcon;
         private ContextMenuStrip trayMenu;
+        private ToolStripMenuItem trayHudMenuItem;
         private ToolStripMenuItem trayPauseMenuItem;
+        private ToolStripMenuItem trayAwakeItem;
         private ToolStripMenuItem trayMinimizeMenuItem;
         private Icon trayIconGraphic;
         private bool minimizeToTray;
         private DateTime lastBalloonUtc = DateTime.MinValue;
-        private string lastTrayText = "电脑活动监控";
+        private string lastTrayText = BrandAsset.AppName;
 
         // Telemetry history ring buffers
         private readonly List<double> cpuHistory = new List<double>();
         private readonly List<double> memHistory = new List<double>();
         private readonly List<double> diskReadHistory = new List<double>();
         private readonly List<double> diskWriteHistory = new List<double>();
+        private readonly List<double> netDownHistory = new List<double>();
         private readonly List<double> socketHistory = new List<double>();
         private readonly List<string> timeHistory = new List<string>();
 
@@ -123,21 +173,38 @@ namespace PcActivityMonitor
         private readonly List<ActivityEvent> history = new List<ActivityEvent>();
         private ActivitySampler sampler = new ActivitySampler();
         private ActivitySnapshot activity;
+        private SystemHardwareSnapshot hardware;
         private UsbSnapshot usb;
         private List<UsbPort> shownPorts = new List<UsbPort>();
         private List<ProcessSample> shownProcesses = new List<ProcessSample>();
+        private List<ClipboardHistoryEntry> shownClipboard = new List<ClipboardHistoryEntry>();
         private List<ActivityEvent> shownEvents = new List<ActivityEvent>();
         private Dictionary<string, UsbPort> oldUsb;
         private Dictionary<int, ProcessSample> oldProcesses;
-        private readonly string[] selectionKeys = new string[4];
+        private readonly string[] selectionKeys = new string[PageCount];
         private string overviewSelectedDeviceKey;
         private string imagePathKey, imagePath;
         private string activityError, usbError;
         private string activityFilter = "ALL";
+        private string clipboardFilter = "ALL";
+        private string processSearchQuery = "";
+        private string clipboardSearchQuery = "";
         private int page, sortColumn = 2, revision;
+        private int topBarRightControlsLeft;
+        private int subBarRows;
+        private bool? userSidebarCompactOverride;
+        private bool hasExplicitInitialSize;
+        private bool displaySettingsSubscribed;
+        private bool controlsInitialized;
+        private bool syncingSearchBox;
+        private bool _clipboardListening;
+        private bool _suppressNextClipboardCapture;
+        private DateTime _suppressClipboardUntilUtc = DateTime.MinValue;
+        private bool _initialClipboardSeeded;
         private bool sortDescending = true, updatingRows, running, paused, usbDirty = true, userSelectedProcess, selectFirstDeviceOnLoad;
         private bool pendingForceRefresh, pendingAutoUsbRescan, eventsDirty, eventLogLoadFailed;
         private DateTime nextUsbScan, usbDebounceDueUtc = DateTime.MinValue;
+        private DateTime nextProfileSaveUtc = DateTime.UtcNow.AddSeconds(30);
         private Icon appIcon;
 
         public MonitorWindow() : this(0, null, false, false)
@@ -152,19 +219,59 @@ namespace PcActivityMonitor
         public MonitorWindow(int initialTab, Size? initialSize, bool selectFirstDevice, bool disableTray)
         {
             selectFirstDeviceOnLoad = selectFirstDevice;
+            dailyView = new DailyActivityView(new ProjectRules(), dailyTracker);
+            globalClipboard = new GlobalClipboardController(clipboardStore, NotifyClipboard);
+            keepAwake.Changed += UpdateAwakeStatus;
             trayEnabled = !disableTray;
+
+            // Initialize animator and segmented tabs BEFORE sizing so resize hooks never observe nulls
             drawerAnimator = new DrawerSlideAnimator(this);
             AnimationScheduler.Register(drawerAnimator);
 
-            Text = "电脑活动监控";
+            themeTabs.AccessibleName = "主题切换";
+            themeTabs.SetItems(
+                new SegmentedTabItem { Value = "LIGHT", Label = "浅色", Icon = IconKind.Sun },
+                new SegmentedTabItem { Value = "DARK", Label = "深色", Icon = IconKind.Moon }
+            );
+            themeTabs.SelectByValue(Theme.IsDark ? "DARK" : "LIGHT", false);
+
+            clipFilterTabs.AccessibleName = "剪贴板分类筛选";
+            clipFilterTabs.SetItems(
+                new SegmentedTabItem { Value = "ALL", Label = "全部", Icon = IconKind.None },
+                new SegmentedTabItem { Value = "LINK", Label = "链接", Icon = IconKind.None },
+                new SegmentedTabItem { Value = "PATH", Label = "路径", Icon = IconKind.None },
+                new SegmentedTabItem { Value = "TEXT", Label = "文本", Icon = IconKind.None }
+            );
+            clipFilterTabs.SelectByValue("ALL", false);
+
+            activityFilterTabs.AccessibleName = "活动事件筛选";
+            activityFilterTabs.SetItems(
+                new SegmentedTabItem { Value = "ALL", Label = "全部", Icon = IconKind.None },
+                new SegmentedTabItem { Value = "USB", Label = "USB", Icon = IconKind.None },
+                new SegmentedTabItem { Value = "PROC", Label = "进程", Icon = IconKind.None }
+            );
+            activityFilterTabs.SelectByValue("ALL", false);
+
+            Text = BrandAsset.AppName;
             appIcon = NativeChrome.CreateAppIcon();
             Icon = appIcon;
             StartPosition = FormStartPosition.CenterScreen;
             AutoScaleMode = AutoScaleMode.None;
-            MinimumSize = Theme.SSize(960, 620);
-            ClientSize = initialSize.HasValue
-                ? new Size(Math.Max(MinimumSize.Width, Theme.S(initialSize.Value.Width)), Math.Max(MinimumSize.Height, Theme.S(initialSize.Value.Height)))
-                : Theme.SSize(1320, 820);
+            hasExplicitInitialSize = initialSize.HasValue;
+            Rectangle launchWa = GetActiveWorkingArea();
+            MinimumSize = ComputeSafeMinimumSize(launchWa);
+            if (initialSize.HasValue)
+            {
+                int reqW = Math.Max(MinimumSize.Width, Theme.S(initialSize.Value.Width));
+                int reqH = Math.Max(MinimumSize.Height, Theme.S(initialSize.Value.Height));
+                int maxClientW = Math.Max(MinimumSize.Width, launchWa.Width - Theme.S(16));
+                int maxClientH = Math.Max(MinimumSize.Height, launchWa.Height - Theme.S(48));
+                ClientSize = new Size(Math.Min(reqW, maxClientW), Math.Min(reqH, maxClientH));
+            }
+            else
+            {
+                ClientSize = ComputeDefaultClientSize(launchWa);
+            }
             BackColor = Theme.Canvas;
             ForeColor = Theme.TextPrimary;
             Font = Theme.FontBody;
@@ -180,15 +287,30 @@ namespace PcActivityMonitor
 
             UpdateControlMetrics();
 
-            themeButton.Click += delegate
+            themeTabs.SelectedIndexChanged += delegate
             {
-                Theme.ApplyMode(!Theme.IsDark);
-                BackColor = Theme.Canvas;
-                ForeColor = Theme.TextPrimary;
-                UpdateThemeButtonLabel();
-                LayoutShell();
-                NativeChrome.Apply(this, Theme.IsDark);
-                Invalidate(true);
+                bool wantDark = string.Equals(themeTabs.SelectedValue, "DARK", StringComparison.Ordinal);
+                if (wantDark != Theme.IsDark)
+                {
+                    Theme.ApplyMode(wantDark);
+                    BackColor = Theme.Canvas;
+                    ForeColor = Theme.TextPrimary;
+                    UpdateControlMetrics();
+                    LayoutShell();
+                    NativeChrome.Apply(this, Theme.IsDark);
+                    Invalidate(true);
+                }
+            };
+            hudButton.Click += delegate
+            {
+                ToggleMiniHud();
+            };
+            hudButton.MouseUp += delegate(object s, MouseEventArgs me)
+            {
+                if (me.Button == MouseButtons.Right)
+                {
+                    OpenMiniHudGlassTweaks();
+                }
             };
             exportButton.Click += delegate
             {
@@ -197,6 +319,9 @@ namespace PcActivityMonitor
             refreshButton.Click += async delegate
             {
                 usbDirty = true;
+                overviewView.TriggerTelemetryPulse();
+                hardwareView.TriggerPulse();
+                leftCardHost.TriggerPulse();
                 await Tick(true);
             };
             pauseButton.Click += async delegate
@@ -207,20 +332,20 @@ namespace PcActivityMonitor
 
             sidebar.PageSelected += delegate(object sender, int tabIndex)
             {
-                if (tabIndex != 0) overviewSelectedDeviceKey = null;
+                if (tabIndex != PageHome) overviewSelectedDeviceKey = null;
                 sidebar.SelectedDeviceKey = overviewSelectedDeviceKey;
                 overviewView.SelectedDeviceKey = overviewSelectedDeviceKey;
                 SwitchPage(tabIndex);
             };
             sidebar.PcSelected += delegate
             {
-                if (page != 0)
+                if (page != PageHome)
                 {
                     overviewSelectedDeviceKey = null;
                     sidebar.SelectedDeviceKey = null;
                     overviewView.SelectedDeviceKey = null;
                     drawerAnimator.SnapClosed();
-                    SwitchPage(0);
+                    SwitchPage(PageHome);
                 }
                 else
                 {
@@ -230,6 +355,10 @@ namespace PcActivityMonitor
             sidebar.DeviceSelected += delegate(object sender, string portKey)
             {
                 SelectOverviewDevice(portKey);
+            };
+            sidebar.ToggleCompactRequested += delegate
+            {
+                ToggleSidebarCompact();
             };
 
             overviewView.DeviceClicked += delegate(object sender, UsbPort port)
@@ -248,27 +377,46 @@ namespace PcActivityMonitor
             {
                 ClearOverviewSelection();
             };
+            overviewView.OpenHardwareRequested += delegate
+            {
+                overviewSelectedDeviceKey = null;
+                SwitchPage(PageHardware);
+            };
             overviewView.OpenUsbRequested += delegate
             {
                 overviewSelectedDeviceKey = null;
-                SwitchPage(1);
+                SwitchPage(PageUsb);
             };
             overviewView.OpenProcessesRequested += delegate
             {
                 overviewSelectedDeviceKey = null;
-                SwitchPage(2);
+                SwitchPage(PageProcesses);
             };
             overviewView.OpenActivityRequested += delegate
             {
                 overviewSelectedDeviceKey = null;
-                SwitchPage(3);
+                SwitchPage(PageActivity);
             };
             overviewView.ProcessClicked += delegate(object sender, string processKey)
             {
                 overviewSelectedDeviceKey = null;
                 userSelectedProcess = true;
-                selectionKeys[2] = processKey;
-                SwitchPage(2);
+                selectionKeys[PageProcesses] = processKey;
+                SwitchPage(PageProcesses);
+            };
+
+            hardwareView.OpenVolumeRequested += delegate(object sender, string rootPath)
+            {
+                if (string.IsNullOrEmpty(rootPath)) return;
+                try
+                {
+                    Process.Start("explorer.exe", rootPath);
+                    ShowToastNotification("已打开 " + rootPath, IconKind.FolderOpen, false);
+                }
+                catch (Exception error)
+                {
+                    ShowToastNotification("无法打开 " + rootPath + "：" + error.Message, IconKind.Alert, true);
+                }
             };
 
             inspector.CloseRequested += delegate
@@ -282,15 +430,50 @@ namespace PcActivityMonitor
             };
 
             connectedOnlySwitch.CheckedChanged += delegate { RefreshRows(false); };
-            searchBox.QueryChanged += delegate { RefreshRows(false); };
+            searchBox.QueryChanged += delegate
+            {
+                if (syncingSearchBox) return;
+                if (page == PageProcesses) processSearchQuery = searchBox.QueryText;
+                else if (page == PageClipboard) clipboardSearchQuery = searchBox.QueryText;
+                RefreshRows(false);
+            };
 
-            filterAllButton.Click += delegate { SetActivityFilter("ALL"); };
-            filterUsbButton.Click += delegate { SetActivityFilter("USB"); };
-            filterProcButton.Click += delegate { SetActivityFilter("PROC"); };
+            clipFilterTabs.SelectedIndexChanged += delegate
+            {
+                string next = clipFilterTabs.SelectedValue;
+                if (string.IsNullOrEmpty(next)) next = "ALL";
+                if (clipboardFilter == next) return;
+                clipboardFilter = next;
+                RefreshRows(false);
+            };
+            clipPauseSwitch.CheckedChanged += delegate
+            {
+                clipboardStore.Paused = clipPauseSwitch.Checked;
+                ShowToastNotification(
+                    clipboardStore.Paused ? "已暂停剪贴板记录" : "已恢复剪贴板记录",
+                    IconKind.Clipboard,
+                    false);
+                RefreshRows(true);
+            };
+            clearClipButton.Click += delegate
+            {
+                clipboardStore.ClearUnpinned();
+                selectionKeys[PageClipboard] = null;
+                SyncSidebar();
+                RefreshRows(false);
+                ShowToastNotification("已清空未置顶剪贴板记录", IconKind.Check, false);
+            };
+
+            activityFilterTabs.SelectedIndexChanged += delegate
+            {
+                string next = activityFilterTabs.SelectedValue;
+                if (string.IsNullOrEmpty(next)) next = "ALL";
+                SetActivityFilter(next);
+            };
             clearHistoryButton.Click += delegate
             {
                 history.Clear();
-                selectionKeys[3] = null;
+                selectionKeys[PageActivity] = null;
                 eventLogLoadFailed = false;
                 eventsDirty = true;
                 SaveEventLogIfNeeded();
@@ -300,13 +483,13 @@ namespace PcActivityMonitor
             tableView.SelectedIndexChanged += delegate
             {
                 if (updatingRows || tableView.SelectedIndex < 0) return;
-                if (page == 2) userSelectedProcess = true;
+                if (page == PageProcesses) userSelectedProcess = true;
                 selectionKeys[page] = RowKey(tableView.SelectedIndex);
                 ShowDetails(true);
             };
             tableView.HeaderClicked += delegate(object sender, int col)
             {
-                if (page != 2) return;
+                if (page != PageProcesses) return;
                 sortDescending = sortColumn == col ? !sortDescending : col != 0;
                 sortColumn = col;
                 RefreshRows(true);
@@ -314,7 +497,7 @@ namespace PcActivityMonitor
             timelineView.SelectedEntryChanged += delegate
             {
                 if (updatingRows || string.IsNullOrEmpty(timelineView.SelectedId)) return;
-                selectionKeys[3] = timelineView.SelectedId;
+                selectionKeys[PageActivity] = timelineView.SelectedId;
                 ShowDetails(true);
             };
 
@@ -328,34 +511,53 @@ namespace PcActivityMonitor
             };
 
             Controls.Add(sidebar);
-            Controls.Add(themeButton);
+            Controls.Add(themeTabs);
+            Controls.Add(hudButton);
             Controls.Add(exportButton);
             Controls.Add(refreshButton);
             Controls.Add(pauseButton);
             Controls.Add(connectedOnlySwitch);
             Controls.Add(searchBox);
-            Controls.Add(filterAllButton);
-            Controls.Add(filterUsbButton);
-            Controls.Add(filterProcButton);
+            Controls.Add(clipFilterTabs);
+            Controls.Add(clipPauseSwitch);
+            Controls.Add(clearClipButton);
+            Controls.Add(activityFilterTabs);
             Controls.Add(clearHistoryButton);
             Controls.Add(overviewView);
+            Controls.Add(hardwareView);
+            Controls.Add(dailyView);
             Controls.Add(leftCardHost);
             Controls.Add(inspector);
             Controls.Add(_toast);
 
             inspector.BringToFront();
             _toast.BringToFront();
+            controlsInitialized = true;
 
             if (trayEnabled)
             {
                 InitializeTray();
             }
 
-            int clampedTab = initialTab < 0 ? 0 : (initialTab > 3 ? 3 : initialTab);
-            SwitchPage(clampedTab);
+            try
+            {
+                SystemEvents.DisplaySettingsChanged += OnDisplaySettingsChanged;
+                displaySettingsSubscribed = true;
+            }
+            catch (Exception) { }
+
+            SwitchPage(initialTab);
             LayoutShell();
 
-            timer.Tick += async delegate { await Tick(); };
+            timer.Tick += async delegate
+            {
+                if (!paused)
+                {
+                    dailyTracker.Sample();
+                    if (page == PageDaily) dailyView.UpdateSnapshot(dailyTracker.GetToday());
+                }
+                await Tick();
+            };
             deviceChangeTimer.Tick += async delegate
             {
                 deviceChangeTimer.Stop();
@@ -388,13 +590,25 @@ namespace PcActivityMonitor
             Shown += async delegate
             {
                 NativeChrome.Apply(this, Theme.IsDark);
+                if (initialClipboardNotice != null)
+                {
+                    ShowToastNotification(initialClipboardNotice, IconKind.Clipboard, true);
+                    initialClipboardNotice = null;
+                }
+                if (!_initialClipboardSeeded)
+                {
+                    _initialClipboardSeeded = true;
+                    TryCaptureClipboardText(false);
+                }
                 timer.Start();
+                dailyTracker.Sample();
                 await Tick();
             };
             FormClosing += delegate
             {
                 eventSaveTimer.Stop();
                 SaveEventLogIfNeeded();
+                deviceProfiles.SaveIfDirty();
             };
             FormClosed += delegate
             {
@@ -405,11 +619,130 @@ namespace PcActivityMonitor
                 {
                     drawerAnimator.SnapClosed();
                 }
+                DisposeMiniHud();
                 if (trayIcon != null)
                 {
                     trayIcon.Visible = false;
                 }
             };
+        }
+
+        private int StageTopY
+        {
+            get { return TopBarHeight + subBarRows * SubBarHeight; }
+        }
+
+        private Rectangle GetActiveWorkingArea()
+        {
+            try
+            {
+                Screen scr = IsHandleCreated ? Screen.FromHandle(Handle) : Screen.FromPoint(Cursor.Position);
+                if (scr != null && scr.WorkingArea.Width > 0 && scr.WorkingArea.Height > 0)
+                {
+                    return scr.WorkingArea;
+                }
+            }
+            catch (Exception) { }
+            return Screen.PrimaryScreen != null ? Screen.PrimaryScreen.WorkingArea : new Rectangle(0, 0, 1280, 720);
+        }
+
+        private Size ComputeSafeMinimumSize(Rectangle wa)
+        {
+            int targetW = Theme.S(680);
+            int targetH = Theme.S(500);
+            int maxW = Math.Max(Theme.S(360), wa.Width - Theme.S(16));
+            int maxH = Math.Max(Theme.S(280), wa.Height - Theme.S(16));
+            return new Size(Math.Min(targetW, maxW), Math.Min(targetH, maxH));
+        }
+
+        private Size ComputeDefaultClientSize(Rectangle wa)
+        {
+            Size minS = ComputeSafeMinimumSize(wa);
+            int maxClientW = Math.Max(minS.Width, wa.Width - Theme.S(28));
+            int maxClientH = Math.Max(minS.Height, wa.Height - Theme.S(64));
+
+            int idealW = (int)Math.Round(wa.Width * 0.76);
+            if (idealW < Theme.S(880)) idealW = Theme.S(880);
+            if (idealW > Theme.S(1360)) idealW = Theme.S(1360);
+
+            int idealH = (int)Math.Round(wa.Height * 0.80);
+            if (idealH < Theme.S(560)) idealH = Theme.S(560);
+            if (idealH > Theme.S(860)) idealH = Theme.S(860);
+
+            int finalW = Math.Max(minS.Width, Math.Min(idealW, maxClientW));
+            int finalH = Math.Max(minS.Height, Math.Min(idealH, maxClientH));
+            return new Size(finalW, finalH);
+        }
+
+        private void EnsureWindowFitsWorkingArea(bool recenter)
+        {
+            if (IsDisposed || !IsHandleCreated) return;
+            Rectangle wa = GetActiveWorkingArea();
+            MinimumSize = ComputeSafeMinimumSize(wa);
+
+            if (WindowState != FormWindowState.Normal) return;
+
+            int nextW = Math.Min(Math.Max(Width, MinimumSize.Width), wa.Width);
+            int nextH = Math.Min(Math.Max(Height, MinimumSize.Height), wa.Height);
+            int nextX = Left;
+            int nextY = Top;
+
+            if (recenter)
+            {
+                nextX = wa.Left + (wa.Width - nextW) / 2;
+                nextY = wa.Top + (wa.Height - nextH) / 2;
+            }
+            else
+            {
+                if (nextX + nextW > wa.Right) nextX = wa.Right - nextW;
+                if (nextY + nextH > wa.Bottom) nextY = wa.Bottom - nextH;
+                if (nextX < wa.Left) nextX = wa.Left;
+                if (nextY < wa.Top) nextY = wa.Top;
+            }
+
+            if (nextX != Left || nextY != Top || nextW != Width || nextH != Height)
+            {
+                Bounds = new Rectangle(nextX, nextY, nextW, nextH);
+            }
+        }
+
+        private void OnDisplaySettingsChanged(object sender, EventArgs e)
+        {
+            if (IsDisposed) return;
+            MethodInvoker apply = delegate
+            {
+                if (IsDisposed) return;
+                EnsureWindowFitsWorkingArea(false);
+                if (miniHud != null && !miniHud.IsDisposed)
+                {
+                    miniHud.EnsureOnScreen(this);
+                }
+                if (controlsInitialized)
+                {
+                    LayoutShell();
+                    Invalidate(true);
+                }
+            };
+            if (IsHandleCreated && InvokeRequired)
+            {
+                try { BeginInvoke(apply); } catch (Exception) { }
+            }
+            else if (IsHandleCreated)
+            {
+                apply();
+            }
+        }
+
+        private void ToggleSidebarCompact()
+        {
+            if (ClientSize.Width < Theme.S(720))
+            {
+                ShowToastNotification("当前窗口较窄，拉宽窗口后可展开侧边栏", IconKind.Alert, false);
+                return;
+            }
+            userSidebarCompactOverride = !IsSidebarCompact();
+            LayoutShell();
+            Invalidate(true);
         }
 
         private void InitializeTray()
@@ -418,6 +751,13 @@ namespace PcActivityMonitor
 
             var showItem = new ToolStripMenuItem("显示主窗口");
             showItem.Click += delegate { RestoreFromTray(); };
+
+            trayHudMenuItem = new ToolStripMenuItem("显示 / 隐藏迷你悬浮岛");
+            trayHudMenuItem.Checked = false;
+            trayHudMenuItem.Click += delegate { ToggleMiniHud(); };
+
+            var trayHudTweaksItem = new ToolStripMenuItem("悬浮岛液态玻璃预设与微调...");
+            trayHudTweaksItem.Click += delegate { OpenMiniHudGlassTweaks(); };
 
             var exportItem = new ToolStripMenuItem("导出诊断报告 (JSON)");
             exportItem.Click += delegate
@@ -446,6 +786,23 @@ namespace PcActivityMonitor
             exitItem.Click += delegate { Close(); };
 
             trayMenu.Items.Add(showItem);
+            trayMenu.Items.Add(trayHudMenuItem);
+            trayMenu.Items.Add(trayHudTweaksItem);
+            trayAwakeItem = new ToolStripMenuItem("保持唤醒");
+            trayAwakeItem.DropDownItems.Add("30 分钟", null, delegate { StartKeepAwake(TimeSpan.FromMinutes(30)); });
+            trayAwakeItem.DropDownItems.Add("1 小时", null, delegate { StartKeepAwake(TimeSpan.FromHours(1)); });
+            trayAwakeItem.DropDownItems.Add("直到手动结束", null, delegate { StartKeepAwake(null); });
+            ToolStripItem stopAwake = trayAwakeItem.DropDownItems.Add("结束保持唤醒", null, delegate
+            {
+                if (!keepAwake.Stop()) ShowAwakeError();
+            });
+            trayAwakeItem.DropDownOpening += delegate { stopAwake.Enabled = keepAwake.Active; };
+            trayMenu.Items.Add(trayAwakeItem);
+            trayMenu.Items.Add("剪贴板快捷键设置…", null, delegate
+            {
+                RestoreFromTray();
+                globalClipboard.ConfigureShortcuts(this);
+            });
             trayMenu.Items.Add(exportItem);
             trayMenu.Items.Add(trayPauseMenuItem);
             trayMenu.Items.Add(new ToolStripSeparator());
@@ -465,6 +822,37 @@ namespace PcActivityMonitor
             trayIcon.BalloonTipClicked += delegate { RestoreFromTray(); };
         }
 
+        private void StartKeepAwake(TimeSpan? duration)
+        {
+            if (!keepAwake.Start(duration)) ShowAwakeError();
+        }
+
+        private void ShowAwakeError()
+        {
+            MessageBox.Show(this, "Windows 未能更新保持唤醒状态。", "保持唤醒",
+                MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
+
+        private void NotifyClipboard(string message)
+        {
+            if (!Visible && !_initialClipboardSeeded)
+                initialClipboardNotice = message;
+            else if (ContainsFocus || !trayEnabled)
+                ShowToastNotification(message, IconKind.Clipboard, false);
+            else
+                TryShowBalloonTip("Kora 剪贴板", message, ToolTipIcon.Info);
+        }
+
+        private void UpdateAwakeStatus(object sender, EventArgs e)
+        {
+            if (trayAwakeItem != null)
+            {
+                trayAwakeItem.Checked = keepAwake.Active;
+                trayAwakeItem.Text = keepAwake.Active ? "保持唤醒 · " + keepAwake.Label : "保持唤醒";
+            }
+            if (miniHud != null && !miniHud.IsDisposed) miniHud.SetAwakeLabel(keepAwake.Label);
+        }
+
         private void RestoreFromTray()
         {
             if (IsDisposed) return;
@@ -472,6 +860,115 @@ namespace PcActivityMonitor
             if (!Visible) Show();
             if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
             Activate();
+        }
+
+        private void ToggleMiniHud()
+        {
+            if (IsDisposed) return;
+            if (miniHud != null && !miniHud.IsDisposed && miniHud.Visible)
+            {
+                miniHud.Hide();
+                SyncHudToggleState(false);
+                ShowToastNotification("已隐藏迷你悬浮岛", IconKind.Hud, false);
+                return;
+            }
+
+            if (miniHud == null || miniHud.IsDisposed)
+            {
+                miniHud = new MiniHudForm();
+                miniHud.SetAwakeLabel(keepAwake.Label);
+                miniHud.RestoreMainRequested += delegate
+                {
+                    RestoreFromTray();
+                };
+                miniHud.HudClosedByUser += delegate
+                {
+                    SyncHudToggleState(false);
+                };
+            }
+
+            UpdateMiniHudTelemetry();
+            miniHud.EnsureOnScreen(this);
+            miniHud.Show();
+            SyncHudToggleState(true);
+            ShowToastNotification("已开启迷你悬浮岛 (Ctrl+H)", IconKind.Hud, false);
+        }
+
+        private void OpenMiniHudGlassTweaks()
+        {
+            if (IsDisposed) return;
+            if (miniHud == null || miniHud.IsDisposed || !miniHud.Visible)
+            {
+                ToggleMiniHud();
+            }
+            if (miniHud != null && !miniHud.IsDisposed && miniHud.Visible)
+            {
+                miniHud.ShowGlassTweaks();
+            }
+        }
+
+        private void SyncHudToggleState(bool visible)
+        {
+            if (hudButton != null && !hudButton.IsDisposed)
+            {
+                hudButton.ActiveToggle = visible;
+            }
+            if (trayHudMenuItem != null && !trayHudMenuItem.IsDisposed)
+            {
+                trayHudMenuItem.Checked = visible;
+            }
+        }
+
+        private void UpdateMiniHudTelemetry()
+        {
+            if (miniHud == null || miniHud.IsDisposed) return;
+
+            double? cpu = activity != null ? activity.Cpu : (double?)null;
+            double? mem = activity != null ? activity.Memory : (double?)null;
+            double downBps = hardware != null ? hardware.TotalDownloadBps : 0.0;
+            double upBps = hardware != null ? hardware.TotalUploadBps : 0.0;
+
+            int? batteryPct = null;
+            bool charging = false;
+            if (hardware != null && hardware.Power != null && hardware.Power.HasBattery)
+            {
+                batteryPct = hardware.Power.Percent;
+                charging = hardware.Power.IsCharging;
+            }
+            else if (activity != null && activity.HasBattery)
+            {
+                batteryPct = activity.BatteryPercent;
+                charging = activity.BatteryCharging;
+            }
+
+            int connectedUsb = 0;
+            if (usb != null && usb.Ports != null)
+            {
+                for (int i = 0; i < usb.Ports.Count; i++)
+                {
+                    if (usb.Ports[i].Connected) connectedUsb++;
+                }
+            }
+
+            miniHud.SetCpuHistory(cpuHistory);
+            miniHud.UpdateTelemetry(cpu, mem, downBps, upBps, batteryPct, charging, connectedUsb, paused);
+        }
+
+        private void DisposeMiniHud()
+        {
+            if (miniHud != null)
+            {
+                try
+                {
+                    if (!miniHud.IsDisposed)
+                    {
+                        miniHud.Close();
+                        miniHud.Dispose();
+                    }
+                }
+                catch (Exception) { }
+                miniHud = null;
+            }
         }
 
         private void TryShowBalloonTip(string title, string message, ToolTipIcon icon)
@@ -489,21 +986,44 @@ namespace PcActivityMonitor
 
         private void UpdateControlMetrics()
         {
-            UpdateThemeButtonLabel();
-            exportButton.Size = new Size(exportButton.PreferredWidth(78), Theme.S(30));
-            refreshButton.Size = new Size(refreshButton.PreferredWidth(88), Theme.S(30));
-            pauseButton.Size = new Size(pauseButton.PreferredWidth(76), Theme.S(30));
-            filterAllButton.Size = Theme.SSize(48, 28);
-            filterUsbButton.Size = Theme.SSize(48, 28);
-            filterProcButton.Size = Theme.SSize(48, 28);
-            clearHistoryButton.Size = new Size(clearHistoryButton.PreferredWidth(66), Theme.S(28));
+            int btnH = Theme.S(30);
+            int subH = Theme.S(28);
+            themeTabs.Size = new Size(themeTabs.PreferredWidth(), btnH);
+            hudButton.Size = new Size(hudButton.PreferredWidth(68), btnH);
+            exportButton.Size = new Size(exportButton.PreferredWidth(64), btnH);
+            refreshButton.Size = new Size(refreshButton.PreferredWidth(80), btnH);
+            pauseButton.Size = new Size(pauseButton.PreferredWidth(64), btnH);
+            clipFilterTabs.Size = new Size(clipFilterTabs.PreferredWidth(), subH);
+            clearClipButton.Size = new Size(clearClipButton.PreferredWidth(62), subH);
+            activityFilterTabs.Size = new Size(activityFilterTabs.PreferredWidth(), subH);
+            clearHistoryButton.Size = new Size(clearHistoryButton.PreferredWidth(62), subH);
         }
 
-        private void UpdateThemeButtonLabel()
+        private void ApplyGlobalToolbarDensity(bool showHints, bool iconOnly)
         {
-            themeButton.Icon = Theme.IsDark ? IconKind.Sun : IconKind.Moon;
-            themeButton.Text = Theme.IsDark ? "浅色" : "深色";
-            themeButton.Size = new Size(themeButton.PreferredWidth(68), Theme.S(30));
+            themeTabs.CompactIconsOnly = iconOnly;
+            hudButton.IconOnly = iconOnly;
+            exportButton.IconOnly = iconOnly;
+            refreshButton.IconOnly = iconOnly;
+            pauseButton.IconOnly = iconOnly;
+
+            bool hints = showHints && !iconOnly;
+            hudButton.ShowShortcutHint = hints;
+            exportButton.ShowShortcutHint = hints;
+            refreshButton.ShowShortcutHint = hints;
+            pauseButton.ShowShortcutHint = hints;
+
+            int btnH = Theme.S(30);
+            themeTabs.Size = new Size(themeTabs.PreferredWidth(), btnH);
+            hudButton.Size = new Size(hudButton.PreferredWidth(68), btnH);
+            exportButton.Size = new Size(exportButton.PreferredWidth(64), btnH);
+            refreshButton.Size = new Size(refreshButton.PreferredWidth(80), btnH);
+            pauseButton.Size = new Size(pauseButton.PreferredWidth(64), btnH);
+        }
+
+        private int MeasureGlobalToolbarWidth(int gap)
+        {
+            return themeTabs.Width + gap + hudButton.Width + gap + exportButton.Width + gap + refreshButton.Width + gap + pauseButton.Width;
         }
 
         private void ExportDiagnosticReportInteractive()
@@ -528,7 +1048,7 @@ namespace PcActivityMonitor
                 }
                 catch (Exception error)
                 {
-                    MessageBox.Show(this, "导出诊断报告失败：" + error.Message, "电脑活动监控",
+                    MessageBox.Show(this, "导出诊断报告失败：" + error.Message, BrandAsset.AppName,
                         MessageBoxButtons.OK, MessageBoxIcon.Error);
                 }
             }
@@ -543,9 +1063,13 @@ namespace PcActivityMonitor
             }
         }
 
-        private int GetHomeDrawerTargetWidth()
+        private int GetHomeDrawerTargetWidth(int stageW)
         {
-            return ClientSize.Width < Theme.S(1120) ? Theme.S(286) : Theme.S(324);
+            if (stageW < Theme.S(760))
+            {
+                return Math.Max(Theme.S(240), Math.Min(Theme.S(320), stageW - Theme.S(28)));
+            }
+            return Math.Max(Theme.S(286), Math.Min(Theme.S(380), (int)Math.Round(stageW * 0.28)));
         }
 
         private void SelectOverviewDevice(string portKey)
@@ -554,12 +1078,12 @@ namespace PcActivityMonitor
             if (FindUsbPort(portKey) == null) return;
 
             overviewSelectedDeviceKey = portKey;
-            selectionKeys[1] = portKey;
+            selectionKeys[PageUsb] = portKey;
             sidebar.SelectedDeviceKey = portKey;
             overviewView.SelectedDeviceKey = portKey;
-            if (page != 0)
+            if (page != PageHome)
             {
-                SwitchPage(0);
+                SwitchPage(PageHome);
             }
             else
             {
@@ -578,14 +1102,14 @@ namespace PcActivityMonitor
         {
             if (drawerAnimator == null || overviewView == null || inspector == null) return;
             bool hadSelection = !string.IsNullOrEmpty(overviewSelectedDeviceKey);
-            bool drawerVisibleOrMoving = drawerAnimator.ShouldShowDrawer || (page == 0 && inspector.Visible);
+            bool drawerVisibleOrMoving = drawerAnimator.ShouldShowDrawer || (page == PageHome && inspector.Visible);
             if (!hadSelection && !drawerVisibleOrMoving) return;
 
             overviewSelectedDeviceKey = null;
             sidebar.SelectedDeviceKey = null;
             overviewView.SelectedDeviceKey = null;
 
-            if (page != 0)
+            if (page != PageHome)
             {
                 drawerAnimator.SnapClosed();
                 return;
@@ -606,14 +1130,14 @@ namespace PcActivityMonitor
         private void SnapDrawerToTargetIfAnimating()
         {
             if (drawerAnimator == null || !drawerAnimator.IsActive) return;
-            if (drawerAnimator.IsTargetOpen && page == 0 && !string.IsNullOrEmpty(overviewSelectedDeviceKey) && FindUsbPort(overviewSelectedDeviceKey) != null)
+            if (drawerAnimator.IsTargetOpen && page == PageHome && !string.IsNullOrEmpty(overviewSelectedDeviceKey) && FindUsbPort(overviewSelectedDeviceKey) != null)
             {
                 drawerAnimator.SnapOpen();
             }
             else
             {
                 drawerAnimator.SnapClosed();
-                if (page == 0)
+                if (page == PageHome)
                 {
                     if (inspector.Visible) inspector.Visible = false;
                     if (string.IsNullOrEmpty(overviewSelectedDeviceKey))
@@ -626,7 +1150,7 @@ namespace PcActivityMonitor
 
         private void ApplyHomeDrawerFrame(bool settledClosed)
         {
-            if (IsDisposed || page != 0 || drawerAnimator == null || overviewView == null || inspector == null || leftCardHost == null) return;
+            if (IsDisposed || page != PageHome || drawerAnimator == null || overviewView == null || inspector == null || leftCardHost == null) return;
 
             if (settledClosed)
             {
@@ -642,7 +1166,7 @@ namespace PcActivityMonitor
             int w = ClientSize.Width;
             int h = ClientSize.Height;
             int stageX = SidebarWidth;
-            int stageY = TopBarHeight;
+            int stageY = StageTopY;
             int stageW = Math.Max(Theme.S(300), w - stageX);
             int stageH = Math.Max(Theme.S(200), h - stageY);
 
@@ -658,19 +1182,23 @@ namespace PcActivityMonitor
             try
             {
                 inspector.ShowCloseButton = true;
+                if (hardwareView != null && hardwareView.Visible) hardwareView.Visible = false;
                 if (leftCardHost.Visible) leftCardHost.Visible = false;
                 if (!overviewView.Visible) overviewView.Visible = true;
 
                 if (showDrawer)
                 {
                     float p = Math.Max(0f, Math.Min(1f, drawerAnimator.Progress));
-                    int targetW = GetHomeDrawerTargetWidth();
+                    int targetW = GetHomeDrawerTargetWidth(stageW);
                     int drawerH = Math.Max(Theme.S(160), stageH - StagePad * 2);
                     int slideSpan = targetW + StagePad;
                     int visibleSlide = (int)Math.Round(slideSpan * p);
                     int drawerLeft = w - visibleSlide;
+                    bool overlayMode = stageW < Theme.S(760);
                     int gap = (int)Math.Round(Theme.S(4) * p);
-                    int overviewW = Math.Max(Theme.S(260), Math.Min(stageW, drawerLeft - stageX - gap));
+                    int overviewW = overlayMode
+                        ? stageW
+                        : Math.Max(Theme.S(260), Math.Min(stageW, drawerLeft - stageX - gap));
 
                     var nextInspectorBounds = new Rectangle(drawerLeft, stageY + StagePad, targetW, drawerH);
                     var nextOverviewBounds = new Rectangle(stageX, stageY, overviewW, stageH);
@@ -678,6 +1206,7 @@ namespace PcActivityMonitor
                     if (inspector.Bounds != nextInspectorBounds) inspector.Bounds = nextInspectorBounds;
                     if (!inspector.Visible) inspector.Visible = true;
                     if (overviewView.Bounds != nextOverviewBounds) overviewView.Bounds = nextOverviewBounds;
+                    inspector.BringToFront();
                     if (_toast != null && _toast.Visible) _toast.BringToFront();
                 }
                 else
@@ -712,7 +1241,7 @@ namespace PcActivityMonitor
             int targetW = pref.Width > 0 ? Math.Min(maxW, pref.Width) : Math.Min(maxW, _toast.Width);
             int targetH = pref.Height > 0 ? pref.Height : _toast.Height;
             int x = Math.Max(SidebarWidth + margin, ClientSize.Width - margin - targetW);
-            int y = Math.Max(TopBarHeight + margin, ClientSize.Height - margin - targetH);
+            int y = Math.Max(StageTopY + margin, ClientSize.Height - margin - targetH);
             var nextBounds = new Rectangle(x, y, targetW, targetH);
             if (_toast.Bounds != nextBounds)
             {
@@ -720,9 +1249,59 @@ namespace PcActivityMonitor
             }
         }
 
+        private void TryCaptureClipboardText(bool fromListener)
+        {
+            if (IsDisposed || clipboardStore.Paused) return;
+            if (fromListener && globalClipboard != null && globalClipboard.IsOwnClipboardUpdate()) return;
+            if (fromListener && _suppressNextClipboardCapture)
+            {
+                _suppressNextClipboardCapture = false;
+                if (DateTime.UtcNow <= _suppressClipboardUntilUtc)
+                {
+                    return;
+                }
+            }
+
+            try
+            {
+                if (!Clipboard.ContainsText()) return;
+                string text = Clipboard.GetText();
+                if (clipboardStore.RecordText(text))
+                {
+                    SyncSidebar();
+                    if (page == PageClipboard)
+                    {
+                        RefreshRows(true);
+                    }
+                }
+            }
+            catch (Exception)
+            {
+                // Ignore transient clipboard lock contention from other applications
+            }
+        }
+
+        private void CopyClipboardEntry(string text)
+        {
+            if (string.IsNullOrEmpty(text)) return;
+            _suppressNextClipboardCapture = true;
+            _suppressClipboardUntilUtc = DateTime.UtcNow.AddMilliseconds(400);
+            try
+            {
+                Clipboard.SetText(text);
+                ShowToastNotification("已重新复制到剪贴板", IconKind.Check, false);
+            }
+            catch (Exception error)
+            {
+                _suppressNextClipboardCapture = false;
+                ShowToastNotification("复制失败：" + error.Message, IconKind.Alert, true);
+            }
+        }
+
         protected override void OnHandleCreated(EventArgs e)
         {
             base.OnHandleCreated(e);
+            if (globalClipboard != null) globalClipboard.Attach(Handle);
             try
             {
                 uint windowDpi = GetDpiForWindow(Handle);
@@ -731,7 +1310,12 @@ namespace PcActivityMonitor
                     if (Theme.UpdateDpiScale(windowDpi / 96f))
                     {
                         Font = Theme.FontBody;
-                        MinimumSize = Theme.SSize(960, 620);
+                        Rectangle wa = GetActiveWorkingArea();
+                        MinimumSize = ComputeSafeMinimumSize(wa);
+                        if (!hasExplicitInitialSize)
+                        {
+                            ClientSize = ComputeDefaultClientSize(wa);
+                        }
                         UpdateControlMetrics();
                         LayoutShell();
                     }
@@ -740,7 +1324,36 @@ namespace PcActivityMonitor
             catch (EntryPointNotFoundException) { }
             catch (DllNotFoundException) { }
 
+            EnsureWindowFitsWorkingArea(!hasExplicitInitialSize);
+
+            if (!_clipboardListening && IsHandleCreated)
+            {
+                try
+                {
+                    _clipboardListening = AddClipboardFormatListener(Handle);
+                }
+                catch (Exception)
+                {
+                    _clipboardListening = false;
+                }
+            }
+
             NativeChrome.Apply(this, Theme.IsDark);
+        }
+
+        protected override void OnHandleDestroyed(EventArgs e)
+        {
+            if (globalClipboard != null) globalClipboard.Detach();
+            if (_clipboardListening && IsHandleCreated)
+            {
+                try
+                {
+                    RemoveClipboardFormatListener(Handle);
+                }
+                catch (Exception) { }
+                _clipboardListening = false;
+            }
+            base.OnHandleDestroyed(e);
         }
 
         protected override void OnResize(EventArgs e)
@@ -752,13 +1365,15 @@ namespace PcActivityMonitor
                 ShowInTaskbar = false;
                 return;
             }
+            if (!controlsInitialized || drawerAnimator == null) return;
             SnapDrawerToTargetIfAnimating();
             LayoutShell();
-            Invalidate(new Rectangle(SidebarWidth, 0, Math.Max(0, Width - SidebarWidth), TopBarHeight));
+            Invalidate(new Rectangle(SidebarWidth, 0, Math.Max(0, Width - SidebarWidth), TopBarHeight + Math.Max(1, subBarRows) * SubBarHeight));
         }
 
         protected override void WndProc(ref Message message)
         {
+            if (globalClipboard != null && globalClipboard.HandleMessage(ref message)) return;
             if (message.Msg == WM_DPICHANGED)
             {
                 int newDpi = (int)(message.WParam.ToInt64() & 0xFFFF);
@@ -772,7 +1387,11 @@ namespace PcActivityMonitor
 
             base.WndProc(ref message);
 
-            if (message.Msg == WM_DEVICECHANGE)
+            if (message.Msg == WM_CLIPBOARDUPDATE)
+            {
+                TryCaptureClipboardText(true);
+            }
+            else if (message.Msg == WM_DEVICECHANGE)
             {
                 int evt = (int)(message.WParam.ToInt64() & 0xFFFF);
                 if (evt == DBT_DEVNODES_CHANGED || evt == DBT_DEVICEARRIVAL || evt == DBT_DEVICEREMOVECOMPLETE)
@@ -794,15 +1413,18 @@ namespace PcActivityMonitor
         {
             bool changed = Theme.UpdateDpiScale(newDpi / 96f);
             Font = Theme.FontBody;
-            MinimumSize = Theme.SSize(960, 620);
+            Rectangle wa = GetActiveWorkingArea();
+            MinimumSize = ComputeSafeMinimumSize(wa);
 
             if (suggestedRectPtr != IntPtr.Zero)
             {
                 NativeRect suggested = (NativeRect)Marshal.PtrToStructure(suggestedRectPtr, typeof(NativeRect));
-                int w = Math.Max(MinimumSize.Width, suggested.Right - suggested.Left);
-                int h = Math.Max(MinimumSize.Height, suggested.Bottom - suggested.Top);
+                int w = Math.Min(wa.Width, Math.Max(MinimumSize.Width, suggested.Right - suggested.Left));
+                int h = Math.Min(wa.Height, Math.Max(MinimumSize.Height, suggested.Bottom - suggested.Top));
                 SetWindowPos(Handle, IntPtr.Zero, suggested.Left, suggested.Top, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
             }
+
+            EnsureWindowFitsWorkingArea(false);
 
             if (changed || suggestedRectPtr != IntPtr.Zero)
             {
@@ -811,21 +1433,43 @@ namespace PcActivityMonitor
                 LayoutShell();
                 leftCardHost.RelayoutChildren();
                 RefreshRows(true);
+                if (miniHud != null && !miniHud.IsDisposed)
+                {
+                    miniHud.EnsureOnScreen(this);
+                }
                 Invalidate(true);
             }
         }
 
         protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
         {
-            if (keyData == Keys.Escape && page == 0 && (!string.IsNullOrEmpty(overviewSelectedDeviceKey) || drawerAnimator.IsTargetOpen))
+            if (page == PageClipboard && keyData == (Keys.Control | Keys.Oemcomma))
+            {
+                globalClipboard.ConfigureShortcuts(this);
+                return true;
+            }
+            if (keyData == Keys.Escape && page == PageHome && (!string.IsNullOrEmpty(overviewSelectedDeviceKey) || drawerAnimator.IsTargetOpen))
             {
                 CloseHomeDrawer(false);
                 return true;
             }
             if (keyData == (Keys.Control | Keys.F))
             {
-                if (page != 2) SwitchPage(2);
+                if (page != PageProcesses && page != PageClipboard)
+                {
+                    SwitchPage(PageProcesses);
+                }
                 searchBox.FocusInput();
+                return true;
+            }
+            if (keyData == (Keys.Control | Keys.H))
+            {
+                ToggleMiniHud();
+                return true;
+            }
+            if (keyData == (Keys.Control | Keys.B))
+            {
+                ToggleSidebarCompact();
                 return true;
             }
             if (keyData == (Keys.Control | Keys.E))
@@ -835,22 +1479,37 @@ namespace PcActivityMonitor
             }
             if (keyData == (Keys.Control | Keys.D1) || keyData == (Keys.Control | Keys.NumPad1))
             {
-                SwitchPage(0);
+                SwitchPage(PageHome);
                 return true;
             }
             if (keyData == (Keys.Control | Keys.D2) || keyData == (Keys.Control | Keys.NumPad2))
             {
-                SwitchPage(1);
+                SwitchPage(PageHardware);
                 return true;
             }
             if (keyData == (Keys.Control | Keys.D3) || keyData == (Keys.Control | Keys.NumPad3))
             {
-                SwitchPage(2);
+                SwitchPage(PageUsb);
                 return true;
             }
             if (keyData == (Keys.Control | Keys.D4) || keyData == (Keys.Control | Keys.NumPad4))
             {
-                SwitchPage(3);
+                SwitchPage(PageProcesses);
+                return true;
+            }
+            if (keyData == (Keys.Control | Keys.D5) || keyData == (Keys.Control | Keys.NumPad5))
+            {
+                SwitchPage(PageClipboard);
+                return true;
+            }
+            if (keyData == (Keys.Control | Keys.D6) || keyData == (Keys.Control | Keys.NumPad6))
+            {
+                SwitchPage(PageActivity);
+                return true;
+            }
+            if (keyData == (Keys.Control | Keys.D7) || keyData == (Keys.Control | Keys.NumPad7))
+            {
+                SwitchPage(PageDaily);
                 return true;
             }
             if (keyData == Keys.F5)
@@ -875,6 +1534,41 @@ namespace PcActivityMonitor
             return base.ProcessCmdKey(ref msg, keyData);
         }
 
+        private static void GetPageHeaderMeta(int tabIndex, out IconKind icon, out string title)
+        {
+            switch (tabIndex)
+            {
+                case PageHome:
+                    icon = IconKind.Home;
+                    title = "首页";
+                    break;
+                case PageHardware:
+                    icon = IconKind.Battery;
+                    title = "硬件与电源";
+                    break;
+                case PageUsb:
+                    icon = IconKind.Usb;
+                    title = "USB 拓扑";
+                    break;
+                case PageProcesses:
+                    icon = IconKind.Process;
+                    title = "后台进程";
+                    break;
+                case PageClipboard:
+                    icon = IconKind.Clipboard;
+                    title = "剪贴板";
+                    break;
+                case PageDaily:
+                    icon = IconKind.Timeline;
+                    title = "时间分布";
+                    break;
+                default:
+                    icon = IconKind.Timeline;
+                    title = "活动记录";
+                    break;
+            }
+        }
+
         protected override void OnPaint(PaintEventArgs e)
         {
             base.OnPaint(e);
@@ -883,89 +1577,382 @@ namespace PcActivityMonitor
 
             int left = SidebarWidth;
             int barW = Math.Max(0, ClientSize.Width - left);
-            var barRect = new Rectangle(left, 0, barW, TopBarHeight);
-            using (var bg = new SolidBrush(Theme.Canvas))
+            int topH = TopBarHeight;
+
+            // Pure flat Modern Minimal top bar (Theme.CardSurface + 1px bottom hairline)
+            var barRect = new Rectangle(left, 0, barW, topH);
+            using (var bg = new SolidBrush(Theme.CardSurface))
             {
                 g.FillRectangle(bg, barRect);
             }
             using (var sep = new Pen(Theme.Hairline, 1f))
             {
-                g.DrawLine(sep, left, TopBarHeight - 1, ClientSize.Width, TopBarHeight - 1);
+                g.DrawLine(sep, left, topH - 1, ClientSize.Width, topH - 1);
+            }
+            LatticeChrome.DrawCrosshair(g, left, topH - 1, Theme.Sf(3.8f), Theme.Crosshair, Theme.Sf(1.05f), 0f);
+
+            if (subBarRows > 0)
+            {
+                int subH = SubBarHeight;
+                int totalSubH = subH * subBarRows;
+                var subRect = new Rectangle(left, topH, barW, totalSubH);
+                using (var subBg = new SolidBrush(Theme.CardSurface))
+                {
+                    g.FillRectangle(subBg, subRect);
+                }
+                using (var subSep = new Pen(Theme.Hairline, 1f))
+                {
+                    for (int row = 1; row <= subBarRows; row++)
+                    {
+                        g.DrawLine(subSep, left, topH + subH * row - 1, ClientSize.Width, topH + subH * row - 1);
+                    }
+                }
             }
 
-            IconKind titleIcon = page == 0 ? IconKind.Home
-                : (page == 1 ? IconKind.Usb : (page == 2 ? IconKind.Process : IconKind.Timeline));
-            string titleText = page == 0 ? "首页"
-                : (page == 1 ? "USB 拓扑" : (page == 2 ? "后台进程" : "活动记录"));
+            // 21st.dev #14941 Left Breadcrumb: MachineName / [Icon] PageTitle
+            IconKind titleIcon;
+            string titleText;
+            GetPageHeaderMeta(page, out titleIcon, out titleText);
 
-            float iconS = Theme.Sf(16f);
-            Icons.Draw(g, titleIcon, new RectangleF(left + Theme.S(20), (TopBarHeight - iconS) * 0.5f, iconS, iconS),
+            int padX = Theme.S(16);
+            int startX = left + padX;
+            int rightLimit = topBarRightControlsLeft > startX + Theme.S(48)
+                ? topBarRightControlsLeft - Theme.S(12)
+                : ClientSize.Width - padX;
+            int availW = Math.Max(Theme.S(48), rightLimit - startX);
+
+            TextFormatFlags measureFlags = TextFormatFlags.NoPadding | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix;
+            string hostName = Environment.MachineName ?? "PC";
+            string divider = " / ";
+            int hostW = TextRenderer.MeasureText(hostName, Theme.FontSmall, new Size(int.MaxValue, int.MaxValue), measureFlags).Width;
+            int divW = TextRenderer.MeasureText(divider, Theme.FontSmall, new Size(int.MaxValue, int.MaxValue), measureFlags).Width;
+            int titleW = TextRenderer.MeasureText(titleText, Theme.FontSection, new Size(int.MaxValue, int.MaxValue), measureFlags).Width;
+
+            float iconS = Theme.Sf(15f);
+            int iconBoxW = (int)Math.Ceiling(iconS);
+            int iconGap = Theme.S(6);
+            int tailW = iconBoxW + iconGap + titleW;
+
+            int x = startX;
+            if (availW >= hostW + divW + tailW)
+            {
+                TextRenderer.DrawText(g, hostName, Theme.FontSmall,
+                    new Rectangle(x, 0, hostW + 2, topH),
+                    Theme.TextMuted,
+                    TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix);
+                x += hostW;
+
+                TextRenderer.DrawText(g, divider, Theme.FontSmall,
+                    new Rectangle(x, 0, divW + 2, topH),
+                    Theme.TextMuted,
+                    TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix);
+                x += divW;
+            }
+            else if (availW >= Theme.S(54) + divW + tailW)
+            {
+                int truncHostW = availW - divW - tailW;
+                TextRenderer.DrawText(g, hostName, Theme.FontSmall,
+                    new Rectangle(x, 0, truncHostW, topH),
+                    Theme.TextMuted,
+                    TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix);
+                x += truncHostW;
+
+                TextRenderer.DrawText(g, divider, Theme.FontSmall,
+                    new Rectangle(x, 0, divW + 2, topH),
+                    Theme.TextMuted,
+                    TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix);
+                x += divW;
+            }
+
+            Icons.Draw(g, titleIcon, new RectangleF(x, (topH - iconS) * 0.5f, iconS, iconS),
                 Theme.TextPrimary, Theme.Sf(1.45f));
+            x += iconBoxW + iconGap;
 
+            int titleBudget = Math.Max(Theme.S(24), rightLimit - x);
             TextRenderer.DrawText(g, titleText, Theme.FontSection,
-                new Rectangle(left + Theme.S(44), 0, Theme.S(160), TopBarHeight),
-                Theme.TextPrimary, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding | TextFormatFlags.SingleLine);
+                new Rectangle(x, 0, titleBudget, topH),
+                Theme.TextPrimary,
+                TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix);
         }
 
         private void LayoutShell()
         {
-            if (ClientSize.Width <= 0 || ClientSize.Height <= 0) return;
+            if (IsDisposed || !controlsInitialized || ClientSize.Width <= 0 || ClientSize.Height <= 0) return;
+            if (drawerAnimator == null || sidebar == null || overviewView == null || hardwareView == null || leftCardHost == null || inspector == null) return;
 
             int w = ClientSize.Width;
             int h = ClientSize.Height;
+            bool compactSb = IsSidebarCompact();
+            if (sidebar.CompactMode != compactSb)
+            {
+                sidebar.CompactMode = compactSb;
+            }
             int sbW = SidebarWidth;
             int topH = TopBarHeight;
+            int barW = Math.Max(0, w - sbW);
 
             sidebar.Bounds = new Rectangle(0, 0, sbW, h);
 
-            // Top bar right-aligned controls
             int padRight = Theme.S(16);
-            int btnGap = Theme.S(8);
+            int padLeft = Theme.S(16);
+            int btnGap = Theme.S(6);
+            int ctxGap = Theme.S(10);
+            int desiredLeftW = Theme.S(160);
+            int minLeftW = Theme.S(108);
+
+            // Measure contextual controls for the active page
+            int subH = Theme.S(28);
+            int searchH = Theme.S(30);
+            int switchH = Theme.S(30);
+            int connectedSwitchW = connectedOnlySwitch.PreferredWidth();
+            int clipFilterW = clipFilterTabs.PreferredWidth();
+            int clipPauseW = clipPauseSwitch.PreferredWidth();
+            int clearClipW = clearClipButton.PreferredWidth(62);
+            int actFilterW = activityFilterTabs.PreferredWidth();
+            int clearHistW = clearHistoryButton.PreferredWidth(62);
+
+            clipFilterTabs.Size = new Size(clipFilterW, subH);
+            clearClipButton.Size = new Size(clearClipW, subH);
+            activityFilterTabs.Size = new Size(actFilterW, subH);
+            clearHistoryButton.Size = new Size(clearHistW, subH);
+
+            int idealCtxW = 0;
+            int minCtxW = 0;
+            if (page == PageUsb)
+            {
+                idealCtxW = connectedSwitchW;
+                minCtxW = connectedSwitchW;
+            }
+            else if (page == PageProcesses)
+            {
+                idealCtxW = Theme.S(220);
+                minCtxW = Theme.S(136);
+            }
+            else if (page == PageClipboard)
+            {
+                int fixedClipW = clipFilterW + btnGap + clipPauseW + btnGap + clearClipW;
+                idealCtxW = Theme.S(180) + btnGap + fixedClipW;
+                minCtxW = Theme.S(120) + btnGap + fixedClipW;
+            }
+            else if (page == PageActivity)
+            {
+                idealCtxW = actFilterW + btnGap + clearHistW;
+                minCtxW = idealCtxW;
+            }
+
+            // 4-Tier Progressive Toolbar Density:
+            // Tier 1: Full buttons + KBD hints (single row)
+            // Tier 2: Full buttons without KBD hints (single row)
+            // Tier 3: Contextual tools drop to crisp flat sub-bar (1 or 2 rows for narrow Clipboard)
+            // Tier 4: Global buttons compress to crisp Icon-Only mode so breadcrumb NEVER collides
+            ApplyGlobalToolbarDensity(true, false);
+            int globalWWithHints = MeasureGlobalToolbarWidth(btnGap);
+            int neededIdealWithHints = globalWWithHints + (idealCtxW > 0 ? ctxGap + idealCtxW : 0);
+
+            int prevSubBarRows = subBarRows;
+            subBarRows = 0;
+
+            if (barW - padRight - neededIdealWithHints >= desiredLeftW)
+            {
+                // Tier 1: Spacious desktop layout
+                subBarRows = 0;
+            }
+            else
+            {
+                ApplyGlobalToolbarDensity(false, false);
+                int globalWCompact = MeasureGlobalToolbarWidth(btnGap);
+                int neededMinCompact = globalWCompact + (minCtxW > 0 ? ctxGap + minCtxW : 0);
+
+                if (minCtxW == 0)
+                {
+                    if (barW - padRight - globalWCompact < minLeftW)
+                    {
+                        ApplyGlobalToolbarDensity(false, true);
+                    }
+                    subBarRows = 0;
+                }
+                else if (barW - padRight - neededMinCompact >= minLeftW)
+                {
+                    // Tier 2: Single row without KBD caps
+                    subBarRows = 0;
+                }
+                else
+                {
+                    // Tier 3 / Tier 4: Drop contextual controls into sub-bar
+                    subBarRows = 1;
+                    if (barW - padRight - globalWWithHints >= desiredLeftW)
+                    {
+                        ApplyGlobalToolbarDensity(true, false);
+                    }
+                    else if (barW - padRight - globalWCompact < minLeftW)
+                    {
+                        ApplyGlobalToolbarDensity(false, true);
+                    }
+
+                    if (page == PageClipboard)
+                    {
+                        int singleRowNeed = padLeft + clipFilterW + ctxGap + Theme.S(116) + ctxGap + clipPauseW + btnGap + clearClipW + padRight;
+                        if (barW < singleRowNeed)
+                        {
+                            subBarRows = 2;
+                        }
+                    }
+                }
+            }
+
+            // Place persistent global controls in top bar (right-aligned)
             int btnY = (topH - pauseButton.Height) / 2;
             pauseButton.Bounds = new Rectangle(w - padRight - pauseButton.Width, btnY, pauseButton.Width, pauseButton.Height);
             refreshButton.Bounds = new Rectangle(pauseButton.Left - btnGap - refreshButton.Width, btnY, refreshButton.Width, refreshButton.Height);
             exportButton.Bounds = new Rectangle(refreshButton.Left - btnGap - exportButton.Width, btnY, exportButton.Width, exportButton.Height);
-            themeButton.Bounds = new Rectangle(exportButton.Left - btnGap - themeButton.Width, btnY, themeButton.Width, themeButton.Height);
+            hudButton.Bounds = new Rectangle(exportButton.Left - btnGap - hudButton.Width, btnY, hudButton.Width, hudButton.Height);
+            themeTabs.Bounds = new Rectangle(hudButton.Left - btnGap - themeTabs.Width, btnY, themeTabs.Width, themeTabs.Height);
 
-            int toolAnchor = themeButton.Left - Theme.S(12);
+            topBarRightControlsLeft = themeTabs.Left;
 
-            int switchW = connectedOnlySwitch.PreferredWidth();
-            connectedOnlySwitch.Bounds = new Rectangle(toolAnchor - switchW, (topH - Theme.S(32)) / 2, switchW, Theme.S(32));
-
-            int searchMax = Math.Max(Theme.S(140), Math.Min(Theme.S(240), toolAnchor - (sbW + Theme.S(136))));
-            searchBox.Bounds = new Rectangle(toolAnchor - searchMax, (topH - Theme.S(32)) / 2, searchMax, Theme.S(32));
-
-            int fY = (topH - clearHistoryButton.Height) / 2;
-            clearHistoryButton.Bounds = new Rectangle(toolAnchor - clearHistoryButton.Width, fY, clearHistoryButton.Width, clearHistoryButton.Height);
-            filterProcButton.Bounds = new Rectangle(clearHistoryButton.Left - Theme.S(6) - filterProcButton.Width, fY, filterProcButton.Width, filterProcButton.Height);
-            filterUsbButton.Bounds = new Rectangle(filterProcButton.Left - Theme.S(4) - filterUsbButton.Width, fY, filterUsbButton.Width, filterUsbButton.Height);
-            filterAllButton.Bounds = new Rectangle(filterUsbButton.Left - Theme.S(4) - filterAllButton.Width, fY, filterAllButton.Width, filterAllButton.Height);
-
-            // Stage below top bar
-            int stageX = sbW;
-            int stageY = topH;
-            int stageW = Math.Max(Theme.S(300), w - stageX);
-            int stageH = Math.Max(Theme.S(200), h - stageY);
-
-            if (page == 0)
+            // Place contextual controls in either top bar (single row) or crisp sub-bar (1 or 2 rows)
+            if (subBarRows == 0)
             {
+                int toolAnchor = themeTabs.Left - ctxGap;
+                if (page == PageUsb)
+                {
+                    connectedOnlySwitch.Bounds = new Rectangle(toolAnchor - connectedSwitchW, (topH - switchH) / 2, connectedSwitchW, switchH);
+                    topBarRightControlsLeft = connectedOnlySwitch.Left;
+                }
+                else if (page == PageProcesses)
+                {
+                    int maxSearch = Math.Max(Theme.S(120), Math.Min(Theme.S(220), toolAnchor - (sbW + minLeftW)));
+                    searchBox.Bounds = new Rectangle(toolAnchor - maxSearch, (topH - searchH) / 2, maxSearch, searchH);
+                    topBarRightControlsLeft = searchBox.Left;
+                }
+                else if (page == PageClipboard)
+                {
+                    int fY = (topH - subH) / 2;
+                    clearClipButton.Bounds = new Rectangle(toolAnchor - clearClipW, fY, clearClipW, subH);
+                    clipPauseSwitch.Bounds = new Rectangle(clearClipButton.Left - btnGap - clipPauseW, (topH - switchH) / 2, clipPauseW, switchH);
+                    clipFilterTabs.Bounds = new Rectangle(clipPauseSwitch.Left - btnGap - clipFilterW, fY, clipFilterW, subH);
+                    int sAnchor = clipFilterTabs.Left - btnGap;
+                    int maxSearch = Math.Max(Theme.S(116), Math.Min(Theme.S(200), sAnchor - (sbW + minLeftW)));
+                    searchBox.Bounds = new Rectangle(sAnchor - maxSearch, (topH - searchH) / 2, maxSearch, searchH);
+                    topBarRightControlsLeft = searchBox.Left;
+                }
+                else if (page == PageActivity)
+                {
+                    int fY = (topH - subH) / 2;
+                    clearHistoryButton.Bounds = new Rectangle(toolAnchor - clearHistW, fY, clearHistW, subH);
+                    activityFilterTabs.Bounds = new Rectangle(clearHistoryButton.Left - btnGap - actFilterW, fY, actFilterW, subH);
+                    topBarRightControlsLeft = activityFilterTabs.Left;
+                }
+            }
+            else
+            {
+                int subY = topH;
+                int subHBar = SubBarHeight;
+                int fY = subY + (subHBar - subH) / 2;
+                int sY = subY + (subHBar - searchH) / 2;
+                int swY = subY + (subHBar - switchH) / 2;
+
+                if (page == PageClipboard)
+                {
+                    int maxFilterW = Math.Max(Theme.S(110), Math.Min(clipFilterW, barW - padLeft - padRight - clipPauseW - clearClipW - btnGap * 2 - Theme.S(8)));
+                    clipFilterTabs.Bounds = new Rectangle(sbW + padLeft, fY, maxFilterW, subH);
+                    clearClipButton.Bounds = new Rectangle(w - padRight - clearClipW, fY, clearClipW, subH);
+                    clipPauseSwitch.Bounds = new Rectangle(clearClipButton.Left - btnGap - clipPauseW, swY, clipPauseW, switchH);
+
+                    if (subBarRows >= 2)
+                    {
+                        int row2Y = subY + subHBar + (subHBar - searchH) / 2;
+                        int searchW = Math.Max(Theme.S(140), Math.Min(Theme.S(360), barW - padLeft - padRight));
+                        searchBox.Bounds = new Rectangle(sbW + padLeft, row2Y, searchW, searchH);
+                    }
+                    else
+                    {
+                        int searchLeft = clipFilterTabs.Right + ctxGap;
+                        int searchRight = clipPauseSwitch.Left - ctxGap;
+                        int searchW = Math.Max(Theme.S(104), Math.Min(Theme.S(260), searchRight - searchLeft));
+                        searchBox.Bounds = new Rectangle(Math.Max(searchLeft, searchRight - searchW), sY, searchW, searchH);
+                    }
+                }
+                else if (page == PageActivity)
+                {
+                    activityFilterTabs.Bounds = new Rectangle(sbW + padLeft, fY, Math.Min(actFilterW, Math.Max(Theme.S(96), barW - padLeft - padRight - clearHistW - btnGap)), subH);
+                    clearHistoryButton.Bounds = new Rectangle(w - padRight - clearHistW, fY, clearHistW, subH);
+                }
+                else if (page == PageProcesses)
+                {
+                    int searchW = Math.Max(Theme.S(160), Math.Min(Theme.S(320), barW - padLeft - padRight));
+                    searchBox.Bounds = new Rectangle(sbW + padLeft, sY, searchW, searchH);
+                }
+                else if (page == PageUsb)
+                {
+                    connectedOnlySwitch.Bounds = new Rectangle(sbW + padLeft, swY, connectedSwitchW, switchH);
+                }
+            }
+
+            // Stage below top bar (and optional sub-bar)
+            int stageX = sbW;
+            int stageY = StageTopY;
+            int stageW = Math.Max(Theme.S(280), w - stageX);
+            int stageH = Math.Max(Theme.S(180), h - stageY);
+
+            dailyView.Visible = page == PageDaily;
+            if (page == PageHome)
+            {
+                hardwareView.Visible = false;
                 ApplyHomeDrawerFrame(false);
+            }
+            else if (page == PageHardware || page == PageDaily)
+            {
+                overviewView.Visible = false;
+                leftCardHost.Visible = false;
+                inspector.Visible = false;
+                hardwareView.Visible = page == PageHardware;
+                Control view = page == PageDaily ? (Control)dailyView : hardwareView;
+                view.Bounds = new Rectangle(stageX, stageY, stageW, stageH);
             }
             else
             {
                 overviewView.Visible = false;
+                hardwareView.Visible = false;
                 leftCardHost.Visible = true;
                 inspector.ShowCloseButton = false;
                 inspector.Visible = true;
 
-                int rightW = w < Theme.S(1120) ? Theme.S(292) : Theme.S(336);
-                int bodyX = stageX + StagePad;
-                int bodyY = stageY + StagePad;
-                int bodyH = Math.Max(Theme.S(160), stageH - StagePad * 2);
-                int leftW = Math.Max(Theme.S(320), stageW - StagePad * 2 - SectionGap - rightW);
+                int pad = stageW < Theme.S(640) ? Theme.S(12) : StagePad;
+                int bodyY = stageY + pad;
+                int bodyH = Math.Max(Theme.S(160), stageH - pad * 2);
 
-                leftCardHost.Bounds = new Rectangle(bodyX, bodyY, leftW, bodyH);
-                inspector.Bounds = new Rectangle(leftCardHost.Right + SectionGap, bodyY, rightW, bodyH);
+                if (stageW < Theme.S(760))
+                {
+                    // Narrow / Half-Screen Split: vertical stacked layout (0 horizontal overflow)
+                    int bodyW = Math.Max(Theme.S(240), stageW - pad * 2);
+                    int bodyX = stageX + pad;
+                    int minTopH = Math.Min(Theme.S(180), Math.Max(Theme.S(110), bodyH / 2));
+                    int minBottomH = Math.Min(Theme.S(165), Math.Max(Theme.S(100), bodyH - minTopH - SectionGap));
+                    int stackedTopH = Math.Max(minTopH, Math.Min(bodyH - SectionGap - minBottomH, (int)Math.Round((bodyH - SectionGap) * 0.56)));
+                    int bottomH = Math.Max(Theme.S(90), bodyH - SectionGap - stackedTopH);
+
+                    leftCardHost.Bounds = new Rectangle(bodyX, bodyY, bodyW, stackedTopH);
+                    inspector.Bounds = new Rectangle(bodyX, leftCardHost.Bottom + SectionGap, bodyW, bottomH);
+                }
+                else
+                {
+                    // Standard & 2K/4K Ultrawide: proportional split centered in clean max-width container
+                    int availContainerW = Math.Max(Theme.S(600), stageW - pad * 2);
+                    int containerW = Math.Min(availContainerW, Theme.S(2040));
+                    int bodyX = stageX + (stageW - containerW) / 2;
+                    int rightW = Math.Max(Theme.S(276), Math.Min(Theme.S(480), (int)Math.Round(containerW * 0.275)));
+                    int leftW = Math.Max(Theme.S(320), containerW - SectionGap - rightW);
+                    rightW = Math.Max(Theme.S(240), containerW - SectionGap - leftW);
+
+                    leftCardHost.Bounds = new Rectangle(bodyX, bodyY, leftW, bodyH);
+                    inspector.Bounds = new Rectangle(leftCardHost.Right + SectionGap, bodyY, rightW, bodyH);
+                }
+            }
+
+            if (prevSubBarRows != subBarRows)
+            {
+                Invalidate(new Rectangle(sbW, 0, barW, topH + Math.Max(prevSubBarRows, subBarRows) * SubBarHeight));
             }
 
             if (_toast != null)
@@ -978,6 +1965,8 @@ namespace PcActivityMonitor
         private void SetPaused(bool value)
         {
             paused = value;
+            if (paused) dailyTracker.Break();
+            else dailyTracker.Sample();
             revision++;
             pendingHotplugBeamKeys.Clear();
             if (!paused)
@@ -995,12 +1984,16 @@ namespace PcActivityMonitor
             oldUsb = null;
             pauseButton.Text = paused ? "继续" : "暂停";
             pauseButton.Icon = paused ? IconKind.Play : IconKind.Pause;
-            pauseButton.Size = new Size(pauseButton.PreferredWidth(76), Theme.S(30));
+            pauseButton.Size = new Size(pauseButton.PreferredWidth(64), Theme.S(30));
             if (trayPauseMenuItem != null) trayPauseMenuItem.Checked = paused;
             LayoutShell();
             if (paused) timer.Stop();
             else timer.Start();
             ShowStatus();
+            if (miniHud != null && !miniHud.IsDisposed && miniHud.Visible)
+            {
+                UpdateMiniHudTelemetry();
+            }
             ShowToastNotification(
                 paused ? "已暂停实时监控" : "已恢复实时监控",
                 paused ? IconKind.Pause : IconKind.Play,
@@ -1011,9 +2004,7 @@ namespace PcActivityMonitor
         {
             if (activityFilter == filter) return;
             activityFilter = filter;
-            filterAllButton.ActiveToggle = activityFilter == "ALL";
-            filterUsbButton.ActiveToggle = activityFilter == "USB";
-            filterProcButton.ActiveToggle = activityFilter == "PROC";
+            activityFilterTabs.SelectByValue(activityFilter, true);
             RefreshRows(false);
         }
 
@@ -1033,6 +2024,7 @@ namespace PcActivityMonitor
             bool scanUsb = force || usbDirty || DateTime.UtcNow >= nextUsbScan;
             if (scanUsb) usbDirty = false;
             Task<ActivitySnapshot> activityJob = Task.Run(() => activeSampler.Capture());
+            Task<SystemHardwareSnapshot> hwJob = Task.Run(() => hardwareSampler.Capture());
             Task<UsbSnapshot> usbJob = scanUsb ? Task.Run(() => UsbSampler.Capture()) : null;
             try
             {
@@ -1049,6 +2041,16 @@ namespace PcActivityMonitor
                 {
                     if (sampleRevision == revision) activityError = "进程采集失败（" + error.Message + "）";
                 }
+
+                try
+                {
+                    SystemHardwareSnapshot hwSample = await hwJob;
+                    if (!IsDisposed && sampleRevision == revision)
+                    {
+                        hardware = hwSample;
+                    }
+                }
+                catch (Exception) { }
 
                 if (usbJob != null)
                 {
@@ -1067,11 +2069,25 @@ namespace PcActivityMonitor
                     }
                     nextUsbScan = DateTime.UtcNow.AddSeconds(3);
                 }
+                else if (usb != null && !IsDisposed && sampleRevision == revision)
+                {
+                    deviceProfiles.UpdateFromSnapshot(usb);
+                }
 
                 if (!IsDisposed && sampleRevision == revision)
                 {
+                    if (DateTime.UtcNow >= nextProfileSaveUtc)
+                    {
+                        deviceProfiles.SaveIfDirty();
+                        nextProfileSaveUtc = DateTime.UtcNow.AddSeconds(30);
+                    }
+
                     RefreshRows(true);
                     ShowStatus();
+                    if (miniHud != null && !miniHud.IsDisposed && miniHud.Visible)
+                    {
+                        UpdateMiniHudTelemetry();
+                    }
                     if (pendingHotplugBeamKeys.Count > 0)
                     {
                         for (int i = 0; i < pendingHotplugBeamKeys.Count; i++)
@@ -1158,14 +2174,13 @@ namespace PcActivityMonitor
             {
                 AppendHistory(socketHistory, sample.SocketCount);
             }
-
-            sidebar.SetSystemCpu(sample.Cpu);
+            AppendHistory(netDownHistory, hardware != null ? hardware.TotalDownloadBps : 0.0);
 
             if (trayEnabled && trayIcon != null && !IsDisposed)
             {
                 string tip = sample.Cpu.HasValue
-                    ? "电脑活动监控 | CPU " + sample.Cpu.Value.ToString("0.0") + "%"
-                    : "电脑活动监控";
+                    ? BrandAsset.AppName + " | CPU " + sample.Cpu.Value.ToString("0.0") + "%"
+                    : BrandAsset.AppName;
                 if (tip.Length > 63) tip = tip.Substring(0, 63);
                 if (tip != lastTrayText)
                 {
@@ -1283,6 +2298,7 @@ namespace PcActivityMonitor
             }
             oldUsb = nextBaseline;
             usb = sample;
+            deviceProfiles.UpdateFromSnapshot(sample);
 
             if (newlyConnectedKeys.Count > 0)
             {
@@ -1301,21 +2317,20 @@ namespace PcActivityMonitor
             }
 
             var connected = sample.Ports.Where(p => p.Connected).ToList();
-            sidebar.SetDevices(connected);
 
-            if (selectFirstDeviceOnLoad && page == 0 && string.IsNullOrEmpty(overviewSelectedDeviceKey) && connected.Count > 0)
+            if (selectFirstDeviceOnLoad && page == PageHome && string.IsNullOrEmpty(overviewSelectedDeviceKey) && connected.Count > 0)
             {
                 selectFirstDeviceOnLoad = false;
                 UsbPort picked = connected.FirstOrDefault(p => DeviceClassifier.Classify(p) != IconKind.Hub) ?? connected[0];
                 overviewSelectedDeviceKey = picked.Key;
-                selectionKeys[1] = picked.Key;
+                selectionKeys[PageUsb] = picked.Key;
                 sidebar.SelectedDeviceKey = picked.Key;
                 overviewView.SelectedDeviceKey = picked.Key;
                 drawerAnimator.SnapOpen();
                 ShowDetails(true);
                 LayoutShell();
             }
-            else if (page == 0 && !string.IsNullOrEmpty(overviewSelectedDeviceKey) && FindUsbPort(overviewSelectedDeviceKey) == null)
+            else if (page == PageHome && !string.IsNullOrEmpty(overviewSelectedDeviceKey) && FindUsbPort(overviewSelectedDeviceKey) == null)
             {
                 CloseHomeDrawer(false);
             }
@@ -1339,12 +2354,58 @@ namespace PcActivityMonitor
             }
         }
 
+        private void SyncSidebar()
+        {
+            if (sidebar == null || sidebar.IsDisposed) return;
+
+            int connectedUsb = 0;
+            int totalUsb = 0;
+            var connectedPorts = new List<UsbPort>();
+            if (usb != null && usb.Ports != null)
+            {
+                totalUsb = usb.Ports.Count;
+                for (int i = 0; i < usb.Ports.Count; i++)
+                {
+                    if (usb.Ports[i].Connected)
+                    {
+                        connectedUsb++;
+                        connectedPorts.Add(usb.Ports[i]);
+                    }
+                }
+            }
+
+            int procCount = activity != null && activity.Processes != null ? activity.Processes.Count : 0;
+            double? cpuPct = activity != null ? activity.Cpu : (double?)null;
+            DateTime? lastUpdated = activity != null ? (DateTime?)activity.CapturedAt : (DateTime?)null;
+            int? batteryPct = null;
+            if (hardware != null && hardware.Power != null && hardware.Power.HasBattery)
+            {
+                batteryPct = hardware.Power.Percent;
+            }
+            else if (activity != null && activity.HasBattery)
+            {
+                batteryPct = activity.BatteryPercent;
+            }
+
+            sidebar.UpdateData(
+                connectedUsb,
+                totalUsb,
+                procCount,
+                history.Count,
+                cpuPct,
+                connectedPorts,
+                paused,
+                lastUpdated,
+                batteryPct,
+                clipboardStore.Count);
+        }
+
         private void ShowStatus()
         {
+            SyncSidebar();
             string time = activity == null ? "" : " | " + activity.CapturedAt.ToString("HH:mm:ss");
             if (paused)
             {
-                sidebar.SetStatus(StatusPillControl.StatusTone.Paused, "已暂停" + time);
                 overviewView.SetLive(false);
             }
             else if (activityError != null || usbError != null)
@@ -1354,19 +2415,30 @@ namespace PcActivityMonitor
             }
             else if (activity == null)
             {
-                sidebar.SetStatus(StatusPillControl.StatusTone.Paused, "等待采集");
                 overviewView.SetLive(false);
             }
             else
             {
-                sidebar.SetStatus(StatusPillControl.StatusTone.Live, "实时监控" + time);
                 overviewView.SetLive(true);
             }
         }
 
+        private void UpdateHardwareView()
+        {
+            if (hardwareView == null || hardwareView.IsDisposed) return;
+            double? cpuPct = activity != null ? activity.Cpu : (double?)null;
+            double? memPct = activity != null ? activity.Memory : (double?)null;
+            ulong? memUsed = activity != null ? activity.MemoryUsedBytes : (ulong?)null;
+            ulong? memTotal = activity != null ? activity.MemoryTotalBytes : (ulong?)null;
+            int tcp = activity != null ? activity.TcpCount : 0;
+            int udp = activity != null ? activity.UdpCount : 0;
+            hardwareView.UpdateSnapshot(hardware, cpuPct, memPct, memUsed, memTotal, tcp, udp);
+        }
+
         private void SwitchPage(int value)
         {
-            if (value != 0)
+            int target = Math.Max(PageHome, Math.Min(PageCount - 1, value));
+            if (target != PageHome)
             {
                 overviewSelectedDeviceKey = null;
                 sidebar.SelectedDeviceKey = null;
@@ -1380,20 +2452,39 @@ namespace PcActivityMonitor
                 else drawerAnimator.SnapClosed();
             }
 
-            page = value;
+            page = target;
             sidebar.SelectedPage = page;
+            if (page == PageDaily) dailyView.UpdateSnapshot(dailyTracker.GetToday());
 
-            connectedOnlySwitch.Visible = page == 1;
-            searchBox.Visible = page == 2;
-            filterAllButton.Visible = page == 3;
-            filterUsbButton.Visible = page == 3;
-            filterProcButton.Visible = page == 3;
-            clearHistoryButton.Visible = page == 3;
+            connectedOnlySwitch.Visible = page == PageUsb;
+            searchBox.Visible = page == PageProcesses || page == PageClipboard;
+            clipFilterTabs.Visible = page == PageClipboard;
+            clipPauseSwitch.Visible = page == PageClipboard;
+            clearClipButton.Visible = page == PageClipboard;
+            activityFilterTabs.Visible = page == PageActivity;
+            clearHistoryButton.Visible = page == PageActivity;
 
-            tableView.Visible = page == 1 || page == 2;
-            timelineView.Visible = page == 3;
+            if (page == PageProcesses)
+            {
+                syncingSearchBox = true;
+                searchBox.Placeholder = "搜索进程或 PID";
+                searchBox.AccessibleName = "搜索进程名称或 PID";
+                searchBox.QueryText = processSearchQuery;
+                syncingSearchBox = false;
+            }
+            else if (page == PageClipboard)
+            {
+                syncingSearchBox = true;
+                searchBox.Placeholder = "搜索剪贴板内容";
+                searchBox.AccessibleName = "搜索剪贴板历史";
+                searchBox.QueryText = clipboardSearchQuery;
+                syncingSearchBox = false;
+            }
 
-            if (page == 1)
+            tableView.Visible = page == PageUsb || page == PageProcesses || page == PageClipboard;
+            timelineView.Visible = page == PageActivity;
+
+            if (page == PageUsb)
             {
                 tableView.AccessibleName = "USB 拓扑列表";
                 tableView.SetColumns(
@@ -1405,7 +2496,7 @@ namespace PcActivityMonitor
                 );
                 tableView.SortColumn = -1;
             }
-            else if (page == 2)
+            else if (page == PageProcesses)
             {
                 tableView.AccessibleName = "后台进程列表";
                 tableView.SetColumns(
@@ -1418,26 +2509,43 @@ namespace PcActivityMonitor
                     new TableColumn { Header = "联网", Weight = 10f, MinWidth = 48, RightAlign = true, Sortable = true }
                 );
             }
+            else if (page == PageClipboard)
+            {
+                tableView.AccessibleName = "剪贴板历史列表";
+                tableView.SetColumns(
+                    new TableColumn { Header = "类型", Weight = 12f, MinWidth = 68, RightAlign = false, Sortable = false },
+                    new TableColumn { Header = "内容预览", Weight = 56f, MinWidth = 180, RightAlign = false, Sortable = false },
+                    new TableColumn { Header = "长度", Weight = 14f, MinWidth = 68, RightAlign = true, Sortable = false },
+                    new TableColumn { Header = "时间", Weight = 18f, MinWidth = 76, RightAlign = true, Sortable = false }
+                );
+                tableView.SortColumn = -1;
+            }
 
             LayoutShell();
-            Invalidate(new Rectangle(SidebarWidth, 0, Math.Max(0, Width - SidebarWidth), TopBarHeight));
+            if (page == PageHome) overviewView.PlayEntrance();
+            else if (page == PageHardware) hardwareView.PlayEntrance();
+            else if (page == PageUsb || page == PageProcesses || page == PageClipboard || page == PageActivity) leftCardHost.TriggerPulse();
+            Invalidate(new Rectangle(SidebarWidth, 0, Math.Max(0, Width - SidebarWidth), TopBarHeight + Math.Max(1, subBarRows) * SubBarHeight));
             RefreshRows(false);
         }
 
         private void RefreshRows(bool preserveScroll)
         {
-            UpdateSidebarCounts();
+            SyncSidebar();
+            if (page == PageDaily) return;
 
             updatingRows = true;
             try
             {
-                if (page == 0)
+                if (page == PageHome)
                 {
                     List<ProcessSample> topProcs = activity == null
                         ? new List<ProcessSample>()
-                        : activity.Processes.OrderByDescending(p => p.Cpu ?? -1).ThenByDescending(p => p.WorkingSet ?? 0).Take(4).ToList();
+                        : activity.Processes.OrderByDescending(p => p.Cpu ?? -1).ThenByDescending(p => p.WorkingSet ?? 0).Take(8).ToList();
 
-                    List<TimelineEntry> recent = BuildTimelineEntries(history.Take(3).ToList());
+                    List<TimelineEntry> recent = BuildTimelineEntries(history.Take(7).ToList());
+                    double netDown = hardware != null ? hardware.TotalDownloadBps : 0.0;
+                    double netUp = hardware != null ? hardware.TotalUploadBps : 0.0;
                     overviewView.UpdateData(
                         activity,
                         usb,
@@ -1446,9 +2554,17 @@ namespace PcActivityMonitor
                         cpuHistory.ToArray(),
                         diskReadHistory.ToArray(),
                         diskWriteHistory.ToArray(),
-                        timeHistory.ToArray());
+                        timeHistory.ToArray(),
+                        netDown,
+                        netUp,
+                        memHistory.ToArray(),
+                        netDownHistory.ToArray());
                 }
-                else if (page == 1)
+                else if (page == PageHardware)
+                {
+                    UpdateHardwareView();
+                }
+                else if (page == PageUsb)
                 {
                     shownPorts = usb == null ? new List<UsbPort>()
                         : usb.Ports.Where(port => !connectedOnlySwitch.Checked || port.Connected).ToList();
@@ -1472,13 +2588,13 @@ namespace PcActivityMonitor
                         tableView.SetEmptyMessage("无匹配 USB 插口", connectedOnlySwitch.Checked ? "当前没有已连接的 USB 设备" : "未检测到可读端口");
                     }
 
-                    int sel = FindSelectedIndex(count, 1);
-                    if (sel >= 0) selectionKeys[1] = RowKey(sel);
+                    int sel = FindSelectedIndex(count, PageUsb);
+                    if (sel >= 0) selectionKeys[PageUsb] = RowKey(sel);
                     tableView.SetData(count, sel, ProvideUsbCell, preserveScroll);
                 }
-                else if (page == 2)
+                else if (page == PageProcesses)
                 {
-                    string term = searchBox.QueryText.Trim();
+                    string term = processSearchQuery.Trim();
                     IEnumerable<ProcessSample> matches = activity == null
                         ? Enumerable.Empty<ProcessSample>()
                         : activity.Processes.Where(process =>
@@ -1505,12 +2621,41 @@ namespace PcActivityMonitor
                         tableView.SetEmptyMessage("没有匹配的进程", string.IsNullOrEmpty(term) ? "" : "尝试清空搜索框或更换关键词");
                     }
 
-                    int sel = FindSelectedIndex(count, 2);
+                    int sel = FindSelectedIndex(count, PageProcesses);
                     if (sel >= 0 && (userSelectedProcess || shownProcesses[sel].Cpu.HasValue))
-                        selectionKeys[2] = RowKey(sel);
+                        selectionKeys[PageProcesses] = RowKey(sel);
                     else if (!userSelectedProcess && count > 0)
                         sel = 0;
                     tableView.SetData(count, sel, ProvideProcessCell, preserveScroll);
+                }
+                else if (page == PageClipboard)
+                {
+                    string term = clipboardSearchQuery.Trim();
+                    shownClipboard = clipboardStore.GetEntries(clipboardFilter, term);
+                    int count = shownClipboard.Count;
+
+                    string cap;
+                    if (clipboardStore.Count == 0)
+                    {
+                        cap = clipboardStore.Paused ? "已暂停剪贴板记录" : "暂无剪贴板记录";
+                    }
+                    else
+                    {
+                        cap = count + " 条剪贴板记录"
+                            + (clipboardStore.Count != count ? "（全部 " + clipboardStore.Count + " 条）" : "")
+                            + (clipboardStore.Paused ? " | 已暂停" : "");
+                    }
+                    string hint = string.IsNullOrEmpty(term) ? "全局面板 " + globalClipboard.PanelShortcut : "搜索筛选：" + term;
+                    leftCardHost.SetCaption(cap, hint);
+                    tableView.SetEmptyMessage(
+                        clipboardStore.Count == 0 ? "剪贴板历史为空" : "没有匹配的剪贴板记录",
+                        clipboardStore.Paused
+                            ? "已暂停记录，关闭「暂停记录」开关即可恢复捕获"
+                            : (clipboardStore.Count == 0 ? "复制任意文本、链接或路径将自动收录于此" : "尝试切换分类或清空搜索关键词"));
+
+                    int sel = FindSelectedIndex(count, PageClipboard);
+                    if (sel >= 0) selectionKeys[PageClipboard] = RowKey(sel);
+                    tableView.SetData(count, sel, ProvideClipboardCell, preserveScroll);
                 }
                 else
                 {
@@ -1528,8 +2673,8 @@ namespace PcActivityMonitor
                     leftCardHost.SetCaption(cap, "自动持久化最近 500 条");
 
                     List<TimelineEntry> entries = BuildTimelineEntries(shownEvents);
-                    timelineView.SetEntries(entries, selectionKeys[3], preserveScroll);
-                    if (!string.IsNullOrEmpty(timelineView.SelectedId)) selectionKeys[3] = timelineView.SelectedId;
+                    timelineView.SetEntries(entries, selectionKeys[PageActivity], preserveScroll);
+                    if (!string.IsNullOrEmpty(timelineView.SelectedId)) selectionKeys[PageActivity] = timelineView.SelectedId;
                 }
             }
             finally
@@ -1537,7 +2682,10 @@ namespace PcActivityMonitor
                 updatingRows = false;
             }
 
-            ShowDetails(!preserveScroll);
+            if (page != PageHardware)
+            {
+                ShowDetails(!preserveScroll);
+            }
         }
 
         private static List<TimelineEntry> BuildTimelineEntries(List<ActivityEvent> items)
@@ -1564,14 +2712,6 @@ namespace PcActivityMonitor
                 });
             }
             return entries;
-        }
-
-        private void UpdateSidebarCounts()
-        {
-            string usbCount = usb == null ? "0" : usb.Ports.Count(p => p.Connected) + "/" + usb.Ports.Count;
-            string procCount = activity == null ? "0" : activity.Processes.Count.ToString();
-            string histCount = history.Count.ToString();
-            sidebar.SetCounts(usbCount, procCount, histCount);
         }
 
         private int FindSelectedIndex(int count, int tabIndex)
@@ -1730,6 +2870,75 @@ namespace PcActivityMonitor
             }
         }
 
+        private static void ResolveClipboardCategoryColors(string category, out Color ink, out Color fill, out Color border)
+        {
+            if (string.Equals(category, "LINK", StringComparison.OrdinalIgnoreCase))
+            {
+                ink = Theme.Accent;
+                fill = Theme.AccentFill;
+                border = Theme.AccentBorder;
+            }
+            else if (string.Equals(category, "PATH", StringComparison.OrdinalIgnoreCase))
+            {
+                ink = Theme.Amber;
+                fill = Theme.AmberFill;
+                border = Theme.AmberBorder;
+            }
+            else if (string.Equals(category, "CODE", StringComparison.OrdinalIgnoreCase))
+            {
+                ink = Theme.Emerald;
+                fill = Theme.EmeraldFill;
+                border = Theme.EmeraldBorder;
+            }
+            else
+            {
+                ink = Theme.TextSecondary;
+                fill = Theme.MutedFill;
+                border = Theme.MutedBorder;
+            }
+        }
+
+        private TableCellData ProvideClipboardCell(int row, int col)
+        {
+            ClipboardHistoryEntry entry = shownClipboard[row];
+            switch (col)
+            {
+                case 0:
+                    Color ink, fill, border;
+                    ResolveClipboardCategoryColors(entry.Category, out ink, out fill, out border);
+                    return new TableCellData
+                    {
+                        Kind = CellKind.Pill,
+                        Text = entry.CategoryLabel ?? "文本",
+                        Ink = ink,
+                        Fill = fill,
+                        Border = border
+                    };
+                case 1:
+                    string previewText = entry.Pinned ? ("[置顶] " + (entry.Preview ?? "")) : (entry.Preview ?? "");
+                    return new TableCellData
+                    {
+                        Kind = CellKind.Text,
+                        Text = previewText,
+                        Ink = entry.Pinned ? Theme.Accent : Theme.TextPrimary
+                    };
+                case 2:
+                    return new TableCellData
+                    {
+                        Kind = CellKind.MonoText,
+                        Text = entry.CharCount.ToString(CultureInfo.InvariantCulture) + " 字",
+                        Ink = Theme.TextSecondary
+                    };
+                default:
+                    return new TableCellData
+                    {
+                        Kind = CellKind.MonoText,
+                        Text = entry.CapturedAt.ToString("HH:mm:ss"),
+                        Ink = Theme.TextMuted
+                    };
+            }
+        }
+
         private IComparable ProcessSortValue(ProcessSample process)
         {
             switch (sortColumn)
@@ -1746,16 +2955,19 @@ namespace PcActivityMonitor
 
         private string RowKey(int index)
         {
-            if (page == 1 && index >= 0 && index < shownPorts.Count) return shownPorts[index].Key;
-            if (page == 2 && index >= 0 && index < shownProcesses.Count) return shownProcesses[index].Key;
-            if (page == 3 && index >= 0 && index < shownEvents.Count) return shownEvents[index].Id.ToString();
+            if (page == PageUsb && index >= 0 && index < shownPorts.Count) return shownPorts[index].Key;
+            if (page == PageProcesses && index >= 0 && index < shownProcesses.Count) return shownProcesses[index].Key;
+            if (page == PageClipboard && index >= 0 && index < shownClipboard.Count) return shownClipboard[index].Id;
+            if (page == PageActivity && index >= 0 && index < shownEvents.Count) return shownEvents[index].Id.ToString();
             return "";
         }
 
         private void ShowDetails(bool resetScroll)
         {
+            if (page == PageHardware) return;
+
             var model = new InspectorModel();
-            if (page == 0)
+            if (page == PageHome)
             {
                 UsbPort port = FindUsbPort(overviewSelectedDeviceKey);
                 if (port == null)
@@ -1768,68 +2980,34 @@ namespace PcActivityMonitor
                 }
                 FillUsbInspector(model, port);
             }
-            else if (page == 1)
+            else if (page == PageUsb)
             {
                 int index = tableView.SelectedIndex;
                 model.EmptyTitle = "USB 插口详情";
-                model.EmptyBody = "读取到的插口会显示在左侧列表，选中一行即可查看控制器路径与设备实例。";
+                model.EmptyBody = "读取到的插口会显示在左侧列表，选中一行即可查看控制器路径、设备实例与历史连接统计。";
                 if (index >= 0 && index < shownPorts.Count)
                 {
                     FillUsbInspector(model, shownPorts[index]);
                 }
             }
-            else if (page == 2)
+            else if (page == PageProcesses)
             {
                 int index = tableView.SelectedIndex;
                 model.EmptyTitle = "进程详情";
                 model.EmptyBody = "输入进程名称或 PID 可快速筛选列表，选中任意进程查看可执行路径与实时网络端点。";
                 if (index >= 0 && index < shownProcesses.Count)
                 {
-                    ProcessSample process = shownProcesses[index];
-                    if (imagePathKey != process.Key)
-                    {
-                        imagePathKey = process.Key;
-                        imagePath = ActivitySampler.ImagePath(process.Id, process.Started);
-                    }
-
-                    model.HeaderIcon = IconKind.Process;
-                    model.HeaderTitle = process.Name;
-                    model.HeaderSubtitle = "PID " + process.Id;
-                    model.BadgeText = Percent(process.Cpu) + " CPU";
-                    double cpuVal = process.Cpu ?? 0.0;
-                    Color cpuTone = Theme.PickThresholdColor(cpuVal);
-                    model.BadgeInk = cpuTone;
-                    model.BadgeFill = Theme.WithAlpha(cpuTone, 26);
-                    model.BadgeBorder = Theme.WithAlpha(cpuTone, 70);
-
-                    model.Specs.Add(new InspectorPair { Label = "工作集内存", Value = Bytes(process.WorkingSet), IsMono = true });
-                    model.Specs.Add(new InspectorPair { Label = "读取速率", Value = Rate(process.ReadRate), IsMono = true });
-                    model.Specs.Add(new InspectorPair { Label = "写入速率", Value = Rate(process.WriteRate), IsMono = true });
-                    model.Specs.Add(new InspectorPair
-                    {
-                        Label = "网络端点",
-                        Value = activity != null && activity.NetworkTables > 0 ? process.Connections.Count.ToString() : "—",
-                        IsMono = true
-                    });
-
-                    model.Blocks.Add(new InspectorCopyBlock { Label = "程序映像路径", Content = imagePath ?? "不可用", IsMono = true });
-
-                    for (int i = 0; i < process.Connections.Count; i++)
-                    {
-                        Connection conn = process.Connections[i];
-                        model.Endpoints.Add(new InspectorEndpoint
-                        {
-                            Protocol = conn.Protocol,
-                            State = conn.State,
-                            Local = conn.Local,
-                            Remote = conn.Remote
-                        });
-                    }
-                    if (process.Connections.Count == 0)
-                    {
-                        string msg = (activity != null && activity.NetworkTables == 4) ? "当前无活跃 TCP / UDP 端点" : "部分系统网络表不可读";
-                        model.Blocks.Add(new InspectorCopyBlock { Label = "网络端点", Content = msg, IsMono = false });
-                    }
+                    BuildProcessInspectorModel(model, shownProcesses[index]);
+                }
+            }
+            else if (page == PageClipboard)
+            {
+                int index = tableView.SelectedIndex;
+                model.EmptyTitle = "剪贴板详情";
+                model.EmptyBody = "选中左侧记录可查看完整内容、重新复制、置顶或删除。记录仅驻留本地内存，退出自动清空。";
+                if (index >= 0 && index < shownClipboard.Count)
+                {
+                    BuildClipboardInspectorModel(model, shownClipboard[index]);
                 }
             }
             else
@@ -1865,7 +3043,155 @@ namespace PcActivityMonitor
             inspector.SetModel(model, resetScroll);
         }
 
-        private static void FillUsbInspector(InspectorModel model, UsbPort port)
+        private void BuildProcessInspectorModel(InspectorModel model, ProcessSample process)
+        {
+            if (imagePathKey != process.Key)
+            {
+                imagePathKey = process.Key;
+                imagePath = ActivitySampler.ImagePath(process.Id, process.Started);
+            }
+
+            string resolvedPath = imagePath;
+
+            model.HeaderIcon = IconKind.Process;
+            model.HeaderTitle = process.Name;
+            model.HeaderSubtitle = "PID " + process.Id;
+            model.BadgeText = Percent(process.Cpu) + " CPU";
+            double cpuVal = process.Cpu ?? 0.0;
+            Color cpuTone = Theme.PickThresholdColor(cpuVal);
+            model.BadgeInk = cpuTone;
+            model.BadgeFill = Theme.WithAlpha(cpuTone, 26);
+            model.BadgeBorder = Theme.WithAlpha(cpuTone, 70);
+
+            model.Specs.Add(new InspectorPair { Label = "工作集内存", Value = Bytes(process.WorkingSet), IsMono = true });
+            model.Specs.Add(new InspectorPair { Label = "读取速率", Value = Rate(process.ReadRate), IsMono = true });
+            model.Specs.Add(new InspectorPair { Label = "写入速率", Value = Rate(process.WriteRate), IsMono = true });
+            model.Specs.Add(new InspectorPair
+            {
+                Label = "网络端点",
+                Value = activity != null && activity.NetworkTables > 0 ? process.Connections.Count.ToString() : "—",
+                IsMono = true
+            });
+
+            if (!string.IsNullOrEmpty(resolvedPath) && File.Exists(resolvedPath))
+            {
+                string targetPath = resolvedPath;
+                model.Actions.Add(new InspectorAction
+                {
+                    Label = "打开所在目录",
+                    Icon = IconKind.FolderOpen,
+                    IsPrimary = false,
+                    Callback = delegate
+                    {
+                        try
+                        {
+                            Process.Start("explorer.exe", "/select,\"" + targetPath + "\"");
+                            ShowToastNotification("已在资源管理器中定位", IconKind.FolderOpen, false);
+                        }
+                        catch (Exception error)
+                        {
+                            ShowToastNotification("无法打开目录：" + error.Message, IconKind.Alert, true);
+                        }
+                    }
+                });
+            }
+
+            model.Blocks.Add(new InspectorCopyBlock { Label = "程序映像路径", Content = resolvedPath ?? "不可用", IsMono = true });
+
+            for (int i = 0; i < process.Connections.Count; i++)
+            {
+                Connection conn = process.Connections[i];
+                model.Endpoints.Add(new InspectorEndpoint
+                {
+                    Protocol = conn.Protocol,
+                    State = conn.State,
+                    Local = conn.Local,
+                    Remote = conn.Remote
+                });
+            }
+            if (process.Connections.Count == 0)
+            {
+                string msg = (activity != null && activity.NetworkTables == 4) ? "当前无活跃 TCP / UDP 端点" : "部分系统网络表不可读";
+                model.Blocks.Add(new InspectorCopyBlock { Label = "网络端点", Content = msg, IsMono = false });
+            }
+        }
+
+        private void BuildClipboardInspectorModel(InspectorModel model, ClipboardHistoryEntry entry)
+        {
+            Color catInk, catFill, catBorder;
+            ResolveClipboardCategoryColors(entry.Category, out catInk, out catFill, out catBorder);
+
+            model.HeaderIcon = IconKind.Clipboard;
+            model.HeaderTitle = entry.Pinned ? ("[置顶] " + (entry.CategoryLabel ?? "文本")) : (entry.CategoryLabel ?? "文本");
+            model.HeaderSubtitle = entry.CapturedAt.ToString("yyyy-MM-dd HH:mm:ss");
+            model.BadgeText = entry.Pinned ? "已置顶" : (entry.CategoryLabel ?? "文本");
+            model.BadgeInk = entry.Pinned ? Theme.Accent : catInk;
+            model.BadgeFill = entry.Pinned ? Theme.AccentFill : catFill;
+            model.BadgeBorder = entry.Pinned ? Theme.AccentBorder : catBorder;
+
+            model.Specs.Add(new InspectorPair { Label = "类型", Value = entry.CategoryLabel ?? "文本", IsMono = false, ValueColor = catInk });
+            model.Specs.Add(new InspectorPair { Label = "字符数", Value = entry.CharCount.ToString(CultureInfo.InvariantCulture) + " 字", IsMono = true });
+            model.Specs.Add(new InspectorPair { Label = "捕获时间", Value = entry.CapturedAt.ToString("HH:mm:ss"), IsMono = true });
+            model.Specs.Add(new InspectorPair { Label = "隐私策略", Value = "本地内存暂存 | 退出自动清空", IsMono = false, ValueColor = Theme.Emerald });
+
+            string capturedId = entry.Id;
+            string capturedText = entry.Text ?? "";
+            bool wasPinned = entry.Pinned;
+
+            model.Actions.Add(new InspectorAction
+            {
+                Label = "重新复制",
+                Icon = IconKind.Copy,
+                IsPrimary = true,
+                Callback = delegate
+                {
+                    CopyClipboardEntry(capturedText);
+                }
+            });
+            model.Actions.Add(new InspectorAction
+            {
+                Label = wasPinned ? "取消置顶" : "置顶",
+                Icon = IconKind.Pin,
+                IsPrimary = false,
+                Callback = delegate
+                {
+                    if (clipboardStore.TogglePin(capturedId))
+                    {
+                        selectionKeys[PageClipboard] = capturedId;
+                        RefreshRows(true);
+                        ShowToastNotification(wasPinned ? "已取消置顶" : "已置顶该条记录", IconKind.Pin, false);
+                    }
+                }
+            });
+            model.Actions.Add(new InspectorAction
+            {
+                Label = "删除",
+                Icon = IconKind.Clear,
+                IsPrimary = false,
+                Callback = delegate
+                {
+                    if (clipboardStore.Remove(capturedId))
+                    {
+                        if (selectionKeys[PageClipboard] == capturedId) selectionKeys[PageClipboard] = null;
+                        SyncSidebar();
+                        RefreshRows(true);
+                        ShowToastNotification("已删除剪贴板记录", IconKind.Clear, false);
+                    }
+                }
+            });
+
+            bool useMonoBlock = string.Equals(entry.Category, "LINK", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(entry.Category, "PATH", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(entry.Category, "CODE", StringComparison.OrdinalIgnoreCase);
+            model.Blocks.Add(new InspectorCopyBlock
+            {
+                Label = "完整文本内容",
+                Content = capturedText,
+                IsMono = useMonoBlock
+            });
+        }
+
+        private void FillUsbInspector(InspectorModel model, UsbPort port)
         {
             bool warn = port.HasWarning || DeviceClassifier.IsSlowOrFault(port);
             model.HeaderIcon = DeviceClassifier.Classify(port);
@@ -1954,6 +3280,29 @@ namespace PcActivityMonitor
             }
             model.Specs.Add(new InspectorPair { Label = "VID : PID", Value = port.HardwareId ?? "—", IsMono = true });
 
+            UsbDeviceProfile prof = deviceProfiles.GetProfile(port);
+            if (prof != null)
+            {
+                model.Specs.Add(new InspectorPair
+                {
+                    Label = "历史连接",
+                    Value = prof.ConnectCount.ToString(CultureInfo.InvariantCulture) + " 次",
+                    IsMono = true
+                });
+                model.Specs.Add(new InspectorPair
+                {
+                    Label = "累计在线",
+                    Value = DeviceProfileStore.FormatDuration(prof.TotalConnectedSeconds),
+                    IsMono = true
+                });
+                model.Specs.Add(new InspectorPair
+                {
+                    Label = "历史最高速率",
+                    Value = string.IsNullOrEmpty(prof.BestSpeed) ? "—" : prof.BestSpeed,
+                    IsMono = true
+                });
+            }
+
             model.Blocks.Add(new InspectorCopyBlock { Label = "Windows 连接路径", Content = port.Location ?? "—", IsMono = true });
             model.Blocks.Add(new InspectorCopyBlock { Label = "设备实例 ID", Content = port.InstanceId ?? "—", IsMono = true });
         }
@@ -1994,12 +3343,33 @@ namespace PcActivityMonitor
             Icon iconToDispose = null;
             if (disposing)
             {
+                if (displaySettingsSubscribed)
+                {
+                    try { SystemEvents.DisplaySettingsChanged -= OnDisplaySettingsChanged; } catch (Exception) { }
+                    displaySettingsSubscribed = false;
+                }
+                if (_clipboardListening && IsHandleCreated)
+                {
+                    try
+                    {
+                        RemoveClipboardFormatListener(Handle);
+                    }
+                    catch (Exception) { }
+                    _clipboardListening = false;
+                }
+
+                DisposeMiniHud();
+
                 if (drawerAnimator != null)
                 {
                     AnimationScheduler.Unregister(drawerAnimator);
                     drawerAnimator.SnapClosed();
                 }
                 timer.Dispose();
+                keepAwake.Changed -= UpdateAwakeStatus;
+                keepAwake.Dispose();
+                if (globalClipboard != null) globalClipboard.Dispose();
+                dailyTracker.Dispose();
                 deviceChangeTimer.Dispose();
                 eventSaveTimer.Dispose();
 
@@ -2048,6 +3418,12 @@ namespace PcActivityMonitor
 
         [DllImport("user32.dll")]
         private static extern uint GetDpiForWindow(IntPtr hwnd);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        private static extern bool AddClipboardFormatListener(IntPtr hwnd);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        private static extern bool RemoveClipboardFormatListener(IntPtr hwnd);
 
         private sealed class DrawerSlideAnimator : IAnimatable
         {
@@ -2118,13 +3494,16 @@ namespace PcActivityMonitor
             }
         }
 
-        private sealed class CardFramePanel : Panel
+        private sealed class CardFramePanel : Panel, IAnimatable
         {
             private static int CaptionHeight { get { return Theme.S(36); } }
             private string _caption = "";
             private string _hint = "";
             private Control _childA;
             private Control _childB;
+            private readonly PointerSpotlightTracker _spotlight = new PointerSpotlightTracker();
+            private readonly GridBeamField _gridBeam = new GridBeamField();
+            private float _beamPaintAccum;
             private readonly EventHandler _themeHandler;
 
             public CardFramePanel()
@@ -2132,6 +3511,7 @@ namespace PcActivityMonitor
                 SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint |
                     ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
                 BackColor = Theme.CardSurface;
+                AnimationScheduler.Register(this);
                 _themeHandler = delegate
                 {
                     BackColor = Theme.CardSurface;
@@ -2139,6 +3519,48 @@ namespace PcActivityMonitor
                     Invalidate();
                 };
                 Theme.ThemeChanged += _themeHandler;
+            }
+
+            public void TriggerPulse()
+            {
+                if (IsDisposed) return;
+                _gridBeam.TriggerBurst(1.25f);
+                AnimationScheduler.Wake();
+                Invalidate(new Rectangle(0, 0, Width, CaptionHeight + Theme.S(4)));
+            }
+
+            public bool Advance(float dt)
+            {
+                if (!Visible || IsDisposed) return false;
+                _gridBeam.Step(dt);
+                bool sp = _spotlight.Step(dt);
+                if (sp || _gridBeam.BurstStrength > 0.05f)
+                {
+                    _beamPaintAccum = 0f;
+                    Invalidate(new Rectangle(0, 0, Width, CaptionHeight + Theme.S(4)));
+                }
+                else
+                {
+                    _beamPaintAccum += dt;
+                    if (_beamPaintAccum >= 0.042f)
+                    {
+                        _beamPaintAccum = 0f;
+                        Invalidate(new Rectangle(0, 0, Width, CaptionHeight + Theme.S(4)));
+                    }
+                }
+                return true;
+            }
+
+            protected override void OnMouseMove(MouseEventArgs e)
+            {
+                _spotlight.OnMove(e.Location);
+                base.OnMouseMove(e);
+            }
+
+            protected override void OnMouseLeave(EventArgs e)
+            {
+                _spotlight.OnLeave();
+                base.OnMouseLeave(e);
             }
 
             public void AddContentControls(Control a, Control b)
@@ -2183,12 +3605,15 @@ namespace PcActivityMonitor
                 Graphics g = e.Graphics;
                 g.SmoothingMode = SmoothingMode.AntiAlias;
 
-                Theme.DrawRoundedCard(g, ClientRectangle, Theme.Sf(12f), Theme.CardSurface, Theme.Hairline, true);
+                LatticeChrome.DrawLatticeCard(g, ClientRectangle, Theme.CardSurface, Theme.Hairline,
+                    _spotlight, Theme.Accent, false, true, 4f);
 
                 using (var pen = new Pen(Theme.Hairline, 1f))
                 {
                     g.DrawLine(pen, 1, CaptionHeight - 1, Width - 2, CaptionHeight - 1);
                 }
+                _gridBeam.DrawBeamsOnLines(g, new RectangleF(0f, CaptionHeight - Theme.Sf(6f), Width, Theme.Sf(12f)),
+                    new float[] { CaptionHeight - 1f }, null, Theme.IsDark ? 0.85f : 0.65f);
 
                 int padX = Theme.S(16);
                 int hintW = string.IsNullOrEmpty(_hint) ? 0
@@ -2209,7 +3634,11 @@ namespace PcActivityMonitor
 
             protected override void Dispose(bool disposing)
             {
-                if (disposing) Theme.ThemeChanged -= _themeHandler;
+                if (disposing)
+                {
+                    AnimationScheduler.Unregister(this);
+                    Theme.ThemeChanged -= _themeHandler;
+                }
                 base.Dispose(disposing);
             }
         }
