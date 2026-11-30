@@ -1,8 +1,10 @@
 using System;
 using System.Collections.Generic;
 using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Globalization;
 using System.Linq;
-using System.Text;
+using System.Runtime.InteropServices;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 
@@ -10,30 +12,114 @@ namespace PcActivityMonitor
 {
     internal sealed class MonitorWindow : Form
     {
-        private static readonly Color Canvas = Color.FromArgb(20, 29, 40);
-        private static readonly Color Surface = Color.FromArgb(27, 39, 53);
-        private static readonly Color Rule = Color.FromArgb(49, 67, 84);
-        private static readonly Color Ink = Color.FromArgb(233, 244, 250);
-        private static readonly Color Muted = Color.FromArgb(170, 192, 207);
-        private static readonly Color Accent = Color.FromArgb(125, 224, 229);
-        private static readonly Color Warning = Color.FromArgb(255, 184, 136);
+        private const int HistoryCapacity = 40;
+        private const int WM_DEVICECHANGE = 0x0219;
+        private const int WM_DPICHANGED = 0x02E0;
+        private const int DBT_DEVNODES_CHANGED = 0x0007;
+        private const int DBT_DEVICEARRIVAL = 0x8000;
+        private const int DBT_DEVICEREMOVECOMPLETE = 0x8004;
+        private const uint SWP_NOZORDER = 0x0004;
+        private const uint SWP_NOACTIVATE = 0x0010;
+
+        private static int SidebarWidth { get { return Theme.S(224); } }
+        private static int TopBarHeight { get { return Theme.S(48); } }
+        private static int StagePad { get { return Theme.S(16); } }
+        private static int SectionGap { get { return Theme.S(12); } }
 
         private readonly Timer timer = new Timer { Interval = 1500 };
-        private readonly Label status = LabelText("等待采集", 9, Muted);
-        private readonly Label cpuValue = LabelText("—", 18, Ink);
-        private readonly Label memoryValue = LabelText("—", 18, Ink);
-        private readonly Label diskValue = LabelText("—", 13, Ink);
-        private readonly Label socketsValue = LabelText("—", 18, Ink);
-        private readonly Label detailTitle = LabelText("USB 插口详情", 12, Ink);
-        private readonly Label tableCaption = LabelText("正在读取设备…", 9, Muted);
-        private readonly Button pauseButton = ActionButton("暂停");
-        private readonly TextBox query = new TextBox();
-        private readonly Label queryLabel = LabelText("搜索进程", 9, Muted);
-        private readonly CheckBox connectedOnly = new CheckBox { Text = "仅显示已连接", AutoSize = true };
-        private readonly DataGridView table = new DataGridView();
-        private readonly TextBox detail = new TextBox();
-        private readonly Button[] pageButtons = { ActionButton("USB 插口"), ActionButton("后台进程"), ActionButton("活动记录") };
-        private readonly Panel tools = new Panel();
+        private readonly Timer deviceChangeTimer = new Timer { Interval = 250 };
+        private readonly Timer eventSaveTimer = new Timer { Interval = 5000 };
+
+        // Meso 2-pane layout controls
+        private readonly MesoSidebar sidebar = new MesoSidebar();
+        private readonly SpatialOverviewView overviewView = new SpatialOverviewView();
+
+        // Top bar controls
+        private readonly ActionButtonControl themeButton = new ActionButtonControl
+        {
+            Variant = ActionButtonControl.ButtonVariant.Subtle
+        };
+        private readonly ActionButtonControl exportButton = new ActionButtonControl
+        {
+            Text = "导出",
+            Icon = IconKind.Export,
+            Variant = ActionButtonControl.ButtonVariant.Secondary
+        };
+        private readonly ActionButtonControl refreshButton = new ActionButtonControl
+        {
+            Text = "立即刷新",
+            Icon = IconKind.Refresh,
+            Variant = ActionButtonControl.ButtonVariant.Secondary
+        };
+        private readonly ActionButtonControl pauseButton = new ActionButtonControl
+        {
+            Text = "暂停",
+            Icon = IconKind.Pause,
+            Variant = ActionButtonControl.ButtonVariant.Secondary
+        };
+
+        // Contextual page toolbar controls (shown in top bar per active tab)
+        private readonly AnimatedSwitchControl connectedOnlySwitch = new AnimatedSwitchControl
+        {
+            Text = "仅显示已连接"
+        };
+        private readonly SearchBoxControl searchBox = new SearchBoxControl
+        {
+            Placeholder = "搜索进程或 PID",
+            ShortcutHint = "Ctrl+F"
+        };
+        private readonly ActionButtonControl filterAllButton = new ActionButtonControl
+        {
+            Text = "全部",
+            Variant = ActionButtonControl.ButtonVariant.Subtle,
+            ActiveToggle = true
+        };
+        private readonly ActionButtonControl filterUsbButton = new ActionButtonControl
+        {
+            Text = "USB",
+            Variant = ActionButtonControl.ButtonVariant.Subtle
+        };
+        private readonly ActionButtonControl filterProcButton = new ActionButtonControl
+        {
+            Text = "进程",
+            Variant = ActionButtonControl.ButtonVariant.Subtle
+        };
+        private readonly ActionButtonControl clearHistoryButton = new ActionButtonControl
+        {
+            Text = "清空",
+            Icon = IconKind.Clear,
+            Variant = ActionButtonControl.ButtonVariant.Secondary
+        };
+
+        // Pages 1..3 main views
+        private readonly CardFramePanel leftCardHost = new CardFramePanel();
+        private readonly MonitorTableView tableView = new MonitorTableView();
+        private readonly ActivityTimelineView timelineView = new ActivityTimelineView();
+        private readonly InspectorPanelControl inspector = new InspectorPanelControl();
+        private readonly ToastOverlayControl _toast = new ToastOverlayControl();
+        private readonly DrawerSlideAnimator drawerAnimator;
+        private readonly List<string> pendingHotplugBeamKeys = new List<string>();
+
+        // System tray controls
+        private readonly bool trayEnabled;
+        private NotifyIcon trayIcon;
+        private ContextMenuStrip trayMenu;
+        private ToolStripMenuItem trayPauseMenuItem;
+        private ToolStripMenuItem trayMinimizeMenuItem;
+        private Icon trayIconGraphic;
+        private bool minimizeToTray;
+        private DateTime lastBalloonUtc = DateTime.MinValue;
+        private string lastTrayText = "电脑活动监控";
+
+        // Telemetry history ring buffers
+        private readonly List<double> cpuHistory = new List<double>();
+        private readonly List<double> memHistory = new List<double>();
+        private readonly List<double> diskReadHistory = new List<double>();
+        private readonly List<double> diskWriteHistory = new List<double>();
+        private readonly List<double> socketHistory = new List<double>();
+        private readonly List<string> timeHistory = new List<string>();
+
+        // State & snapshots
         private readonly List<ActivityEvent> history = new List<ActivityEvent>();
         private ActivitySampler sampler = new ActivitySampler();
         private ActivitySnapshot activity;
@@ -43,174 +129,916 @@ namespace PcActivityMonitor
         private List<ActivityEvent> shownEvents = new List<ActivityEvent>();
         private Dictionary<string, UsbPort> oldUsb;
         private Dictionary<int, ProcessSample> oldProcesses;
-        private readonly string[] selectionKeys = new string[3];
+        private readonly string[] selectionKeys = new string[4];
+        private string overviewSelectedDeviceKey;
         private string imagePathKey, imagePath;
         private string activityError, usbError;
+        private string activityFilter = "ALL";
         private int page, sortColumn = 2, revision;
-        private bool sortDescending = true, updatingRows, running, paused, usbDirty = true;
-        private DateTime nextUsbScan;
+        private bool sortDescending = true, updatingRows, running, paused, usbDirty = true, userSelectedProcess, selectFirstDeviceOnLoad;
+        private bool pendingForceRefresh, pendingAutoUsbRescan, eventsDirty, eventLogLoadFailed;
+        private DateTime nextUsbScan, usbDebounceDueUtc = DateTime.MinValue;
+        private Icon appIcon;
 
-        public MonitorWindow()
+        public MonitorWindow() : this(0, null, false, false)
         {
+        }
+
+        public MonitorWindow(int initialTab, Size? initialSize, bool selectFirstDevice)
+            : this(initialTab, initialSize, selectFirstDevice, false)
+        {
+        }
+
+        public MonitorWindow(int initialTab, Size? initialSize, bool selectFirstDevice, bool disableTray)
+        {
+            selectFirstDeviceOnLoad = selectFirstDevice;
+            trayEnabled = !disableTray;
+            drawerAnimator = new DrawerSlideAnimator(this);
+            AnimationScheduler.Register(drawerAnimator);
+
             Text = "电脑活动监控";
+            appIcon = NativeChrome.CreateAppIcon();
+            Icon = appIcon;
             StartPosition = FormStartPosition.CenterScreen;
-            ClientSize = new Size(1190, 740);
-            MinimumSize = new Size(900, 560);
-            BackColor = Canvas;
-            ForeColor = Ink;
-            Font = new Font("Microsoft YaHei UI", 9);
-            AutoScaleMode = AutoScaleMode.Dpi;
+            AutoScaleMode = AutoScaleMode.None;
+            MinimumSize = Theme.SSize(960, 620);
+            ClientSize = initialSize.HasValue
+                ? new Size(Math.Max(MinimumSize.Width, Theme.S(initialSize.Value.Width)), Math.Max(MinimumSize.Height, Theme.S(initialSize.Value.Height)))
+                : Theme.SSize(1320, 820);
+            BackColor = Theme.Canvas;
+            ForeColor = Theme.TextPrimary;
+            Font = Theme.FontBody;
+            KeyPreview = true;
+            SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint, true);
 
-            var root = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(22, 16, 22, 12),
-                ColumnCount = 1, RowCount = 4, BackColor = Canvas };
-            root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 62));
-            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 76));
-            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 51));
-            root.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-            Controls.Add(root);
+            // Restore persisted timeline history before initial render
+            List<ActivityEvent> restored = EventLogStore.Load(out eventLogLoadFailed);
+            if (restored.Count > 0)
+            {
+                history.AddRange(restored);
+            }
 
-            var header = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 2, Margin = Padding.Empty };
-            header.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-            header.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-            header.RowStyles.Add(new RowStyle(SizeType.Absolute, 34));
-            header.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-            var title = LabelText("电脑活动监控", 21, Ink);
-            title.AccessibleName = "电脑活动监控";
-            header.Controls.Add(title, 0, 0);
-            header.Controls.Add(status, 0, 1);
-            var controls = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, WrapContents = false,
-                FlowDirection = FlowDirection.RightToLeft, Padding = new Padding(0, 2, 0, 0), Margin = Padding.Empty };
-            var refresh = ActionButton("立即刷新");
-            refresh.Click += async (sender, e) =>
+            UpdateControlMetrics();
+
+            themeButton.Click += delegate
+            {
+                Theme.ApplyMode(!Theme.IsDark);
+                BackColor = Theme.Canvas;
+                ForeColor = Theme.TextPrimary;
+                UpdateThemeButtonLabel();
+                LayoutShell();
+                NativeChrome.Apply(this, Theme.IsDark);
+                Invalidate(true);
+            };
+            exportButton.Click += delegate
+            {
+                ExportDiagnosticReportInteractive();
+            };
+            refreshButton.Click += async delegate
             {
                 usbDirty = true;
                 await Tick(true);
             };
-            pauseButton.Click += async (sender, e) =>
+            pauseButton.Click += async delegate
             {
                 SetPaused(!paused);
                 if (!paused) await Tick();
             };
-            controls.Controls.Add(pauseButton);
-            controls.Controls.Add(refresh);
-            header.Controls.Add(controls, 1, 0);
-            header.SetRowSpan(controls, 2);
-            root.Controls.Add(header, 0, 0);
 
-            var metrics = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 4, RowCount = 1,
-                BackColor = Rule, Padding = new Padding(1), Margin = new Padding(0, 4, 0, 3) };
-            foreach (int width in new[] { 21, 21, 33, 25 }) metrics.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, width));
-            metrics.Controls.Add(Meter("CPU", cpuValue), 0, 0);
-            metrics.Controls.Add(Meter("内存", memoryValue), 1, 0);
-            metrics.Controls.Add(Meter("整机磁盘吞吐  读 / 写", diskValue), 2, 0);
-            metrics.Controls.Add(Meter("TCP / UDP 端点", socketsValue), 3, 0);
-            root.Controls.Add(metrics, 0, 1);
-
-            var nav = new Panel { Dock = DockStyle.Fill, Margin = new Padding(0, 5, 0, 3) };
-            var tabs = new FlowLayoutPanel { Dock = DockStyle.Left, AutoSize = true, WrapContents = false,
-                Margin = Padding.Empty, Padding = new Padding(0, 3, 0, 0) };
-            for (int i = 0; i < pageButtons.Length; i++)
+            sidebar.PageSelected += delegate(object sender, int tabIndex)
             {
-                int index = i;
-                pageButtons[i].Width = 99;
-                pageButtons[i].Click += (sender, e) => SwitchPage(index);
-                tabs.Controls.Add(pageButtons[i]);
+                if (tabIndex != 0) overviewSelectedDeviceKey = null;
+                sidebar.SelectedDeviceKey = overviewSelectedDeviceKey;
+                overviewView.SelectedDeviceKey = overviewSelectedDeviceKey;
+                SwitchPage(tabIndex);
+            };
+            sidebar.PcSelected += delegate
+            {
+                if (page != 0)
+                {
+                    overviewSelectedDeviceKey = null;
+                    sidebar.SelectedDeviceKey = null;
+                    overviewView.SelectedDeviceKey = null;
+                    drawerAnimator.SnapClosed();
+                    SwitchPage(0);
+                }
+                else
+                {
+                    CloseHomeDrawer(false);
+                }
+            };
+            sidebar.DeviceSelected += delegate(object sender, string portKey)
+            {
+                SelectOverviewDevice(portKey);
+            };
+
+            overviewView.DeviceClicked += delegate(object sender, UsbPort port)
+            {
+                if (port == null) return;
+                if (overviewSelectedDeviceKey == port.Key)
+                {
+                    ClearOverviewSelection();
+                }
+                else
+                {
+                    SelectOverviewDevice(port.Key);
+                }
+            };
+            overviewView.PcClicked += delegate
+            {
+                ClearOverviewSelection();
+            };
+            overviewView.OpenUsbRequested += delegate
+            {
+                overviewSelectedDeviceKey = null;
+                SwitchPage(1);
+            };
+            overviewView.OpenProcessesRequested += delegate
+            {
+                overviewSelectedDeviceKey = null;
+                SwitchPage(2);
+            };
+            overviewView.OpenActivityRequested += delegate
+            {
+                overviewSelectedDeviceKey = null;
+                SwitchPage(3);
+            };
+            overviewView.ProcessClicked += delegate(object sender, string processKey)
+            {
+                overviewSelectedDeviceKey = null;
+                userSelectedProcess = true;
+                selectionKeys[2] = processKey;
+                SwitchPage(2);
+            };
+
+            inspector.CloseRequested += delegate
+            {
+                CloseHomeDrawer(false);
+            };
+            inspector.CopiedFeedback += delegate(object sender, string label)
+            {
+                string itemLabel = string.IsNullOrEmpty(label) ? "内容" : label;
+                ShowToastNotification("已复制 " + itemLabel, IconKind.Check, false);
+            };
+
+            connectedOnlySwitch.CheckedChanged += delegate { RefreshRows(false); };
+            searchBox.QueryChanged += delegate { RefreshRows(false); };
+
+            filterAllButton.Click += delegate { SetActivityFilter("ALL"); };
+            filterUsbButton.Click += delegate { SetActivityFilter("USB"); };
+            filterProcButton.Click += delegate { SetActivityFilter("PROC"); };
+            clearHistoryButton.Click += delegate
+            {
+                history.Clear();
+                selectionKeys[3] = null;
+                eventLogLoadFailed = false;
+                eventsDirty = true;
+                SaveEventLogIfNeeded();
+                RefreshRows(false);
+            };
+
+            tableView.SelectedIndexChanged += delegate
+            {
+                if (updatingRows || tableView.SelectedIndex < 0) return;
+                if (page == 2) userSelectedProcess = true;
+                selectionKeys[page] = RowKey(tableView.SelectedIndex);
+                ShowDetails(true);
+            };
+            tableView.HeaderClicked += delegate(object sender, int col)
+            {
+                if (page != 2) return;
+                sortDescending = sortColumn == col ? !sortDescending : col != 0;
+                sortColumn = col;
+                RefreshRows(true);
+            };
+            timelineView.SelectedEntryChanged += delegate
+            {
+                if (updatingRows || string.IsNullOrEmpty(timelineView.SelectedId)) return;
+                selectionKeys[3] = timelineView.SelectedId;
+                ShowDetails(true);
+            };
+
+            leftCardHost.AccessibleName = "主数据容器";
+            leftCardHost.AddContentControls(tableView, timelineView);
+
+            _toast.Visible = false;
+            _toast.SizeChanged += delegate
+            {
+                PositionToast();
+            };
+
+            Controls.Add(sidebar);
+            Controls.Add(themeButton);
+            Controls.Add(exportButton);
+            Controls.Add(refreshButton);
+            Controls.Add(pauseButton);
+            Controls.Add(connectedOnlySwitch);
+            Controls.Add(searchBox);
+            Controls.Add(filterAllButton);
+            Controls.Add(filterUsbButton);
+            Controls.Add(filterProcButton);
+            Controls.Add(clearHistoryButton);
+            Controls.Add(overviewView);
+            Controls.Add(leftCardHost);
+            Controls.Add(inspector);
+            Controls.Add(_toast);
+
+            inspector.BringToFront();
+            _toast.BringToFront();
+
+            if (trayEnabled)
+            {
+                InitializeTray();
             }
-            tools.Dock = DockStyle.Right;
-            tools.Width = 248;
-            query.BackColor = Surface;
-            query.ForeColor = Ink;
-            query.BorderStyle = BorderStyle.FixedSingle;
-            queryLabel.Dock = DockStyle.None;
-            queryLabel.Bounds = new Rectangle(0, 10, 70, 23);
-            query.Location = new Point(70, 8);
-            query.Width = tools.Width - 70;
-            query.AccessibleName = "搜索进程名称或 PID";
-            query.TextChanged += (sender, e) => RefreshRows();
-            connectedOnly.Location = new Point(125, 12);
-            connectedOnly.CheckedChanged += (sender, e) => RefreshRows();
-            tools.Controls.Add(connectedOnly);
-            tools.Controls.Add(queryLabel);
-            tools.Controls.Add(query);
-            nav.Controls.Add(tools);
-            nav.Controls.Add(tabs);
-            root.Controls.Add(nav, 0, 2);
 
-            var body = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1, Margin = Padding.Empty,
-                BackColor = Rule, Padding = new Padding(1) };
-            body.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-            body.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 315));
-            var listArea = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2,
-                BackColor = Surface, Margin = new Padding(0, 0, 1, 0) };
-            listArea.RowStyles.Add(new RowStyle(SizeType.Absolute, 35));
-            listArea.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-            tableCaption.Padding = new Padding(11, 7, 5, 0);
-            listArea.Controls.Add(tableCaption, 0, 0);
-            listArea.Controls.Add(table, 0, 1);
-            ConfigureGrid();
-            body.Controls.Add(listArea, 0, 0);
-            var details = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2,
-                BackColor = Surface, Margin = Padding.Empty, Padding = new Padding(15, 10, 15, 12) };
-            details.RowStyles.Add(new RowStyle(SizeType.Absolute, 33));
-            details.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-            details.Controls.Add(detailTitle, 0, 0);
-            detail.Dock = DockStyle.Fill;
-            detail.Multiline = true;
-            detail.ReadOnly = true;
-            detail.BorderStyle = BorderStyle.None;
-            detail.BackColor = Surface;
-            detail.ForeColor = Muted;
-            detail.Font = new Font("Microsoft YaHei UI", 9.5f);
-            detail.ScrollBars = ScrollBars.Vertical;
-            detail.AccessibleName = "选中项详情";
-            details.Controls.Add(detail, 0, 1);
-            body.Controls.Add(details, 1, 0);
-            root.Controls.Add(body, 0, 3);
+            int clampedTab = initialTab < 0 ? 0 : (initialTab > 3 ? 3 : initialTab);
+            SwitchPage(clampedTab);
+            LayoutShell();
 
-            SwitchPage(0);
-            timer.Tick += async (sender, e) => await Tick();
-            Shown += async (sender, e) => { timer.Start(); await Tick(); };
-            FormClosed += (sender, e) => timer.Dispose();
+            timer.Tick += async delegate { await Tick(); };
+            deviceChangeTimer.Tick += async delegate
+            {
+                deviceChangeTimer.Stop();
+                if (IsDisposed || paused || !pendingAutoUsbRescan)
+                {
+                    pendingAutoUsbRescan = false;
+                    return;
+                }
+                int waitMs = (int)Math.Ceiling((usbDebounceDueUtc - DateTime.UtcNow).TotalMilliseconds);
+                if (waitMs > 15)
+                {
+                    deviceChangeTimer.Interval = waitMs;
+                    deviceChangeTimer.Start();
+                    return;
+                }
+                if (running)
+                {
+                    return;
+                }
+                pendingAutoUsbRescan = false;
+                usbDirty = true;
+                await Tick(false);
+            };
+            eventSaveTimer.Tick += delegate
+            {
+                eventSaveTimer.Stop();
+                SaveEventLogIfNeeded();
+            };
+
+            Shown += async delegate
+            {
+                NativeChrome.Apply(this, Theme.IsDark);
+                timer.Start();
+                await Tick();
+            };
+            FormClosing += delegate
+            {
+                eventSaveTimer.Stop();
+                SaveEventLogIfNeeded();
+            };
+            FormClosed += delegate
+            {
+                timer.Stop();
+                deviceChangeTimer.Stop();
+                eventSaveTimer.Stop();
+                if (drawerAnimator != null)
+                {
+                    drawerAnimator.SnapClosed();
+                }
+                if (trayIcon != null)
+                {
+                    trayIcon.Visible = false;
+                }
+            };
+        }
+
+        private void InitializeTray()
+        {
+            trayMenu = new ContextMenuStrip();
+
+            var showItem = new ToolStripMenuItem("显示主窗口");
+            showItem.Click += delegate { RestoreFromTray(); };
+
+            var exportItem = new ToolStripMenuItem("导出诊断报告 (JSON)");
+            exportItem.Click += delegate
+            {
+                RestoreFromTray();
+                ExportDiagnosticReportInteractive();
+            };
+
+            trayPauseMenuItem = new ToolStripMenuItem("暂停 / 继续监控");
+            trayPauseMenuItem.Checked = paused;
+            trayPauseMenuItem.Click += async delegate
+            {
+                SetPaused(!paused);
+                if (!paused) await Tick();
+            };
+
+            trayMinimizeMenuItem = new ToolStripMenuItem("最小化时隐藏到托盘");
+            trayMinimizeMenuItem.CheckOnClick = true;
+            trayMinimizeMenuItem.Checked = false;
+            trayMinimizeMenuItem.CheckedChanged += delegate
+            {
+                minimizeToTray = trayMinimizeMenuItem.Checked;
+            };
+
+            var exitItem = new ToolStripMenuItem("退出");
+            exitItem.Click += delegate { Close(); };
+
+            trayMenu.Items.Add(showItem);
+            trayMenu.Items.Add(exportItem);
+            trayMenu.Items.Add(trayPauseMenuItem);
+            trayMenu.Items.Add(new ToolStripSeparator());
+            trayMenu.Items.Add(trayMinimizeMenuItem);
+            trayMenu.Items.Add(new ToolStripSeparator());
+            trayMenu.Items.Add(exitItem);
+
+            trayIconGraphic = NativeChrome.CreateAppIcon();
+            trayIcon = new NotifyIcon
+            {
+                Icon = trayIconGraphic,
+                Text = lastTrayText,
+                ContextMenuStrip = trayMenu,
+                Visible = true
+            };
+            trayIcon.DoubleClick += delegate { RestoreFromTray(); };
+            trayIcon.BalloonTipClicked += delegate { RestoreFromTray(); };
+        }
+
+        private void RestoreFromTray()
+        {
+            if (IsDisposed) return;
+            ShowInTaskbar = true;
+            if (!Visible) Show();
+            if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
+            Activate();
+        }
+
+        private void TryShowBalloonTip(string title, string message, ToolTipIcon icon)
+        {
+            if (!trayEnabled || trayIcon == null || IsDisposed) return;
+            DateTime nowUtc = DateTime.UtcNow;
+            if ((nowUtc - lastBalloonUtc).TotalSeconds < 15.0) return;
+            lastBalloonUtc = nowUtc;
+            try
+            {
+                trayIcon.ShowBalloonTip(4000, title, message, icon);
+            }
+            catch (Exception) { }
+        }
+
+        private void UpdateControlMetrics()
+        {
+            UpdateThemeButtonLabel();
+            exportButton.Size = new Size(exportButton.PreferredWidth(78), Theme.S(30));
+            refreshButton.Size = new Size(refreshButton.PreferredWidth(88), Theme.S(30));
+            pauseButton.Size = new Size(pauseButton.PreferredWidth(76), Theme.S(30));
+            filterAllButton.Size = Theme.SSize(48, 28);
+            filterUsbButton.Size = Theme.SSize(48, 28);
+            filterProcButton.Size = Theme.SSize(48, 28);
+            clearHistoryButton.Size = new Size(clearHistoryButton.PreferredWidth(66), Theme.S(28));
+        }
+
+        private void UpdateThemeButtonLabel()
+        {
+            themeButton.Icon = Theme.IsDark ? IconKind.Sun : IconKind.Moon;
+            themeButton.Text = Theme.IsDark ? "浅色" : "深色";
+            themeButton.Size = new Size(themeButton.PreferredWidth(68), Theme.S(30));
+        }
+
+        private void ExportDiagnosticReportInteractive()
+        {
+            if (IsDisposed) return;
+            using (var dialog = new SaveFileDialog())
+            {
+                dialog.Title = "导出诊断报告";
+                dialog.Filter = "JSON 诊断报告 (*.json)|*.json|所有文件 (*.*)|*.*";
+                dialog.DefaultExt = "json";
+                dialog.AddExtension = true;
+                dialog.OverwritePrompt = true;
+                dialog.FileName = "pc-diagnostics-" + DateTime.Now.ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture) + ".json";
+
+                if (dialog.ShowDialog(this) != DialogResult.OK) return;
+
+                try
+                {
+                    DiagnosticExporter.WriteReport(dialog.FileName, activity, usb, history);
+                    exportButton.TriggerSuccessMorph("已导出");
+                    ShowToastNotification("已导出诊断报告", IconKind.Check, false);
+                }
+                catch (Exception error)
+                {
+                    MessageBox.Show(this, "导出诊断报告失败：" + error.Message, "电脑活动监控",
+                        MessageBoxButtons.OK, MessageBoxIcon.Error);
+                }
+            }
+        }
+
+        private void SaveEventLogIfNeeded()
+        {
+            if (!eventsDirty || eventLogLoadFailed) return;
+            if (EventLogStore.Save(history))
+            {
+                eventsDirty = false;
+            }
+        }
+
+        private int GetHomeDrawerTargetWidth()
+        {
+            return ClientSize.Width < Theme.S(1120) ? Theme.S(286) : Theme.S(324);
+        }
+
+        private void SelectOverviewDevice(string portKey)
+        {
+            if (string.IsNullOrEmpty(portKey)) return;
+            if (FindUsbPort(portKey) == null) return;
+
+            overviewSelectedDeviceKey = portKey;
+            selectionKeys[1] = portKey;
+            sidebar.SelectedDeviceKey = portKey;
+            overviewView.SelectedDeviceKey = portKey;
+            if (page != 0)
+            {
+                SwitchPage(0);
+            }
+            else
+            {
+                ShowDetails(true);
+                drawerAnimator.OpenAnimated();
+                ApplyHomeDrawerFrame(false);
+            }
+        }
+
+        private void ClearOverviewSelection()
+        {
+            CloseHomeDrawer(false);
+        }
+
+        private void CloseHomeDrawer(bool immediate)
+        {
+            if (drawerAnimator == null || overviewView == null || inspector == null) return;
+            bool hadSelection = !string.IsNullOrEmpty(overviewSelectedDeviceKey);
+            bool drawerVisibleOrMoving = drawerAnimator.ShouldShowDrawer || (page == 0 && inspector.Visible);
+            if (!hadSelection && !drawerVisibleOrMoving) return;
+
+            overviewSelectedDeviceKey = null;
+            sidebar.SelectedDeviceKey = null;
+            overviewView.SelectedDeviceKey = null;
+
+            if (page != 0)
+            {
+                drawerAnimator.SnapClosed();
+                return;
+            }
+
+            if (immediate)
+            {
+                drawerAnimator.SnapClosed();
+                ApplyHomeDrawerFrame(true);
+            }
+            else
+            {
+                drawerAnimator.CloseAnimated();
+                ApplyHomeDrawerFrame(!drawerAnimator.IsActive);
+            }
+        }
+
+        private void SnapDrawerToTargetIfAnimating()
+        {
+            if (drawerAnimator == null || !drawerAnimator.IsActive) return;
+            if (drawerAnimator.IsTargetOpen && page == 0 && !string.IsNullOrEmpty(overviewSelectedDeviceKey) && FindUsbPort(overviewSelectedDeviceKey) != null)
+            {
+                drawerAnimator.SnapOpen();
+            }
+            else
+            {
+                drawerAnimator.SnapClosed();
+                if (page == 0)
+                {
+                    if (inspector.Visible) inspector.Visible = false;
+                    if (string.IsNullOrEmpty(overviewSelectedDeviceKey))
+                    {
+                        inspector.SetModel(null, true);
+                    }
+                }
+            }
+        }
+
+        private void ApplyHomeDrawerFrame(bool settledClosed)
+        {
+            if (IsDisposed || page != 0 || drawerAnimator == null || overviewView == null || inspector == null || leftCardHost == null) return;
+
+            if (settledClosed)
+            {
+                if (inspector.Visible) inspector.Visible = false;
+                if (string.IsNullOrEmpty(overviewSelectedDeviceKey))
+                {
+                    inspector.SetModel(null, true);
+                }
+            }
+
+            if (ClientSize.Width <= 0 || ClientSize.Height <= 0) return;
+
+            int w = ClientSize.Width;
+            int h = ClientSize.Height;
+            int stageX = SidebarWidth;
+            int stageY = TopBarHeight;
+            int stageW = Math.Max(Theme.S(300), w - stageX);
+            int stageH = Math.Max(Theme.S(200), h - stageY);
+
+            if (drawerAnimator.IsTargetOpen && (string.IsNullOrEmpty(overviewSelectedDeviceKey) || FindUsbPort(overviewSelectedDeviceKey) == null))
+            {
+                drawerAnimator.SnapClosed();
+                settledClosed = true;
+            }
+
+            bool showDrawer = !settledClosed && drawerAnimator.ShouldShowDrawer;
+
+            SuspendLayout();
+            try
+            {
+                inspector.ShowCloseButton = true;
+                if (leftCardHost.Visible) leftCardHost.Visible = false;
+                if (!overviewView.Visible) overviewView.Visible = true;
+
+                if (showDrawer)
+                {
+                    float p = Math.Max(0f, Math.Min(1f, drawerAnimator.Progress));
+                    int targetW = GetHomeDrawerTargetWidth();
+                    int drawerH = Math.Max(Theme.S(160), stageH - StagePad * 2);
+                    int slideSpan = targetW + StagePad;
+                    int visibleSlide = (int)Math.Round(slideSpan * p);
+                    int drawerLeft = w - visibleSlide;
+                    int gap = (int)Math.Round(Theme.S(4) * p);
+                    int overviewW = Math.Max(Theme.S(260), Math.Min(stageW, drawerLeft - stageX - gap));
+
+                    var nextInspectorBounds = new Rectangle(drawerLeft, stageY + StagePad, targetW, drawerH);
+                    var nextOverviewBounds = new Rectangle(stageX, stageY, overviewW, stageH);
+
+                    if (inspector.Bounds != nextInspectorBounds) inspector.Bounds = nextInspectorBounds;
+                    if (!inspector.Visible) inspector.Visible = true;
+                    if (overviewView.Bounds != nextOverviewBounds) overviewView.Bounds = nextOverviewBounds;
+                    if (_toast != null && _toast.Visible) _toast.BringToFront();
+                }
+                else
+                {
+                    if (inspector.Visible) inspector.Visible = false;
+                    var fullOverviewBounds = new Rectangle(stageX, stageY, stageW, stageH);
+                    if (overviewView.Bounds != fullOverviewBounds) overviewView.Bounds = fullOverviewBounds;
+                }
+            }
+            finally
+            {
+                ResumeLayout(false);
+            }
+        }
+
+        private void ShowToastNotification(string message, IconKind icon, bool isWarning)
+        {
+            if (IsDisposed || _toast == null || string.IsNullOrEmpty(message)) return;
+            if (!IsHandleCreated || !Visible || WindowState == FormWindowState.Minimized) return;
+
+            _toast.ShowToast(message, icon, isWarning);
+            PositionToast();
+            _toast.BringToFront();
+        }
+
+        private void PositionToast()
+        {
+            if (IsDisposed || _toast == null || ClientSize.Width <= 0 || ClientSize.Height <= 0) return;
+            int margin = Theme.S(16);
+            Size pref = _toast.GetPreferredSize(Size.Empty);
+            int maxW = Math.Max(Theme.S(120), ClientSize.Width - SidebarWidth - margin * 2);
+            int targetW = pref.Width > 0 ? Math.Min(maxW, pref.Width) : Math.Min(maxW, _toast.Width);
+            int targetH = pref.Height > 0 ? pref.Height : _toast.Height;
+            int x = Math.Max(SidebarWidth + margin, ClientSize.Width - margin - targetW);
+            int y = Math.Max(TopBarHeight + margin, ClientSize.Height - margin - targetH);
+            var nextBounds = new Rectangle(x, y, targetW, targetH);
+            if (_toast.Bounds != nextBounds)
+            {
+                _toast.Bounds = nextBounds;
+            }
+        }
+
+        protected override void OnHandleCreated(EventArgs e)
+        {
+            base.OnHandleCreated(e);
+            try
+            {
+                uint windowDpi = GetDpiForWindow(Handle);
+                if (windowDpi >= 72 && windowDpi <= 480)
+                {
+                    if (Theme.UpdateDpiScale(windowDpi / 96f))
+                    {
+                        Font = Theme.FontBody;
+                        MinimumSize = Theme.SSize(960, 620);
+                        UpdateControlMetrics();
+                        LayoutShell();
+                    }
+                }
+            }
+            catch (EntryPointNotFoundException) { }
+            catch (DllNotFoundException) { }
+
+            NativeChrome.Apply(this, Theme.IsDark);
+        }
+
+        protected override void OnResize(EventArgs e)
+        {
+            base.OnResize(e);
+            if (trayEnabled && minimizeToTray && WindowState == FormWindowState.Minimized)
+            {
+                Hide();
+                ShowInTaskbar = false;
+                return;
+            }
+            SnapDrawerToTargetIfAnimating();
+            LayoutShell();
+            Invalidate(new Rectangle(SidebarWidth, 0, Math.Max(0, Width - SidebarWidth), TopBarHeight));
         }
 
         protected override void WndProc(ref Message message)
         {
+            if (message.Msg == WM_DPICHANGED)
+            {
+                int newDpi = (int)(message.WParam.ToInt64() & 0xFFFF);
+                if (newDpi > 0)
+                {
+                    ApplyDpiChange(newDpi, message.LParam);
+                }
+                message.Result = IntPtr.Zero;
+                return;
+            }
+
             base.WndProc(ref message);
-            if (message.Msg == 0x0219) usbDirty = true;
+
+            if (message.Msg == WM_DEVICECHANGE)
+            {
+                int evt = (int)(message.WParam.ToInt64() & 0xFFFF);
+                if (evt == DBT_DEVNODES_CHANGED || evt == DBT_DEVICEARRIVAL || evt == DBT_DEVICEREMOVECOMPLETE)
+                {
+                    usbDirty = true;
+                    if (!IsDisposed && !paused)
+                    {
+                        pendingAutoUsbRescan = true;
+                        usbDebounceDueUtc = DateTime.UtcNow.AddMilliseconds(250);
+                        deviceChangeTimer.Stop();
+                        deviceChangeTimer.Interval = 250;
+                        deviceChangeTimer.Start();
+                    }
+                }
+            }
+        }
+
+        private void ApplyDpiChange(int newDpi, IntPtr suggestedRectPtr)
+        {
+            bool changed = Theme.UpdateDpiScale(newDpi / 96f);
+            Font = Theme.FontBody;
+            MinimumSize = Theme.SSize(960, 620);
+
+            if (suggestedRectPtr != IntPtr.Zero)
+            {
+                NativeRect suggested = (NativeRect)Marshal.PtrToStructure(suggestedRectPtr, typeof(NativeRect));
+                int w = Math.Max(MinimumSize.Width, suggested.Right - suggested.Left);
+                int h = Math.Max(MinimumSize.Height, suggested.Bottom - suggested.Top);
+                SetWindowPos(Handle, IntPtr.Zero, suggested.Left, suggested.Top, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
+            }
+
+            if (changed || suggestedRectPtr != IntPtr.Zero)
+            {
+                SnapDrawerToTargetIfAnimating();
+                UpdateControlMetrics();
+                LayoutShell();
+                leftCardHost.RelayoutChildren();
+                RefreshRows(true);
+                Invalidate(true);
+            }
+        }
+
+        protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
+        {
+            if (keyData == Keys.Escape && page == 0 && (!string.IsNullOrEmpty(overviewSelectedDeviceKey) || drawerAnimator.IsTargetOpen))
+            {
+                CloseHomeDrawer(false);
+                return true;
+            }
+            if (keyData == (Keys.Control | Keys.F))
+            {
+                if (page != 2) SwitchPage(2);
+                searchBox.FocusInput();
+                return true;
+            }
+            if (keyData == (Keys.Control | Keys.E))
+            {
+                ExportDiagnosticReportInteractive();
+                return true;
+            }
+            if (keyData == (Keys.Control | Keys.D1) || keyData == (Keys.Control | Keys.NumPad1))
+            {
+                SwitchPage(0);
+                return true;
+            }
+            if (keyData == (Keys.Control | Keys.D2) || keyData == (Keys.Control | Keys.NumPad2))
+            {
+                SwitchPage(1);
+                return true;
+            }
+            if (keyData == (Keys.Control | Keys.D3) || keyData == (Keys.Control | Keys.NumPad3))
+            {
+                SwitchPage(2);
+                return true;
+            }
+            if (keyData == (Keys.Control | Keys.D4) || keyData == (Keys.Control | Keys.NumPad4))
+            {
+                SwitchPage(3);
+                return true;
+            }
+            if (keyData == Keys.F5)
+            {
+                bool isAutoRepeat = (msg.LParam.ToInt64() & (1L << 30)) != 0;
+                if (!isAutoRepeat)
+                {
+                    usbDirty = true;
+                    Task ignored = Tick(true);
+                }
+                return true;
+            }
+            if (keyData == (Keys.Control | Keys.P))
+            {
+                SetPaused(!paused);
+                if (!paused)
+                {
+                    Task ignored = Tick();
+                }
+                return true;
+            }
+            return base.ProcessCmdKey(ref msg, keyData);
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            base.OnPaint(e);
+            Graphics g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+
+            int left = SidebarWidth;
+            int barW = Math.Max(0, ClientSize.Width - left);
+            var barRect = new Rectangle(left, 0, barW, TopBarHeight);
+            using (var bg = new SolidBrush(Theme.Canvas))
+            {
+                g.FillRectangle(bg, barRect);
+            }
+            using (var sep = new Pen(Theme.Hairline, 1f))
+            {
+                g.DrawLine(sep, left, TopBarHeight - 1, ClientSize.Width, TopBarHeight - 1);
+            }
+
+            IconKind titleIcon = page == 0 ? IconKind.Home
+                : (page == 1 ? IconKind.Usb : (page == 2 ? IconKind.Process : IconKind.Timeline));
+            string titleText = page == 0 ? "首页"
+                : (page == 1 ? "USB 拓扑" : (page == 2 ? "后台进程" : "活动记录"));
+
+            float iconS = Theme.Sf(16f);
+            Icons.Draw(g, titleIcon, new RectangleF(left + Theme.S(20), (TopBarHeight - iconS) * 0.5f, iconS, iconS),
+                Theme.TextPrimary, Theme.Sf(1.45f));
+
+            TextRenderer.DrawText(g, titleText, Theme.FontSection,
+                new Rectangle(left + Theme.S(44), 0, Theme.S(160), TopBarHeight),
+                Theme.TextPrimary, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding | TextFormatFlags.SingleLine);
+        }
+
+        private void LayoutShell()
+        {
+            if (ClientSize.Width <= 0 || ClientSize.Height <= 0) return;
+
+            int w = ClientSize.Width;
+            int h = ClientSize.Height;
+            int sbW = SidebarWidth;
+            int topH = TopBarHeight;
+
+            sidebar.Bounds = new Rectangle(0, 0, sbW, h);
+
+            // Top bar right-aligned controls
+            int padRight = Theme.S(16);
+            int btnGap = Theme.S(8);
+            int btnY = (topH - pauseButton.Height) / 2;
+            pauseButton.Bounds = new Rectangle(w - padRight - pauseButton.Width, btnY, pauseButton.Width, pauseButton.Height);
+            refreshButton.Bounds = new Rectangle(pauseButton.Left - btnGap - refreshButton.Width, btnY, refreshButton.Width, refreshButton.Height);
+            exportButton.Bounds = new Rectangle(refreshButton.Left - btnGap - exportButton.Width, btnY, exportButton.Width, exportButton.Height);
+            themeButton.Bounds = new Rectangle(exportButton.Left - btnGap - themeButton.Width, btnY, themeButton.Width, themeButton.Height);
+
+            int toolAnchor = themeButton.Left - Theme.S(12);
+
+            int switchW = connectedOnlySwitch.PreferredWidth();
+            connectedOnlySwitch.Bounds = new Rectangle(toolAnchor - switchW, (topH - Theme.S(32)) / 2, switchW, Theme.S(32));
+
+            int searchMax = Math.Max(Theme.S(140), Math.Min(Theme.S(240), toolAnchor - (sbW + Theme.S(136))));
+            searchBox.Bounds = new Rectangle(toolAnchor - searchMax, (topH - Theme.S(32)) / 2, searchMax, Theme.S(32));
+
+            int fY = (topH - clearHistoryButton.Height) / 2;
+            clearHistoryButton.Bounds = new Rectangle(toolAnchor - clearHistoryButton.Width, fY, clearHistoryButton.Width, clearHistoryButton.Height);
+            filterProcButton.Bounds = new Rectangle(clearHistoryButton.Left - Theme.S(6) - filterProcButton.Width, fY, filterProcButton.Width, filterProcButton.Height);
+            filterUsbButton.Bounds = new Rectangle(filterProcButton.Left - Theme.S(4) - filterUsbButton.Width, fY, filterUsbButton.Width, filterUsbButton.Height);
+            filterAllButton.Bounds = new Rectangle(filterUsbButton.Left - Theme.S(4) - filterAllButton.Width, fY, filterAllButton.Width, filterAllButton.Height);
+
+            // Stage below top bar
+            int stageX = sbW;
+            int stageY = topH;
+            int stageW = Math.Max(Theme.S(300), w - stageX);
+            int stageH = Math.Max(Theme.S(200), h - stageY);
+
+            if (page == 0)
+            {
+                ApplyHomeDrawerFrame(false);
+            }
+            else
+            {
+                overviewView.Visible = false;
+                leftCardHost.Visible = true;
+                inspector.ShowCloseButton = false;
+                inspector.Visible = true;
+
+                int rightW = w < Theme.S(1120) ? Theme.S(292) : Theme.S(336);
+                int bodyX = stageX + StagePad;
+                int bodyY = stageY + StagePad;
+                int bodyH = Math.Max(Theme.S(160), stageH - StagePad * 2);
+                int leftW = Math.Max(Theme.S(320), stageW - StagePad * 2 - SectionGap - rightW);
+
+                leftCardHost.Bounds = new Rectangle(bodyX, bodyY, leftW, bodyH);
+                inspector.Bounds = new Rectangle(leftCardHost.Right + SectionGap, bodyY, rightW, bodyH);
+            }
+
+            if (_toast != null)
+            {
+                PositionToast();
+                if (_toast.Visible) _toast.BringToFront();
+            }
         }
 
         private void SetPaused(bool value)
         {
             paused = value;
             revision++;
+            pendingHotplugBeamKeys.Clear();
             if (!paused)
             {
                 sampler = new ActivitySampler();
                 usbDirty = true;
             }
+            else
+            {
+                deviceChangeTimer.Stop();
+                pendingAutoUsbRescan = false;
+                usbDebounceDueUtc = DateTime.MinValue;
+            }
             oldProcesses = null;
             oldUsb = null;
             pauseButton.Text = paused ? "继续" : "暂停";
+            pauseButton.Icon = paused ? IconKind.Play : IconKind.Pause;
+            pauseButton.Size = new Size(pauseButton.PreferredWidth(76), Theme.S(30));
+            if (trayPauseMenuItem != null) trayPauseMenuItem.Checked = paused;
+            LayoutShell();
             if (paused) timer.Stop();
             else timer.Start();
             ShowStatus();
+            ShowToastNotification(
+                paused ? "已暂停实时监控" : "已恢复实时监控",
+                paused ? IconKind.Pause : IconKind.Play,
+                false);
+        }
+
+        private void SetActivityFilter(string filter)
+        {
+            if (activityFilter == filter) return;
+            activityFilter = filter;
+            filterAllButton.ActiveToggle = activityFilter == "ALL";
+            filterUsbButton.ActiveToggle = activityFilter == "USB";
+            filterProcButton.ActiveToggle = activityFilter == "PROC";
+            RefreshRows(false);
         }
 
         private async Task Tick(bool force = false)
         {
-            if ((paused && !force) || running || IsDisposed) return;
+            if (IsDisposed) return;
+            if (paused && !force) return;
+            if (running)
+            {
+                if (force) pendingForceRefresh = true;
+                return;
+            }
+
             int sampleRevision = revision;
+            ActivitySampler activeSampler = sampler;
             running = true;
-            bool scanUsb = usbDirty || DateTime.UtcNow >= nextUsbScan;
+            bool scanUsb = force || usbDirty || DateTime.UtcNow >= nextUsbScan;
             if (scanUsb) usbDirty = false;
-            Task<ActivitySnapshot> activityJob = Task.Run(() => sampler.Capture());
+            Task<ActivitySnapshot> activityJob = Task.Run(() => activeSampler.Capture());
             Task<UsbSnapshot> usbJob = scanUsb ? Task.Run(() => UsbSampler.Capture()) : null;
             try
             {
                 try
                 {
-                    var sample = await activityJob;
+                    ActivitySnapshot sample = await activityJob;
                     if (!IsDisposed && sampleRevision == revision)
                     {
                         activityError = null;
@@ -221,11 +1049,12 @@ namespace PcActivityMonitor
                 {
                     if (sampleRevision == revision) activityError = "进程采集失败（" + error.Message + "）";
                 }
+
                 if (usbJob != null)
                 {
                     try
                     {
-                        var sample = await usbJob;
+                        UsbSnapshot sample = await usbJob;
                         if (!IsDisposed && sampleRevision == revision)
                         {
                             usbError = null;
@@ -238,18 +1067,61 @@ namespace PcActivityMonitor
                     }
                     nextUsbScan = DateTime.UtcNow.AddSeconds(3);
                 }
+
                 if (!IsDisposed && sampleRevision == revision)
                 {
-                    RefreshRows();
+                    RefreshRows(true);
                     ShowStatus();
+                    if (pendingHotplugBeamKeys.Count > 0)
+                    {
+                        for (int i = 0; i < pendingHotplugBeamKeys.Count; i++)
+                        {
+                            overviewView.TriggerHotplugBeam(pendingHotplugBeamKeys[i]);
+                        }
+                        pendingHotplugBeamKeys.Clear();
+                    }
                 }
             }
-            finally { running = false; }
+            finally
+            {
+                running = false;
+                if (!IsDisposed)
+                {
+                    if (pendingForceRefresh)
+                    {
+                        pendingForceRefresh = false;
+                        pendingAutoUsbRescan = false;
+                        Task queued = Tick(true);
+                    }
+                    else if (pendingAutoUsbRescan && !paused)
+                    {
+                        int waitMs = (int)Math.Ceiling((usbDebounceDueUtc - DateTime.UtcNow).TotalMilliseconds);
+                        if (waitMs > 15)
+                        {
+                            deviceChangeTimer.Stop();
+                            deviceChangeTimer.Interval = waitMs;
+                            deviceChangeTimer.Start();
+                        }
+                        else
+                        {
+                            pendingAutoUsbRescan = false;
+                            usbDirty = true;
+                            Task queuedUsb = Tick(false);
+                        }
+                    }
+                }
+            }
         }
 
         private void UpdateActivity(ActivitySnapshot sample)
         {
-            var current = sample.Processes.ToDictionary(process => process.Id);
+            var current = new Dictionary<int, ProcessSample>(sample.Processes.Count);
+            for (int i = 0; i < sample.Processes.Count; i++)
+            {
+                ProcessSample proc = sample.Processes[i];
+                current[proc.Id] = proc;
+            }
+
             if (oldProcesses != null)
             {
                 foreach (ProcessSample previous in oldProcesses.Values)
@@ -267,10 +1139,53 @@ namespace PcActivityMonitor
             }
             oldProcesses = current;
             activity = sample;
-            cpuValue.Text = Percent(sample.Cpu);
-            memoryValue.Text = Percent(sample.Memory);
-            diskValue.Text = Rate(sample.DiskRead) + "  /  " + Rate(sample.DiskWrite);
-            socketsValue.Text = sample.NetworkTables == 0 ? "—" : sample.SocketCount.ToString();
+
+            if (sample.Cpu.HasValue)
+            {
+                AppendHistory(cpuHistory, sample.Cpu.Value);
+                AppendTimestamp(timeHistory, sample.CapturedAt.ToString("HH:mm:ss"));
+            }
+            if (sample.Memory.HasValue)
+            {
+                AppendHistory(memHistory, sample.Memory.Value);
+            }
+            if (sample.DiskRead.HasValue && sample.DiskWrite.HasValue)
+            {
+                AppendHistory(diskReadHistory, (double)sample.DiskRead.Value);
+                AppendHistory(diskWriteHistory, (double)sample.DiskWrite.Value);
+            }
+            if (sample.NetworkTables > 0)
+            {
+                AppendHistory(socketHistory, sample.SocketCount);
+            }
+
+            sidebar.SetSystemCpu(sample.Cpu);
+
+            if (trayEnabled && trayIcon != null && !IsDisposed)
+            {
+                string tip = sample.Cpu.HasValue
+                    ? "电脑活动监控 | CPU " + sample.Cpu.Value.ToString("0.0") + "%"
+                    : "电脑活动监控";
+                if (tip.Length > 63) tip = tip.Substring(0, 63);
+                if (tip != lastTrayText)
+                {
+                    lastTrayText = tip;
+                    try { trayIcon.Text = tip; }
+                    catch (Exception) { }
+                }
+            }
+        }
+
+        private static void AppendHistory(List<double> list, double value)
+        {
+            list.Add(value);
+            if (list.Count > HistoryCapacity) list.RemoveAt(0);
+        }
+
+        private static void AppendTimestamp(List<string> list, string value)
+        {
+            list.Add(value);
+            if (list.Count > HistoryCapacity) list.RemoveAt(0);
         }
 
         private static bool Replaced(ProcessSample old, ProcessSample current)
@@ -280,27 +1195,130 @@ namespace PcActivityMonitor
 
         private void UpdateUsb(UsbSnapshot sample)
         {
-            var current = sample.Ports.Where(port => port.Connected).ToDictionary(port => port.Key, StringComparer.OrdinalIgnoreCase);
-            if (oldUsb != null && usb.UsedFallback == sample.UsedFallback)
+            var current = new Dictionary<string, UsbPort>(StringComparer.OrdinalIgnoreCase);
+            for (int i = 0; i < sample.Ports.Count; i++)
+            {
+                UsbPort port = sample.Ports[i];
+                if (port.Connected && !string.IsNullOrEmpty(port.Key))
+                {
+                    current[port.Key] = port;
+                }
+            }
+
+            var nextBaseline = new Dictionary<string, UsbPort>(current, StringComparer.OrdinalIgnoreCase);
+            UsbPort lastConnectedPort = null;
+            UsbPort lastDisconnectedPort = null;
+            var newlyConnectedKeys = new List<string>();
+
+            if (oldUsb != null && usb != null && usb.UsedFallback == sample.UsedFallback)
             {
                 var readable = new HashSet<string>(sample.Ports.Select(port => port.Key), StringComparer.OrdinalIgnoreCase);
                 bool complete = sample.UsedFallback || sample.UnreadableHubs + sample.UnreadablePorts == 0;
                 DateTime time = DateTime.Now;
+                string alertTitle = null;
+                string alertBody = null;
+                int alertExtra = 0;
+
                 foreach (UsbPort previous in oldUsb.Values)
                 {
                     UsbPort now;
-                    if (current.TryGetValue(previous.Key, out now) ? UsbChanged(previous, now) : complete || readable.Contains(previous.Key))
+                    bool stillPresent = current.TryGetValue(previous.Key, out now);
+                    bool canConfirmRemoval = complete || readable.Contains(previous.Key);
+                    if (stillPresent ? UsbChanged(previous, now) : canConfirmRemoval)
+                    {
                         AddEvent(time, "USB 拔出", previous.Device, PortLabel(previous));
+                        lastDisconnectedPort = previous;
+                        if (alertTitle == null)
+                        {
+                            alertTitle = "USB 设备断开连接";
+                            alertBody = (previous.Device ?? "USB 设备") + " (" + PortLabel(previous) + ")";
+                        }
+                        else
+                        {
+                            alertExtra++;
+                        }
+                    }
+                    else if (!stillPresent && !canConfirmRemoval)
+                    {
+                        nextBaseline[previous.Key] = previous;
+                    }
                 }
                 foreach (UsbPort now in current.Values)
                 {
                     UsbPort previous;
                     if (!oldUsb.TryGetValue(now.Key, out previous) || UsbChanged(previous, now))
+                    {
                         AddEvent(time, "USB 插入", now.Device, PortLabel(now));
+                        lastConnectedPort = now;
+                        if (!string.IsNullOrEmpty(now.Key))
+                        {
+                            newlyConnectedKeys.Add(now.Key);
+                        }
+                        if (now.HasWarning)
+                        {
+                            string hint = !string.IsNullOrEmpty(now.DiagnosticHint)
+                                ? now.DiagnosticHint
+                                : (now.Speed ?? now.Status ?? "存在速率或状态告警");
+                            if (alertTitle == null)
+                            {
+                                alertTitle = "USB 端口诊断告警";
+                                alertBody = (now.Device ?? "USB 设备") + "：" + hint;
+                            }
+                            else
+                            {
+                                alertExtra++;
+                            }
+                        }
+                    }
+                }
+
+                if (alertTitle != null)
+                {
+                    if (alertExtra > 0)
+                    {
+                        alertBody = alertBody + " 等 " + (alertExtra + 1) + " 项设备变动";
+                    }
+                    TryShowBalloonTip(alertTitle, alertBody, ToolTipIcon.Warning);
                 }
             }
-            oldUsb = current;
+            oldUsb = nextBaseline;
             usb = sample;
+
+            if (newlyConnectedKeys.Count > 0)
+            {
+                pendingHotplugBeamKeys.AddRange(newlyConnectedKeys);
+            }
+
+            if (lastConnectedPort != null)
+            {
+                string devName = string.IsNullOrEmpty(lastConnectedPort.Device) ? "USB 设备" : lastConnectedPort.Device;
+                ShowToastNotification("USB 插入: " + devName, IconKind.UsbIn, lastConnectedPort.HasWarning);
+            }
+            else if (lastDisconnectedPort != null)
+            {
+                string devName = string.IsNullOrEmpty(lastDisconnectedPort.Device) ? "USB 设备" : lastDisconnectedPort.Device;
+                ShowToastNotification("USB 拔出: " + devName, IconKind.UsbOut, true);
+            }
+
+            var connected = sample.Ports.Where(p => p.Connected).ToList();
+            sidebar.SetDevices(connected);
+
+            if (selectFirstDeviceOnLoad && page == 0 && string.IsNullOrEmpty(overviewSelectedDeviceKey) && connected.Count > 0)
+            {
+                selectFirstDeviceOnLoad = false;
+                UsbPort picked = connected.FirstOrDefault(p => DeviceClassifier.Classify(p) != IconKind.Hub) ?? connected[0];
+                overviewSelectedDeviceKey = picked.Key;
+                selectionKeys[1] = picked.Key;
+                sidebar.SelectedDeviceKey = picked.Key;
+                overviewView.SelectedDeviceKey = picked.Key;
+                drawerAnimator.SnapOpen();
+                ShowDetails(true);
+                LayoutShell();
+            }
+            else if (page == 0 && !string.IsNullOrEmpty(overviewSelectedDeviceKey) && FindUsbPort(overviewSelectedDeviceKey) == null)
+            {
+                CloseHomeDrawer(false);
+            }
         }
 
         private static bool UsbChanged(UsbPort old, UsbPort current)
@@ -312,98 +1330,404 @@ namespace PcActivityMonitor
         private void AddEvent(DateTime time, string kind, string subject, string where)
         {
             history.Insert(0, new ActivityEvent { Time = time, Kind = kind, Subject = subject, Where = where });
-            if (history.Count > 500) history.RemoveAt(history.Count - 1);
+            if (history.Count > EventLogStore.MaxPersistedEvents) history.RemoveAt(history.Count - 1);
+            eventLogLoadFailed = false;
+            eventsDirty = true;
+            if (!IsDisposed && !eventSaveTimer.Enabled)
+            {
+                eventSaveTimer.Start();
+            }
         }
 
         private void ShowStatus()
         {
-            status.ForeColor = paused || activityError != null || usbError != null ? Warning : Accent;
-            string time = activity == null ? "" : "   最后刷新 " + activity.CapturedAt.ToString("HH:mm:ss");
-            status.Text = paused ? "● 已暂停" + time : (activityError ?? usbError ?? (activity == null ? "● 等待采集" : "● 实时监控")) + time;
+            string time = activity == null ? "" : " | " + activity.CapturedAt.ToString("HH:mm:ss");
+            if (paused)
+            {
+                sidebar.SetStatus(StatusPillControl.StatusTone.Paused, "已暂停" + time);
+                overviewView.SetLive(false);
+            }
+            else if (activityError != null || usbError != null)
+            {
+                sidebar.SetStatus(StatusPillControl.StatusTone.Error, (activityError ?? usbError) + time);
+                overviewView.SetLive(false);
+            }
+            else if (activity == null)
+            {
+                sidebar.SetStatus(StatusPillControl.StatusTone.Paused, "等待采集");
+                overviewView.SetLive(false);
+            }
+            else
+            {
+                sidebar.SetStatus(StatusPillControl.StatusTone.Live, "实时监控" + time);
+                overviewView.SetLive(true);
+            }
         }
 
         private void SwitchPage(int value)
         {
-            page = value;
-            query.Visible = page == 1;
-            queryLabel.Visible = page == 1;
-            connectedOnly.Visible = page == 0;
-            foreach (Button button in pageButtons)
+            if (value != 0)
             {
-                bool selected = button == pageButtons[page];
-                button.BackColor = selected ? Accent : Surface;
-                button.ForeColor = selected ? Canvas : Ink;
-            }
-            string[] headings = page == 0 ? new[] { "集线器", "端口", "设备", "状态", "速率" }
-                : page == 1 ? new[] { "进程", "PID", "CPU", "内存", "读取 I/O", "写入 I/O", "联网" }
-                : new[] { "时间", "事件", "设备 / 进程", "来源" };
-            float[] weights = page == 0 ? new[] { 27f, 7f, 31f, 13f, 22f }
-                : page == 1 ? new[] { 27f, 10f, 10f, 13f, 15f, 15f, 10f }
-                : new[] { 15f, 17f, 36f, 32f };
-            updatingRows = true;
-            table.RowCount = 0;
-            table.Columns.Clear();
-            for (int i = 0; i < headings.Length; i++) table.Columns.Add(new DataGridViewTextBoxColumn
-            {
-                HeaderText = headings[i], FillWeight = weights[i], MinimumWidth = i == 1 && page == 0 ? 30 : 47,
-                SortMode = page == 1 ? DataGridViewColumnSortMode.Programmatic : DataGridViewColumnSortMode.NotSortable
-            });
-            updatingRows = false;
-            RefreshRows();
-        }
-
-        private void RefreshRows()
-        {
-            if (updatingRows || table.Columns.Count == 0) return;
-            int oldTop = table.FirstDisplayedScrollingRowIndex;
-            int count;
-            if (page == 0)
-            {
-                shownPorts = usb == null ? new List<UsbPort>() : usb.Ports.Where(port => !connectedOnly.Checked || port.Connected).ToList();
-                count = shownPorts.Count;
-                tableCaption.Text = usb == null ? (usbError ?? "正在读取 USB 插口…") : usb.UsedFallback
-                    ? "PnP 设备列表，当前仅能读取已连接设备"
-                    : usb.Ports.Count(port => port.Connected) + " 个已连接 / " + usb.Ports.Count + " 个可读端口"
-                        + (usb.UnreadableHubs + usb.UnreadablePorts > 0 ? "   部分集线器或端口不可读" : "");
-            }
-            else if (page == 1)
-            {
-                string term = query.Text.Trim();
-                var matches = activity == null ? Enumerable.Empty<ProcessSample>() : activity.Processes.Where(process =>
-                    process.Name.IndexOf(term, StringComparison.OrdinalIgnoreCase) >= 0 || process.Id.ToString().Contains(term));
-                shownProcesses = sortDescending ? matches.OrderByDescending(ProcessSortValue).ThenBy(process => process.Id).ToList()
-                    : matches.OrderBy(ProcessSortValue).ThenBy(process => process.Id).ToList();
-                count = shownProcesses.Count;
-                tableCaption.Text = activity == null ? "正在读取进程…" : count + " 个进程"
-                    + (activity.NetworkTables < 4 ? "   部分网络端点不可读" : "");
-                for (int i = 0; i < table.Columns.Count; i++) table.Columns[i].HeaderCell.SortGlyphDirection = i != sortColumn
-                    ? SortOrder.None : (sortDescending ? SortOrder.Descending : SortOrder.Ascending);
+                overviewSelectedDeviceKey = null;
+                sidebar.SelectedDeviceKey = null;
+                overviewView.SelectedDeviceKey = null;
+                drawerAnimator.SnapClosed();
             }
             else
             {
-                shownEvents = history.ToList();
-                count = shownEvents.Count;
-                tableCaption.Text = count == 0 ? "暂无活动。插拔 USB 设备或打开应用时会在这里显示。"
-                    : "本次运行记录  /  " + count + " 条";
+                bool hasValidDevice = !string.IsNullOrEmpty(overviewSelectedDeviceKey) && FindUsbPort(overviewSelectedDeviceKey) != null;
+                if (hasValidDevice) drawerAnimator.SnapOpen();
+                else drawerAnimator.SnapClosed();
             }
+
+            page = value;
+            sidebar.SelectedPage = page;
+
+            connectedOnlySwitch.Visible = page == 1;
+            searchBox.Visible = page == 2;
+            filterAllButton.Visible = page == 3;
+            filterUsbButton.Visible = page == 3;
+            filterProcButton.Visible = page == 3;
+            clearHistoryButton.Visible = page == 3;
+
+            tableView.Visible = page == 1 || page == 2;
+            timelineView.Visible = page == 3;
+
+            if (page == 1)
+            {
+                tableView.AccessibleName = "USB 拓扑列表";
+                tableView.SetColumns(
+                    new TableColumn { Header = "集线器", Weight = 25f, MinWidth = 110, RightAlign = false, Sortable = false },
+                    new TableColumn { Header = "端口", Weight = 6f, MinWidth = 44, RightAlign = true, Sortable = false },
+                    new TableColumn { Header = "设备名称", Weight = 30f, MinWidth = 120, RightAlign = false, Sortable = false },
+                    new TableColumn { Header = "状态", Weight = 12f, MinWidth = 76, RightAlign = false, Sortable = false },
+                    new TableColumn { Header = "协商速率", Weight = 27f, MinWidth = 136, RightAlign = false, Sortable = false }
+                );
+                tableView.SortColumn = -1;
+            }
+            else if (page == 2)
+            {
+                tableView.AccessibleName = "后台进程列表";
+                tableView.SetColumns(
+                    new TableColumn { Header = "进程名称", Weight = 25f, MinWidth = 112, RightAlign = false, Sortable = true },
+                    new TableColumn { Header = "PID", Weight = 8f, MinWidth = 54, RightAlign = true, Sortable = true },
+                    new TableColumn { Header = "CPU", Weight = 10f, MinWidth = 66, RightAlign = true, Sortable = true },
+                    new TableColumn { Header = "内存", Weight = 13f, MinWidth = 82, RightAlign = true, Sortable = true },
+                    new TableColumn { Header = "读取 I/O", Weight = 17f, MinWidth = 98, RightAlign = true, Sortable = true },
+                    new TableColumn { Header = "写入 I/O", Weight = 17f, MinWidth = 98, RightAlign = true, Sortable = true },
+                    new TableColumn { Header = "联网", Weight = 10f, MinWidth = 48, RightAlign = true, Sortable = true }
+                );
+            }
+
+            LayoutShell();
+            Invalidate(new Rectangle(SidebarWidth, 0, Math.Max(0, Width - SidebarWidth), TopBarHeight));
+            RefreshRows(false);
+        }
+
+        private void RefreshRows(bool preserveScroll)
+        {
+            UpdateSidebarCounts();
+
             updatingRows = true;
             try
             {
-                table.RowCount = count;
-                int selected = -1;
-                for (int i = 0; i < count; i++) if (RowKey(i) == selectionKeys[page]) { selected = i; break; }
-                if (selected < 0) selected = count == 0 ? -1 : 0;
-                if (selected >= 0)
+                if (page == 0)
                 {
-                    table.CurrentCell = table.Rows[selected].Cells[0];
-                    table.Rows[selected].Selected = true;
-                    if (oldTop >= 0 && oldTop < count) table.FirstDisplayedScrollingRowIndex = oldTop;
-                    selectionKeys[page] = RowKey(selected);
+                    List<ProcessSample> topProcs = activity == null
+                        ? new List<ProcessSample>()
+                        : activity.Processes.OrderByDescending(p => p.Cpu ?? -1).ThenByDescending(p => p.WorkingSet ?? 0).Take(4).ToList();
+
+                    List<TimelineEntry> recent = BuildTimelineEntries(history.Take(3).ToList());
+                    overviewView.UpdateData(
+                        activity,
+                        usb,
+                        topProcs,
+                        recent,
+                        cpuHistory.ToArray(),
+                        diskReadHistory.ToArray(),
+                        diskWriteHistory.ToArray(),
+                        timeHistory.ToArray());
                 }
-                table.Invalidate();
+                else if (page == 1)
+                {
+                    shownPorts = usb == null ? new List<UsbPort>()
+                        : usb.Ports.Where(port => !connectedOnlySwitch.Checked || port.Connected).ToList();
+                    int count = shownPorts.Count;
+
+                    if (usb == null)
+                    {
+                        leftCardHost.SetCaption(usbError ?? "正在读取 USB 插口…", "");
+                        tableView.SetEmptyMessage("正在扫描 USB 控制器", "首次枚举集线器与即插即用设备…");
+                    }
+                    else
+                    {
+                        int warningCount = usb.Ports.Count(port => port.HasWarning);
+                        string cap = usb.UsedFallback
+                            ? "PnP 设备列表，当前仅能读取已连接设备"
+                            : usb.Ports.Count(port => port.Connected) + " 个已连接 / " + usb.Ports.Count + " 个可读端口"
+                                + (warningCount > 0 ? " | " + warningCount + " 项诊断告警" : "")
+                                + (usb.UnreadableHubs + usb.UnreadablePorts > 0 ? " | 部分集线器或端口不可读" : "");
+                        string hint = connectedOnlySwitch.Checked ? "仅显示已连接" : "全部拓扑端口";
+                        leftCardHost.SetCaption(cap, hint);
+                        tableView.SetEmptyMessage("无匹配 USB 插口", connectedOnlySwitch.Checked ? "当前没有已连接的 USB 设备" : "未检测到可读端口");
+                    }
+
+                    int sel = FindSelectedIndex(count, 1);
+                    if (sel >= 0) selectionKeys[1] = RowKey(sel);
+                    tableView.SetData(count, sel, ProvideUsbCell, preserveScroll);
+                }
+                else if (page == 2)
+                {
+                    string term = searchBox.QueryText.Trim();
+                    IEnumerable<ProcessSample> matches = activity == null
+                        ? Enumerable.Empty<ProcessSample>()
+                        : activity.Processes.Where(process =>
+                            process.Name.IndexOf(term, StringComparison.OrdinalIgnoreCase) >= 0 ||
+                            process.Id.ToString().Contains(term));
+                    shownProcesses = sortDescending
+                        ? matches.OrderByDescending(ProcessSortValue).ThenBy(process => process.Id).ToList()
+                        : matches.OrderBy(ProcessSortValue).ThenBy(process => process.Id).ToList();
+
+                    int count = shownProcesses.Count;
+                    tableView.SortColumn = sortColumn;
+                    tableView.SortDescending = sortDescending;
+
+                    if (activity == null)
+                    {
+                        leftCardHost.SetCaption("正在读取后台进程…", "");
+                        tableView.SetEmptyMessage("等待首次进程采样", "");
+                    }
+                    else
+                    {
+                        string cap = count + " 个进程" + (activity.NetworkTables < 4 ? " | 部分网络端点不可读" : "");
+                        string hint = string.IsNullOrEmpty(term) ? "点击表头排序" : "搜索筛选：" + term;
+                        leftCardHost.SetCaption(cap, hint);
+                        tableView.SetEmptyMessage("没有匹配的进程", string.IsNullOrEmpty(term) ? "" : "尝试清空搜索框或更换关键词");
+                    }
+
+                    int sel = FindSelectedIndex(count, 2);
+                    if (sel >= 0 && (userSelectedProcess || shownProcesses[sel].Cpu.HasValue))
+                        selectionKeys[2] = RowKey(sel);
+                    else if (!userSelectedProcess && count > 0)
+                        sel = 0;
+                    tableView.SetData(count, sel, ProvideProcessCell, preserveScroll);
+                }
+                else
+                {
+                    shownEvents = history.Where(item =>
+                    {
+                        if (activityFilter == "USB") return item.Kind.StartsWith("USB", StringComparison.Ordinal);
+                        if (activityFilter == "PROC") return item.Kind.StartsWith("进程", StringComparison.Ordinal);
+                        return true;
+                    }).ToList();
+
+                    int count = shownEvents.Count;
+                    string cap = count == 0
+                        ? "暂无匹配活动记录"
+                        : "活动记录 / 共 " + count + " 条" + (history.Count != count ? "（全部 " + history.Count + " 条）" : "");
+                    leftCardHost.SetCaption(cap, "自动持久化最近 500 条");
+
+                    List<TimelineEntry> entries = BuildTimelineEntries(shownEvents);
+                    timelineView.SetEntries(entries, selectionKeys[3], preserveScroll);
+                    if (!string.IsNullOrEmpty(timelineView.SelectedId)) selectionKeys[3] = timelineView.SelectedId;
+                }
             }
-            finally { updatingRows = false; }
-            ShowDetails();
+            finally
+            {
+                updatingRows = false;
+            }
+
+            ShowDetails(!preserveScroll);
+        }
+
+        private static List<TimelineEntry> BuildTimelineEntries(List<ActivityEvent> items)
+        {
+            var entries = new List<TimelineEntry>(items.Count);
+            for (int i = 0; i < items.Count; i++)
+            {
+                ActivityEvent item = items[i];
+                IconKind icon = IconKind.ProcExit;
+                Color accent = Theme.TextMuted;
+                if (item.Kind == "USB 插入") { icon = IconKind.UsbIn; accent = Theme.Emerald; }
+                else if (item.Kind == "USB 拔出") { icon = IconKind.UsbOut; accent = Theme.Amber; }
+                else if (item.Kind == "进程启动") { icon = IconKind.ProcStart; accent = Theme.Accent; }
+
+                entries.Add(new TimelineEntry
+                {
+                    Id = item.Id.ToString(),
+                    Time = item.Time,
+                    Kind = item.Kind,
+                    Subject = item.Subject,
+                    Where = item.Where,
+                    Icon = icon,
+                    Accent = accent
+                });
+            }
+            return entries;
+        }
+
+        private void UpdateSidebarCounts()
+        {
+            string usbCount = usb == null ? "0" : usb.Ports.Count(p => p.Connected) + "/" + usb.Ports.Count;
+            string procCount = activity == null ? "0" : activity.Processes.Count.ToString();
+            string histCount = history.Count.ToString();
+            sidebar.SetCounts(usbCount, procCount, histCount);
+        }
+
+        private int FindSelectedIndex(int count, int tabIndex)
+        {
+            if (count == 0) return -1;
+            string key = selectionKeys[tabIndex];
+            if (!string.IsNullOrEmpty(key))
+            {
+                for (int i = 0; i < count; i++)
+                {
+                    if (RowKey(i) == key) return i;
+                }
+            }
+            return 0;
+        }
+
+        private UsbPort FindUsbPort(string key)
+        {
+            if (usb == null || string.IsNullOrEmpty(key)) return null;
+            for (int i = 0; i < usb.Ports.Count; i++)
+            {
+                if (string.Equals(usb.Ports[i].Key, key, StringComparison.OrdinalIgnoreCase))
+                    return usb.Ports[i];
+            }
+            return null;
+        }
+
+        private TableCellData ProvideUsbCell(int row, int col)
+        {
+            UsbPort port = shownPorts[row];
+            switch (col)
+            {
+                case 0:
+                    return new TableCellData { Kind = CellKind.Text, Text = port.Hub, Ink = Theme.TextPrimary };
+                case 1:
+                    return new TableCellData
+                    {
+                        Kind = CellKind.MonoText,
+                        Text = port.Number == 0 ? "—" : port.Number.ToString(),
+                        Ink = port.Number == 0 ? Theme.TextMuted : Theme.TextSecondary
+                    };
+                case 2:
+                    return new TableCellData
+                    {
+                        Kind = CellKind.Text,
+                        Text = port.Device ?? "—",
+                        Ink = port.Connected ? Theme.TextPrimary : Theme.TextMuted
+                    };
+                case 3:
+                    if (port.Connected)
+                    {
+                        return new TableCellData
+                        {
+                            Kind = CellKind.Pill,
+                            Text = port.HasWarning ? "已连接 !" : port.Status,
+                            Ink = port.HasWarning ? Theme.Amber : Theme.Emerald,
+                            Fill = port.HasWarning ? Theme.AmberFill : Theme.EmeraldFill,
+                            Border = port.HasWarning ? Theme.AmberBorder : Theme.EmeraldBorder
+                        };
+                    }
+                    if (port.Status == "空闲")
+                    {
+                        return new TableCellData
+                        {
+                            Kind = CellKind.Pill,
+                            Text = port.Status,
+                            Ink = Theme.TextMuted,
+                            Fill = Theme.MutedFill,
+                            Border = Theme.MutedBorder
+                        };
+                    }
+                    return new TableCellData
+                    {
+                        Kind = CellKind.Pill,
+                        Text = port.Status,
+                        Ink = Theme.Amber,
+                        Fill = Theme.AmberFill,
+                        Border = Theme.AmberBorder
+                    };
+                default:
+                    string spd = port.Speed ?? "—";
+                    bool superSpeed = spd.IndexOf("SuperSpeed", StringComparison.OrdinalIgnoreCase) >= 0;
+                    bool warn = port.HasWarning || DeviceClassifier.IsSlowOrFault(port);
+                    if (spd == "—")
+                    {
+                        return new TableCellData { Kind = CellKind.MonoText, Text = "—", Ink = Theme.TextMuted };
+                    }
+                    return new TableCellData
+                    {
+                        Kind = CellKind.Pill,
+                        Text = spd,
+                        Ink = warn ? Theme.Amber : (superSpeed ? Theme.Accent : Theme.TextSecondary),
+                        Fill = warn ? Theme.AmberFill : (superSpeed ? Theme.AccentFill : Theme.Well),
+                        Border = warn ? Theme.AmberBorder : (superSpeed ? Theme.AccentBorder : Theme.Hairline)
+                    };
+            }
+        }
+
+        private TableCellData ProvideProcessCell(int row, int col)
+        {
+            ProcessSample process = shownProcesses[row];
+            switch (col)
+            {
+                case 0:
+                    return new TableCellData { Kind = CellKind.Text, Text = process.Name, Ink = Theme.TextPrimary };
+                case 1:
+                    return new TableCellData { Kind = CellKind.MonoText, Text = process.Id.ToString(), Ink = Theme.TextMuted };
+                case 2:
+                    double cpuVal = process.Cpu ?? 0.0;
+                    return new TableCellData
+                    {
+                        Kind = CellKind.BarMetric,
+                        Text = Percent(process.Cpu),
+                        Ink = cpuVal >= 20.0 ? Theme.PickThresholdColor(cpuVal) : (cpuVal > 0.5 ? Theme.TextPrimary : Theme.TextSecondary),
+                        Fill = Theme.PickThresholdColor(cpuVal),
+                        BarFraction = Math.Min(1.0, cpuVal / 100.0)
+                    };
+                case 3:
+                    long ws = process.WorkingSet ?? 0L;
+                    double memRatio = (activity != null && activity.MemoryTotalBytes.HasValue && activity.MemoryTotalBytes.Value > 0)
+                        ? Math.Min(1.0, ws / (double)activity.MemoryTotalBytes.Value * 4.0)
+                        : Math.Min(1.0, ws / (1024.0 * 1024.0 * 1024.0));
+                    return new TableCellData
+                    {
+                        Kind = CellKind.BarMetric,
+                        Text = Bytes(process.WorkingSet),
+                        Ink = ws >= 512L * 1024L * 1024L ? Theme.TextPrimary : Theme.TextSecondary,
+                        Fill = Theme.Accent,
+                        BarFraction = memRatio
+                    };
+                case 4:
+                    bool activeRead = process.ReadRate.HasValue && process.ReadRate.Value > 0.5;
+                    return new TableCellData
+                    {
+                        Kind = CellKind.Rate,
+                        Text = Rate(process.ReadRate),
+                        Ink = activeRead ? Theme.TextPrimary : Theme.TextMuted
+                    };
+                case 5:
+                    bool activeWrite = process.WriteRate.HasValue && process.WriteRate.Value > 0.5;
+                    return new TableCellData
+                    {
+                        Kind = CellKind.Rate,
+                        Text = Rate(process.WriteRate),
+                        Ink = activeWrite ? Theme.Accent : Theme.TextMuted
+                    };
+                default:
+                    bool netOk = activity != null && activity.NetworkTables != 0;
+                    int connCount = process.Connections.Count;
+                    return new TableCellData
+                    {
+                        Kind = CellKind.MonoText,
+                        Text = !netOk ? "—" : connCount.ToString(),
+                        Ink = connCount > 0 ? Theme.TextPrimary : Theme.TextMuted
+                    };
+            }
         }
 
         private IComparable ProcessSortValue(ProcessSample process)
@@ -422,121 +1746,44 @@ namespace PcActivityMonitor
 
         private string RowKey(int index)
         {
-            if (page == 0) return shownPorts[index].Key;
-            if (page == 1) return shownProcesses[index].Key;
-            return shownEvents[index].Id.ToString();
+            if (page == 1 && index >= 0 && index < shownPorts.Count) return shownPorts[index].Key;
+            if (page == 2 && index >= 0 && index < shownProcesses.Count) return shownProcesses[index].Key;
+            if (page == 3 && index >= 0 && index < shownEvents.Count) return shownEvents[index].Id.ToString();
+            return "";
         }
 
-        private void ConfigureGrid()
+        private void ShowDetails(bool resetScroll)
         {
-            table.Dock = DockStyle.Fill;
-            table.Margin = Padding.Empty;
-            table.BackgroundColor = Canvas;
-            table.BorderStyle = BorderStyle.None;
-            table.GridColor = Rule;
-            table.RowHeadersVisible = false;
-            table.ReadOnly = true;
-            table.MultiSelect = false;
-            table.AllowUserToAddRows = false;
-            table.AllowUserToDeleteRows = false;
-            table.AllowUserToResizeRows = false;
-            table.AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill;
-            table.SelectionMode = DataGridViewSelectionMode.FullRowSelect;
-            table.CellBorderStyle = DataGridViewCellBorderStyle.SingleHorizontal;
-            table.ColumnHeadersBorderStyle = DataGridViewHeaderBorderStyle.Single;
-            table.ColumnHeadersHeight = 32;
-            table.ColumnHeadersHeightSizeMode = DataGridViewColumnHeadersHeightSizeMode.DisableResizing;
-            table.EnableHeadersVisualStyles = false;
-            table.RowTemplate.Height = 32;
-            table.DefaultCellStyle.BackColor = Canvas;
-            table.DefaultCellStyle.ForeColor = Ink;
-            table.DefaultCellStyle.SelectionBackColor = Color.FromArgb(46, 74, 92);
-            table.DefaultCellStyle.SelectionForeColor = Color.White;
-            table.DefaultCellStyle.Padding = new Padding(5, 0, 3, 0);
-            table.ColumnHeadersDefaultCellStyle.BackColor = Surface;
-            table.ColumnHeadersDefaultCellStyle.ForeColor = Muted;
-            table.AlternatingRowsDefaultCellStyle.BackColor = Color.FromArgb(24, 34, 46);
-            table.VirtualMode = true;
-            table.AccessibleName = "监控数据";
-            table.CellValueNeeded += ReadCell;
-            table.SelectionChanged += (sender, e) =>
-            {
-                if (updatingRows || table.CurrentCell == null) return;
-                selectionKeys[page] = RowKey(table.CurrentCell.RowIndex);
-                ShowDetails();
-            };
-            table.ColumnHeaderMouseClick += (sender, e) =>
-            {
-                if (page != 1) return;
-                sortDescending = sortColumn == e.ColumnIndex ? !sortDescending : e.ColumnIndex != 0;
-                sortColumn = e.ColumnIndex;
-                RefreshRows();
-            };
-        }
-
-        private void ReadCell(object sender, DataGridViewCellValueEventArgs e)
-        {
-            if (page == 0 && e.RowIndex < shownPorts.Count)
-            {
-                UsbPort port = shownPorts[e.RowIndex];
-                switch (e.ColumnIndex)
-                {
-                    case 0: e.Value = port.Hub; break;
-                    case 1: e.Value = port.Number == 0 ? "—" : port.Number.ToString(); break;
-                    case 2: e.Value = port.Device ?? "—"; break;
-                    case 3: e.Value = port.Status; break;
-                    case 4: e.Value = port.Speed ?? "—"; break;
-                }
-            }
-            else if (page == 1 && e.RowIndex < shownProcesses.Count)
-            {
-                ProcessSample process = shownProcesses[e.RowIndex];
-                switch (e.ColumnIndex)
-                {
-                    case 0: e.Value = process.Name; break;
-                    case 1: e.Value = process.Id; break;
-                    case 2: e.Value = Percent(process.Cpu); break;
-                    case 3: e.Value = Bytes(process.WorkingSet); break;
-                    case 4: e.Value = Rate(process.ReadRate); break;
-                    case 5: e.Value = Rate(process.WriteRate); break;
-                    case 6: e.Value = activity.NetworkTables == 0 ? "—" : process.Connections.Count.ToString(); break;
-                }
-            }
-            else if (page == 2 && e.RowIndex < shownEvents.Count)
-            {
-                ActivityEvent item = shownEvents[e.RowIndex];
-                switch (e.ColumnIndex)
-                {
-                    case 0: e.Value = item.Time.ToString("HH:mm:ss"); break;
-                    case 1: e.Value = item.Kind; break;
-                    case 2: e.Value = item.Subject; break;
-                    case 3: e.Value = item.Where; break;
-                }
-            }
-        }
-
-        private void ShowDetails()
-        {
-            int index = table.CurrentCell == null ? -1 : table.CurrentCell.RowIndex;
-            string text;
+            var model = new InspectorModel();
             if (page == 0)
             {
-                detailTitle.Text = "USB 插口详情";
-                if (index < 0) text = "读取到的插口会显示在左侧。";
-                else
+                UsbPort port = FindUsbPort(overviewSelectedDeviceKey);
+                if (port == null)
                 {
-                    UsbPort port = shownPorts[index];
-                    text = PortLabel(port) + "\n\n状态    " + port.Status + "\n设备    " + (port.Device ?? "—")
-                        + "\n速率    " + (port.Speed ?? "—") + "\nVID:PID    " + (port.HardwareId ?? "—")
-                        + "\n\nWindows 连接路径\n" + (port.Location ?? "—")
-                        + "\n\n设备实例\n" + (port.InstanceId ?? "—");
+                    if (!drawerAnimator.IsActive)
+                    {
+                        inspector.SetModel(null, resetScroll);
+                    }
+                    return;
                 }
+                FillUsbInspector(model, port);
             }
             else if (page == 1)
             {
-                detailTitle.Text = "进程详情";
-                if (index < 0) text = "输入进程名或 PID 可筛选列表。";
-                else
+                int index = tableView.SelectedIndex;
+                model.EmptyTitle = "USB 插口详情";
+                model.EmptyBody = "读取到的插口会显示在左侧列表，选中一行即可查看控制器路径与设备实例。";
+                if (index >= 0 && index < shownPorts.Count)
+                {
+                    FillUsbInspector(model, shownPorts[index]);
+                }
+            }
+            else if (page == 2)
+            {
+                int index = tableView.SelectedIndex;
+                model.EmptyTitle = "进程详情";
+                model.EmptyBody = "输入进程名称或 PID 可快速筛选列表，选中任意进程查看可执行路径与实时网络端点。";
+                if (index >= 0 && index < shownProcesses.Count)
                 {
                     ProcessSample process = shownProcesses[index];
                     if (imagePathKey != process.Key)
@@ -544,35 +1791,189 @@ namespace PcActivityMonitor
                         imagePathKey = process.Key;
                         imagePath = ActivitySampler.ImagePath(process.Id, process.Started);
                     }
-                    text = process.Name + "   PID " + process.Id + "\n\n程序路径\n" + (imagePath ?? "不可用") + "\n\n网络端点";
-                    var report = new StringBuilder(text);
-                    if (process.Connections.Count == 0) report.Append(activity.NetworkTables == 4 ? "\n无" : "\n无可读数据");
-                    foreach (Connection connection in process.Connections)
+
+                    model.HeaderIcon = IconKind.Process;
+                    model.HeaderTitle = process.Name;
+                    model.HeaderSubtitle = "PID " + process.Id;
+                    model.BadgeText = Percent(process.Cpu) + " CPU";
+                    double cpuVal = process.Cpu ?? 0.0;
+                    Color cpuTone = Theme.PickThresholdColor(cpuVal);
+                    model.BadgeInk = cpuTone;
+                    model.BadgeFill = Theme.WithAlpha(cpuTone, 26);
+                    model.BadgeBorder = Theme.WithAlpha(cpuTone, 70);
+
+                    model.Specs.Add(new InspectorPair { Label = "工作集内存", Value = Bytes(process.WorkingSet), IsMono = true });
+                    model.Specs.Add(new InspectorPair { Label = "读取速率", Value = Rate(process.ReadRate), IsMono = true });
+                    model.Specs.Add(new InspectorPair { Label = "写入速率", Value = Rate(process.WriteRate), IsMono = true });
+                    model.Specs.Add(new InspectorPair
                     {
-                        report.Append("\n\n").Append(connection.Protocol).Append("  ").Append(connection.State)
-                            .Append("\n本地  ").Append(connection.Local);
-                        if (connection.Remote != "—") report.Append("\n远端  ").Append(connection.Remote);
+                        Label = "网络端点",
+                        Value = activity != null && activity.NetworkTables > 0 ? process.Connections.Count.ToString() : "—",
+                        IsMono = true
+                    });
+
+                    model.Blocks.Add(new InspectorCopyBlock { Label = "程序映像路径", Content = imagePath ?? "不可用", IsMono = true });
+
+                    for (int i = 0; i < process.Connections.Count; i++)
+                    {
+                        Connection conn = process.Connections[i];
+                        model.Endpoints.Add(new InspectorEndpoint
+                        {
+                            Protocol = conn.Protocol,
+                            State = conn.State,
+                            Local = conn.Local,
+                            Remote = conn.Remote
+                        });
                     }
-                    text = report.ToString();
+                    if (process.Connections.Count == 0)
+                    {
+                        string msg = (activity != null && activity.NetworkTables == 4) ? "当前无活跃 TCP / UDP 端点" : "部分系统网络表不可读";
+                        model.Blocks.Add(new InspectorCopyBlock { Label = "网络端点", Content = msg, IsMono = false });
+                    }
                 }
             }
             else
             {
-                detailTitle.Text = "事件详情";
-                if (index < 0) text = "活动记录包含运行期间观察到的 USB 插拔、进程启动和进程退出。";
-                else
+                int index = timelineView.SelectedIndex;
+                model.EmptyTitle = "事件详情";
+                model.EmptyBody = "活动记录会自动保存并在重启后恢复，包含 USB 插拔、进程启动与退出。";
+                if (index >= 0 && index < shownEvents.Count)
                 {
                     ActivityEvent item = shownEvents[index];
-                    text = item.Kind + "\n\n" + item.Subject + "\n" + item.Where + "\n\n检测时间\n" + item.Time.ToString("yyyy-MM-dd HH:mm:ss");
+                    bool usbEvent = item.Kind.StartsWith("USB", StringComparison.Ordinal);
+                    model.HeaderIcon = usbEvent ? IconKind.Usb : IconKind.Process;
+                    model.HeaderTitle = item.Subject ?? "—";
+                    model.HeaderSubtitle = item.Time.ToString("yyyy-MM-dd HH:mm:ss");
+                    model.BadgeText = item.Kind;
+
+                    Color tone = Theme.TextSecondary;
+                    if (item.Kind == "USB 插入") tone = Theme.Emerald;
+                    else if (item.Kind == "USB 拔出") tone = Theme.Amber;
+                    else if (item.Kind == "进程启动") tone = Theme.Accent;
+
+                    model.BadgeInk = tone;
+                    model.BadgeFill = Theme.WithAlpha(tone, 26);
+                    model.BadgeBorder = Theme.WithAlpha(tone, 70);
+
+                    model.Specs.Add(new InspectorPair { Label = "事件类型", Value = item.Kind, IsMono = false, ValueColor = tone });
+                    model.Specs.Add(new InspectorPair { Label = "触发时间", Value = item.Time.ToString("HH:mm:ss"), IsMono = true });
+                    model.Blocks.Add(new InspectorCopyBlock { Label = "目标对象", Content = item.Subject ?? "—", IsMono = false });
+                    model.Blocks.Add(new InspectorCopyBlock { Label = "来源 / 上下文", Content = item.Where ?? "—", IsMono = true });
                 }
             }
-            text = text.Replace("\n", Environment.NewLine);
-            if (detail.Text != text) detail.Text = text;
+
+            inspector.SetModel(model, resetScroll);
         }
 
-        private static string PortLabel(UsbPort port) { return port.Hub + (port.Number == 0 ? "" : "  /  插口 " + port.Number); }
-        private static string Percent(double? value) { return value.HasValue ? value.Value.ToString("0.0") + "%" : "—"; }
-        private static string Rate(double? value) { return value.HasValue ? Bytes(value) + "/s" : "—"; }
+        private static void FillUsbInspector(InspectorModel model, UsbPort port)
+        {
+            bool warn = port.HasWarning || DeviceClassifier.IsSlowOrFault(port);
+            model.HeaderIcon = DeviceClassifier.Classify(port);
+            model.HeaderTitle = port.Device ?? "空闲端口";
+            model.HeaderSubtitle = PortLabel(port);
+            model.BadgeText = port.Status;
+
+            if (port.HasWarning && !string.IsNullOrEmpty(port.DiagnosticHint))
+            {
+                model.AlertText = port.DiagnosticHint;
+            }
+
+            if (port.Connected)
+            {
+                if (port.HasWarning)
+                {
+                    model.BadgeInk = Theme.Amber;
+                    model.BadgeFill = Theme.AmberFill;
+                    model.BadgeBorder = Theme.AmberBorder;
+                }
+                else
+                {
+                    model.BadgeInk = Theme.Emerald;
+                    model.BadgeFill = Theme.EmeraldFill;
+                    model.BadgeBorder = Theme.EmeraldBorder;
+                }
+            }
+            else if (port.Status == "空闲")
+            {
+                model.BadgeInk = Theme.TextMuted;
+                model.BadgeFill = Theme.MutedFill;
+                model.BadgeBorder = Theme.MutedBorder;
+            }
+            else
+            {
+                model.BadgeInk = Theme.Amber;
+                model.BadgeFill = Theme.AmberFill;
+                model.BadgeBorder = Theme.AmberBorder;
+            }
+
+            string hubTag = port.HubIndex > 0
+                ? "Hub #" + port.HubIndex + (port.Number > 0 ? " / 端口 " + port.Number : "")
+                : (port.Number > 0 ? "端口 " + port.Number : "—");
+            string usbVersion = DiagnosticExporter.FormatBcdUsb(port.BcdUsb);
+            string connectorForm;
+            if (port.IsTypeC)
+            {
+                connectorForm = port.CompanionPortNumber > 0
+                    ? "Type-C (伴生端口 " + port.CompanionPortNumber + ")"
+                    : "Type-C";
+            }
+            else if (port.CompanionPortNumber > 0)
+            {
+                connectorForm = "标准接口 (伴生端口 " + port.CompanionPortNumber + ")";
+            }
+            else
+            {
+                connectorForm = port.Connected ? "标准接口" : "—";
+            }
+
+            model.Specs.Add(new InspectorPair { Label = "集线器", Value = port.Hub ?? "—", IsMono = false });
+            model.Specs.Add(new InspectorPair { Label = "拓扑编号", Value = hubTag, IsMono = true });
+            model.Specs.Add(new InspectorPair
+            {
+                Label = "协商速率",
+                Value = port.Speed ?? "—",
+                IsMono = true,
+                ValueColor = warn ? Theme.Amber : Theme.Accent
+            });
+            model.Specs.Add(new InspectorPair { Label = "USB 协议版本", Value = usbVersion, IsMono = true });
+            model.Specs.Add(new InspectorPair
+            {
+                Label = "接口形态",
+                Value = connectorForm,
+                IsMono = false,
+                ValueColor = port.IsTypeC ? Theme.Accent : Color.Empty
+            });
+            if (!string.IsNullOrEmpty(port.Manufacturer))
+            {
+                model.Specs.Add(new InspectorPair { Label = "制造商", Value = port.Manufacturer, IsMono = false });
+            }
+            if (!string.IsNullOrEmpty(port.ProductName) &&
+                !string.Equals(port.ProductName, port.Device, StringComparison.OrdinalIgnoreCase))
+            {
+                model.Specs.Add(new InspectorPair { Label = "产品名称", Value = port.ProductName, IsMono = false });
+            }
+            model.Specs.Add(new InspectorPair { Label = "VID : PID", Value = port.HardwareId ?? "—", IsMono = true });
+
+            model.Blocks.Add(new InspectorCopyBlock { Label = "Windows 连接路径", Content = port.Location ?? "—", IsMono = true });
+            model.Blocks.Add(new InspectorCopyBlock { Label = "设备实例 ID", Content = port.InstanceId ?? "—", IsMono = true });
+        }
+
+        private static string PortLabel(UsbPort port)
+        {
+            if (port == null) return "—";
+            if (!string.IsNullOrEmpty(port.ShortPortTag)) return port.ShortPortTag;
+            return (port.Hub ?? "未知集线器") + (port.Number == 0 ? "" : " / 端口 " + port.Number);
+        }
+
+        private static string Percent(double? value)
+        {
+            return value.HasValue ? value.Value.ToString("0.0") + "%" : "—";
+        }
+
+        private static string Rate(double? value)
+        {
+            return value.HasValue ? Bytes(value) + "/s" : "—";
+        }
 
         private static string Bytes(double? value)
         {
@@ -580,41 +1981,237 @@ namespace PcActivityMonitor
             double amount = value.Value;
             string[] units = { "B", "KB", "MB", "GB", "TB" };
             int unit = 0;
-            while (amount >= 1024 && unit < units.Length - 1) { amount /= 1024; unit++; }
+            while (amount >= 1024 && unit < units.Length - 1)
+            {
+                amount /= 1024;
+                unit++;
+            }
             return amount.ToString(unit == 0 ? "0" : "0.0") + " " + units[unit];
         }
 
-        private static Label LabelText(string text, float size, Color color)
+        protected override void Dispose(bool disposing)
         {
-            return new Label { Text = text, Font = new Font("Microsoft YaHei UI", size), ForeColor = color,
-                Dock = DockStyle.Fill, Margin = Padding.Empty, AutoEllipsis = true };
+            Icon iconToDispose = null;
+            if (disposing)
+            {
+                if (drawerAnimator != null)
+                {
+                    AnimationScheduler.Unregister(drawerAnimator);
+                    drawerAnimator.SnapClosed();
+                }
+                timer.Dispose();
+                deviceChangeTimer.Dispose();
+                eventSaveTimer.Dispose();
+
+                if (trayIcon != null)
+                {
+                    trayIcon.Visible = false;
+                    trayIcon.Icon = null;
+                    trayIcon.Dispose();
+                    trayIcon = null;
+                }
+                if (trayMenu != null)
+                {
+                    trayMenu.Dispose();
+                    trayMenu = null;
+                }
+                if (trayIconGraphic != null)
+                {
+                    trayIconGraphic.Dispose();
+                    trayIconGraphic = null;
+                }
+                if (appIcon != null)
+                {
+                    Icon = null;
+                    iconToDispose = appIcon;
+                    appIcon = null;
+                }
+            }
+            base.Dispose(disposing);
+            if (iconToDispose != null)
+            {
+                iconToDispose.Dispose();
+            }
         }
 
-        private static Control Meter(string name, Label value)
+        [StructLayout(LayoutKind.Sequential)]
+        private struct NativeRect
         {
-            var layout = new TableLayoutPanel { Dock = DockStyle.Fill, BackColor = Surface, ColumnCount = 1, RowCount = 2,
-                Margin = new Padding(0, 0, 1, 0), Padding = new Padding(13, 6, 8, 4) };
-            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 21));
-            layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-            layout.Controls.Add(LabelText(name, 8.5f, Muted), 0, 0);
-            layout.Controls.Add(value, 0, 1);
-            return layout;
+            public int Left;
+            public int Top;
+            public int Right;
+            public int Bottom;
         }
 
-        private static Button ActionButton(string text)
+        [DllImport("user32.dll", SetLastError = true)]
+        private static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int x, int y, int cx, int cy, uint uFlags);
+
+        [DllImport("user32.dll")]
+        private static extern uint GetDpiForWindow(IntPtr hwnd);
+
+        private sealed class DrawerSlideAnimator : IAnimatable
         {
-            var button = new Button { Text = text, Size = new Size(94, 33), Margin = new Padding(0, 0, 6, 0),
-                FlatStyle = FlatStyle.Flat, BackColor = Surface, ForeColor = Ink, UseVisualStyleBackColor = false };
-            button.FlatAppearance.BorderColor = Rule;
-            button.FlatAppearance.MouseOverBackColor = Color.FromArgb(67, 101, 120);
-            return button;
+            private readonly MonitorWindow _owner;
+            private readonly TweenValue _progress = new TweenValue(0f, 0.22f, CubicBezier.EaseDrawer);
+            private bool _targetOpen;
+
+            public DrawerSlideAnimator(MonitorWindow owner)
+            {
+                _owner = owner;
+            }
+
+            public float Progress { get { return _progress.Value; } }
+            public bool IsTargetOpen { get { return _targetOpen; } }
+            public bool IsActive { get { return _progress.IsActive; } }
+            public bool ShouldShowDrawer { get { return _targetOpen || _progress.IsActive || _progress.Value > 0.001f; } }
+
+            public void OpenAnimated()
+            {
+                if (_targetOpen && _progress.IsActive) return;
+                _targetOpen = true;
+                if (_progress.Value >= 0.999f)
+                {
+                    _progress.Snap(1f);
+                    return;
+                }
+                float duration = 0.22f * Math.Max(0.35f, 1f - _progress.Value);
+                _progress.AnimateTo(1f, duration, CubicBezier.EaseDrawer);
+                AnimationScheduler.Wake();
+            }
+
+            public void CloseAnimated()
+            {
+                if (!_targetOpen && _progress.IsActive) return;
+                _targetOpen = false;
+                if (_progress.Value <= 0.001f)
+                {
+                    _progress.Snap(0f);
+                    return;
+                }
+                float duration = 0.17f * Math.Max(0.35f, _progress.Value);
+                _progress.AnimateTo(0f, duration, CubicBezier.EaseOutStrong);
+                AnimationScheduler.Wake();
+            }
+
+            public void SnapOpen()
+            {
+                _targetOpen = true;
+                _progress.Snap(1f);
+            }
+
+            public void SnapClosed()
+            {
+                _targetOpen = false;
+                _progress.Snap(0f);
+            }
+
+            public bool Advance(float dt)
+            {
+                if (_owner.IsDisposed || !_progress.IsActive)
+                {
+                    return false;
+                }
+
+                bool stillRunning = _progress.Step(dt);
+                _owner.ApplyHomeDrawerFrame(!stillRunning && !_targetOpen);
+                return stillRunning;
+            }
         }
 
-        private sealed class ActivityEvent
+        private sealed class CardFramePanel : Panel
         {
-            public readonly Guid Id = Guid.NewGuid();
-            public DateTime Time;
-            public string Kind, Subject, Where;
+            private static int CaptionHeight { get { return Theme.S(36); } }
+            private string _caption = "";
+            private string _hint = "";
+            private Control _childA;
+            private Control _childB;
+            private readonly EventHandler _themeHandler;
+
+            public CardFramePanel()
+            {
+                SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint |
+                    ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
+                BackColor = Theme.CardSurface;
+                _themeHandler = delegate
+                {
+                    BackColor = Theme.CardSurface;
+                    LayoutChildren();
+                    Invalidate();
+                };
+                Theme.ThemeChanged += _themeHandler;
+            }
+
+            public void AddContentControls(Control a, Control b)
+            {
+                _childA = a;
+                _childB = b;
+                Controls.Add(a);
+                Controls.Add(b);
+                LayoutChildren();
+            }
+
+            public void RelayoutChildren()
+            {
+                LayoutChildren();
+            }
+
+            public void SetCaption(string caption, string hint)
+            {
+                string c = caption ?? "";
+                string h = hint ?? "";
+                if (_caption == c && _hint == h) return;
+                _caption = c;
+                _hint = h;
+                Invalidate(new Rectangle(0, 0, Width, CaptionHeight));
+            }
+
+            protected override void OnResize(EventArgs e)
+            {
+                base.OnResize(e);
+                LayoutChildren();
+            }
+
+            private void LayoutChildren()
+            {
+                var contentBounds = new Rectangle(1, CaptionHeight, Math.Max(40, Width - 2), Math.Max(40, Height - CaptionHeight - Theme.S(8)));
+                if (_childA != null) _childA.Bounds = contentBounds;
+                if (_childB != null) _childB.Bounds = contentBounds;
+            }
+
+            protected override void OnPaint(PaintEventArgs e)
+            {
+                Graphics g = e.Graphics;
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+
+                Theme.DrawRoundedCard(g, ClientRectangle, Theme.Sf(12f), Theme.CardSurface, Theme.Hairline, true);
+
+                using (var pen = new Pen(Theme.Hairline, 1f))
+                {
+                    g.DrawLine(pen, 1, CaptionHeight - 1, Width - 2, CaptionHeight - 1);
+                }
+
+                int padX = Theme.S(16);
+                int hintW = string.IsNullOrEmpty(_hint) ? 0
+                    : TextRenderer.MeasureText(_hint, Theme.FontMicro, new Size(int.MaxValue, int.MaxValue),
+                        TextFormatFlags.NoPadding | TextFormatFlags.SingleLine).Width + Theme.S(12);
+
+                var capRect = new Rectangle(padX, 0, Math.Max(Theme.S(40), Width - padX * 2 - hintW), CaptionHeight - 1);
+                TextRenderer.DrawText(g, _caption, Theme.FontSmall, capRect, Theme.TextSecondary,
+                    TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding);
+
+                if (hintW > 0)
+                {
+                    var hintRect = new Rectangle(Width - padX - hintW, 0, hintW, CaptionHeight - 1);
+                    TextRenderer.DrawText(g, _hint, Theme.FontMicro, hintRect, Theme.TextMuted,
+                        TextFormatFlags.Right | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding | TextFormatFlags.SingleLine);
+                }
+            }
+
+            protected override void Dispose(bool disposing)
+            {
+                if (disposing) Theme.ThemeChanged -= _themeHandler;
+                base.Dispose(disposing);
+            }
         }
     }
 }

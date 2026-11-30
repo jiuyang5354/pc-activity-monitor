@@ -1,16 +1,897 @@
 using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Drawing;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Threading;
 using System.Windows.Forms;
 
 namespace PcActivityMonitor
 {
+    internal sealed class ActivityEvent
+    {
+        public readonly Guid Id = Guid.NewGuid();
+        public DateTime Time;
+        public string Kind, Subject, Where;
+    }
+
     internal static class Program
     {
+        public const string AppVersion = "2.0.0";
+
         [STAThread]
-        private static void Main()
+        private static int Main(string[] args)
         {
+            EnableDpiAwareness();
+
+            int initialTab = 0;
+            Size? initialSize = null;
+            bool startDark = false;
+            bool selectFirstDevice = false;
+            bool disableTray = false;
+            bool showHelp = false;
+            bool showVersion = false;
+            bool exportRequested = false;
+            string exportJsonPath = null;
+
+            if (args != null)
+            {
+                for (int i = 0; i < args.Length; i++)
+                {
+                    string arg = args[i];
+                    if (string.IsNullOrEmpty(arg)) continue;
+
+                    if (arg == "--help" || arg == "-h" || arg == "/?")
+                    {
+                        showHelp = true;
+                    }
+                    else if (arg == "--version" || arg == "-v")
+                    {
+                        showVersion = true;
+                    }
+                    else if (arg == "--no-tray")
+                    {
+                        disableTray = true;
+                    }
+                    else if (arg == "--export-json")
+                    {
+                        exportRequested = true;
+                        if (i + 1 < args.Length && !args[i + 1].StartsWith("--", StringComparison.Ordinal))
+                        {
+                            exportJsonPath = args[i + 1];
+                            i++;
+                        }
+                    }
+                    else if (arg.StartsWith("--export-json=", StringComparison.Ordinal))
+                    {
+                        exportRequested = true;
+                        exportJsonPath = arg.Substring("--export-json=".Length);
+                    }
+                    else if (arg == "--tab" && i + 1 < args.Length)
+                    {
+                        int parsed;
+                        if (int.TryParse(args[i + 1], NumberStyles.Integer, CultureInfo.InvariantCulture, out parsed))
+                            initialTab = parsed;
+                        i++;
+                    }
+                    else if (arg == "--size" && i + 1 < args.Length)
+                    {
+                        string[] parts = args[i + 1].Split('x', 'X');
+                        int w;
+                        int h;
+                        if (parts.Length == 2 &&
+                            int.TryParse(parts[0], NumberStyles.Integer, CultureInfo.InvariantCulture, out w) &&
+                            int.TryParse(parts[1], NumberStyles.Integer, CultureInfo.InvariantCulture, out h))
+                        {
+                            initialSize = new Size(w, h);
+                        }
+                        i++;
+                    }
+                    else if (arg == "--theme" && i + 1 < args.Length)
+                    {
+                        startDark = string.Equals(args[i + 1], "dark", StringComparison.OrdinalIgnoreCase);
+                        i++;
+                    }
+                    else if (arg == "--select-device")
+                    {
+                        selectFirstDevice = true;
+                    }
+                }
+            }
+
+            if (showHelp)
+            {
+                WriteCliOutput(BuildHelpText());
+                return 0;
+            }
+
+            if (showVersion)
+            {
+                WriteCliOutput("PcActivityMonitor " + AppVersion);
+                return 0;
+            }
+
+            if (exportRequested)
+            {
+                if (string.IsNullOrEmpty(exportJsonPath))
+                {
+                    WriteCliOutput("参数错误: --export-json 需要指定输出文件路径。");
+                    return 1;
+                }
+                return RunHeadlessExport(exportJsonPath);
+            }
+
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
-            Application.Run(new MonitorWindow());
+
+            if (startDark) Theme.ApplyMode(true);
+            Application.Run(new MonitorWindow(initialTab, initialSize, selectFirstDevice, disableTray));
+            return 0;
+        }
+
+        private static string BuildHelpText()
+        {
+            var sb = new StringBuilder();
+            sb.AppendLine("电脑活动监控 (PcActivityMonitor " + AppVersion + ")");
+            sb.AppendLine("用法: PcActivityMonitor.exe [选项]");
+            sb.AppendLine();
+            sb.AppendLine("选项:");
+            sb.AppendLine("  --tab <0|1|2|3>         启动后打开指定页面 (0 首页 | 1 USB 拓扑 | 2 后台进程 | 3 活动记录)");
+            sb.AppendLine("  --size <宽x高>          指定初始窗口逻辑尺寸，例如 --size 1320x820");
+            sb.AppendLine("  --theme <light|dark>    指定初始主题 (默认 light)");
+            sb.AppendLine("  --select-device         首页加载完成后自动选中首个外设");
+            sb.AppendLine("  --no-tray               禁用系统托盘图标与告警气泡");
+            sb.AppendLine("  --export-json <路径>    无窗口快速采样两次并导出 UTF-8 JSON 诊断报告后退出");
+            sb.AppendLine("  --version, -v           输出程序版本号并退出");
+            sb.AppendLine("  --help, -h              显示此帮助信息并退出");
+            return sb.ToString().TrimEnd();
+        }
+
+        private static int RunHeadlessExport(string targetPath)
+        {
+            try
+            {
+                Stopwatch sw = Stopwatch.StartNew();
+                var sampler = new ActivitySampler();
+                sampler.Capture();
+
+                UsbSnapshot usb = null;
+                try
+                {
+                    usb = UsbSampler.Capture();
+                }
+                catch (Exception) { }
+
+                int remainingMs = 350 - (int)sw.ElapsedMilliseconds;
+                if (remainingMs > 0) Thread.Sleep(remainingMs);
+
+                ActivitySnapshot activity = sampler.Capture();
+                List<ActivityEvent> events = EventLogStore.Load();
+
+                DiagnosticExporter.WriteReport(targetPath, activity, usb, events);
+                WriteCliOutput(Path.GetFullPath(targetPath));
+                return 0;
+            }
+            catch (Exception error)
+            {
+                WriteCliOutput("导出诊断报告失败: " + error.Message);
+                return 1;
+            }
+        }
+
+        private static void WriteCliOutput(string text)
+        {
+            bool attached = false;
+            try
+            {
+                IntPtr stdOut = GetStdHandle(-11);
+                bool hasStdOut = stdOut != IntPtr.Zero && stdOut != new IntPtr(-1) && GetFileType(stdOut) != 0;
+                if (!hasStdOut)
+                {
+                    attached = AttachConsole(-1);
+                }
+                Console.Out.WriteLine(text);
+                Console.Out.Flush();
+            }
+            catch (Exception) { }
+            finally
+            {
+                if (attached)
+                {
+                    try { FreeConsole(); }
+                    catch (Exception) { }
+                }
+            }
+        }
+
+        private static void EnableDpiAwareness()
+        {
+            try
+            {
+                if (SetProcessDpiAwarenessContext((IntPtr)(-4))) return;
+            }
+            catch (EntryPointNotFoundException) { }
+            catch (DllNotFoundException) { }
+
+            try
+            {
+                SetProcessDPIAware();
+            }
+            catch (EntryPointNotFoundException) { }
+            catch (DllNotFoundException) { }
+        }
+
+        [DllImport("user32.dll")]
+        private static extern bool SetProcessDpiAwarenessContext(IntPtr dpiContext);
+
+        [DllImport("user32.dll")]
+        private static extern bool SetProcessDPIAware();
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool AttachConsole(int dwProcessId);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool FreeConsole();
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern IntPtr GetStdHandle(int nStdHandle);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern uint GetFileType(IntPtr hFile);
+    }
+
+    internal static class EventLogStore
+    {
+        public const int MaxPersistedEvents = 500;
+        private static readonly UTF8Encoding Utf8NoBom = new UTF8Encoding(false);
+
+        public static string GetLogPath()
+        {
+            try
+            {
+                string localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+                if (string.IsNullOrEmpty(localAppData)) return null;
+                return Path.Combine(Path.Combine(localAppData, "PcActivityMonitor"), "events.log");
+            }
+            catch (Exception)
+            {
+                return null;
+            }
+        }
+
+        public static List<ActivityEvent> Load()
+        {
+            bool loadFailed;
+            return Load(out loadFailed);
+        }
+
+        public static List<ActivityEvent> Load(out bool loadFailed)
+        {
+            loadFailed = false;
+            var loaded = new List<ActivityEvent>();
+            try
+            {
+                string path = GetLogPath();
+                if (string.IsNullOrEmpty(path) || !File.Exists(path)) return loaded;
+
+                string[] lines = File.ReadAllLines(path, Utf8NoBom);
+                int nonEmptyLines = 0;
+                for (int i = 0; i < lines.Length; i++)
+                {
+                    if (!string.IsNullOrEmpty(lines[i]) && lines[i].Trim().Length > 0)
+                    {
+                        nonEmptyLines++;
+                    }
+                    ActivityEvent item = ParseLine(lines[i]);
+                    if (item != null) loaded.Add(item);
+                }
+
+                if (nonEmptyLines > 0 && loaded.Count == 0)
+                {
+                    loadFailed = true;
+                }
+
+                if (loaded.Count > MaxPersistedEvents)
+                {
+                    loaded.RemoveRange(0, loaded.Count - MaxPersistedEvents);
+                }
+
+                // File is stored oldest-to-newest; runtime list keeps newest at index 0.
+                loaded.Reverse();
+            }
+            catch (Exception)
+            {
+                loadFailed = true;
+                loaded.Clear();
+            }
+            return loaded;
+        }
+
+        public static bool Save(IList<ActivityEvent> newestFirstEvents)
+        {
+            string tempPath = null;
+            try
+            {
+                string path = GetLogPath();
+                if (string.IsNullOrEmpty(path)) return false;
+
+                string dir = Path.GetDirectoryName(path);
+                if (string.IsNullOrEmpty(dir)) return false;
+                if (!Directory.Exists(dir))
+                {
+                    Directory.CreateDirectory(dir);
+                }
+
+                var sb = new StringBuilder();
+                if (newestFirstEvents != null)
+                {
+                    int count = Math.Min(MaxPersistedEvents, newestFirstEvents.Count);
+                    for (int i = count - 1; i >= 0; i--)
+                    {
+                        ActivityEvent item = newestFirstEvents[i];
+                        if (item == null || string.IsNullOrEmpty(item.Kind)) continue;
+
+                        sb.Append("{\"time\":");
+                        DiagnosticExporter.AppendJsonString(sb, item.Time.ToString("o", CultureInfo.InvariantCulture));
+                        sb.Append(",\"kind\":");
+                        DiagnosticExporter.AppendJsonString(sb, item.Kind);
+                        sb.Append(",\"subject\":");
+                        DiagnosticExporter.AppendJsonString(sb, item.Subject ?? "");
+                        sb.Append(",\"where\":");
+                        DiagnosticExporter.AppendJsonString(sb, item.Where ?? "");
+                        sb.AppendLine("}");
+                    }
+                }
+
+                tempPath = Path.Combine(dir, "events." + Guid.NewGuid().ToString("N") + ".tmp");
+                File.WriteAllText(tempPath, sb.ToString(), Utf8NoBom);
+
+                if (File.Exists(path))
+                {
+                    File.Replace(tempPath, path, null, true);
+                }
+                else
+                {
+                    try
+                    {
+                        File.Move(tempPath, path);
+                    }
+                    catch (IOException)
+                    {
+                        if (File.Exists(path))
+                        {
+                            File.Replace(tempPath, path, null, true);
+                        }
+                        else
+                        {
+                            throw;
+                        }
+                    }
+                }
+
+                tempPath = null;
+                return true;
+            }
+            catch (Exception)
+            {
+                if (!string.IsNullOrEmpty(tempPath))
+                {
+                    try
+                    {
+                        if (File.Exists(tempPath)) File.Delete(tempPath);
+                    }
+                    catch (Exception) { }
+                }
+                return false;
+            }
+        }
+
+        private static ActivityEvent ParseLine(string line)
+        {
+            if (string.IsNullOrEmpty(line)) return null;
+            string raw = line.TrimEnd('\r', '\n');
+            string trimmed = raw.Trim();
+            if (trimmed.Length == 0) return null;
+
+            if (trimmed[0] == '{')
+            {
+                Dictionary<string, string> fields = ParseFlatJsonObject(trimmed);
+                if (fields == null) return null;
+
+                string timeText, kind, subject, where;
+                if (!fields.TryGetValue("time", out timeText) || !fields.TryGetValue("kind", out kind)) return null;
+                if (string.IsNullOrEmpty(kind)) return null;
+
+                DateTime parsedTime;
+                if (!DateTime.TryParse(timeText, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out parsedTime))
+                    return null;
+
+                fields.TryGetValue("subject", out subject);
+                fields.TryGetValue("where", out where);
+                return new ActivityEvent
+                {
+                    Time = parsedTime.ToLocalTime(),
+                    Kind = kind,
+                    Subject = subject ?? "",
+                    Where = where ?? ""
+                };
+            }
+
+            // Fallback support for tab-separated lines (split before trimming so empty trailing Where is preserved)
+            string[] parts = raw.Split('\t');
+            if (parts.Length >= 4)
+            {
+                DateTime parsedTime;
+                if (!DateTime.TryParse(parts[0].Trim(), CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out parsedTime))
+                    return null;
+                string kind = parts[1].Trim();
+                if (string.IsNullOrEmpty(kind)) return null;
+                return new ActivityEvent
+                {
+                    Time = parsedTime.ToLocalTime(),
+                    Kind = kind,
+                    Subject = parts[2],
+                    Where = parts[3]
+                };
+            }
+
+            return null;
+        }
+
+        private static Dictionary<string, string> ParseFlatJsonObject(string json)
+        {
+            var dict = new Dictionary<string, string>(StringComparer.Ordinal);
+            int idx = 0;
+            int len = json.Length;
+
+            SkipWs(json, ref idx);
+            if (idx >= len || json[idx] != '{') return null;
+            idx++;
+
+            while (idx < len)
+            {
+                SkipWs(json, ref idx);
+                if (idx >= len) return null;
+                if (json[idx] == '}') return dict;
+
+                string key;
+                if (!ReadJsonString(json, ref idx, out key)) return null;
+
+                SkipWs(json, ref idx);
+                if (idx >= len || json[idx] != ':') return null;
+                idx++;
+
+                SkipWs(json, ref idx);
+                if (idx >= len) return null;
+
+                string val = null;
+                if (json[idx] == '"')
+                {
+                    if (!ReadJsonString(json, ref idx, out val)) return null;
+                }
+                else if (idx + 4 <= len && string.Compare(json, idx, "null", 0, 4, StringComparison.Ordinal) == 0)
+                {
+                    val = "";
+                    idx += 4;
+                }
+                else
+                {
+                    return null;
+                }
+
+                dict[key] = val;
+
+                SkipWs(json, ref idx);
+                if (idx >= len) return null;
+                if (json[idx] == ',')
+                {
+                    idx++;
+                    continue;
+                }
+                if (json[idx] == '}') return dict;
+                return null;
+            }
+
+            return null;
+        }
+
+        private static void SkipWs(string text, ref int idx)
+        {
+            while (idx < text.Length && char.IsWhiteSpace(text[idx])) idx++;
+        }
+
+        private static bool ReadJsonString(string text, ref int idx, out string value)
+        {
+            value = null;
+            if (idx >= text.Length || text[idx] != '"') return false;
+            idx++;
+
+            var sb = new StringBuilder();
+            while (idx < text.Length)
+            {
+                char ch = text[idx++];
+                if (ch == '"')
+                {
+                    value = sb.ToString();
+                    return true;
+                }
+                if (ch == '\\')
+                {
+                    if (idx >= text.Length) return false;
+                    char esc = text[idx++];
+                    switch (esc)
+                    {
+                        case '"': sb.Append('"'); break;
+                        case '\\': sb.Append('\\'); break;
+                        case '/': sb.Append('/'); break;
+                        case 'b': sb.Append('\b'); break;
+                        case 'f': sb.Append('\f'); break;
+                        case 'n': sb.Append('\n'); break;
+                        case 'r': sb.Append('\r'); break;
+                        case 't': sb.Append('\t'); break;
+                        case 'u':
+                            if (idx + 4 > text.Length) return false;
+                            ushort code;
+                            if (!ushort.TryParse(text.Substring(idx, 4), NumberStyles.HexNumber, CultureInfo.InvariantCulture, out code))
+                                return false;
+                            sb.Append((char)code);
+                            idx += 4;
+                            break;
+                        default:
+                            return false;
+                    }
+                }
+                else
+                {
+                    sb.Append(ch);
+                }
+            }
+            return false;
+        }
+    }
+
+    internal static class DiagnosticExporter
+    {
+        private static readonly UTF8Encoding Utf8NoBom = new UTF8Encoding(false);
+
+        public static string FormatBcdUsb(ushort bcdUsb)
+        {
+            if (bcdUsb == 0) return "—";
+            int major = ((bcdUsb >> 12) & 0xF) * 10 + ((bcdUsb >> 8) & 0xF);
+            int minor = (bcdUsb >> 4) & 0xF;
+            int sub = bcdUsb & 0xF;
+            if (sub == 0)
+            {
+                return "USB " + major.ToString(CultureInfo.InvariantCulture) + "." + minor.ToString(CultureInfo.InvariantCulture);
+            }
+            return "USB " + major.ToString(CultureInfo.InvariantCulture) + "." + minor.ToString(CultureInfo.InvariantCulture) + sub.ToString(CultureInfo.InvariantCulture);
+        }
+
+        public static void WriteReport(string filePath, ActivitySnapshot activity, UsbSnapshot usb, IList<ActivityEvent> events)
+        {
+            if (string.IsNullOrEmpty(filePath)) throw new ArgumentException("输出路径不能为空。", "filePath");
+
+            string fullPath = Path.GetFullPath(filePath);
+            string dir = Path.GetDirectoryName(fullPath);
+            if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
+            {
+                Directory.CreateDirectory(dir);
+            }
+
+            string json = BuildReportJson(activity, usb, events);
+            File.WriteAllText(fullPath, json, Utf8NoBom);
+        }
+
+        public static string BuildReportJson(ActivitySnapshot activity, UsbSnapshot usb, IList<ActivityEvent> events)
+        {
+            var sb = new StringBuilder(16384);
+            sb.AppendLine("{");
+
+            WriteKeyValLong(sb, 1, "schemaVersion", 1, true);
+            WriteKeyValString(sb, 1, "appVersion", Program.AppVersion, true);
+            WriteKeyValString(sb, 1, "exportedAt", DateTime.Now.ToString("o", CultureInfo.InvariantCulture), true);
+
+            // Machine & Environment
+            Indent(sb, 1);
+            sb.AppendLine("\"machine\": {");
+            WriteKeyValString(sb, 2, "machineName", Environment.MachineName, true);
+            WriteKeyValString(sb, 2, "userName", Environment.UserName, true);
+            WriteKeyValString(sb, 2, "osVersion", Environment.OSVersion.VersionString, true);
+            WriteKeyValBool(sb, 2, "is64BitOperatingSystem", Environment.Is64BitOperatingSystem, true);
+            WriteKeyValLong(sb, 2, "processorCount", Environment.ProcessorCount, true);
+            WriteKeyValDouble(sb, 2, "dpiScale", Theme.DpiScale, true);
+            WriteKeyValLong(sb, 2, "dpi", (long)Math.Round(Theme.DpiScale * 96.0), false);
+            Indent(sb, 1);
+            sb.AppendLine("},");
+
+            // System Telemetry
+            Indent(sb, 1);
+            if (activity == null)
+            {
+                sb.AppendLine("\"system\": null,");
+            }
+            else
+            {
+                sb.AppendLine("\"system\": {");
+                WriteKeyValString(sb, 2, "capturedAt", activity.CapturedAt.ToString("o", CultureInfo.InvariantCulture), true);
+                WriteKeyValNullableDouble(sb, 2, "cpuPercent", activity.Cpu, true);
+                WriteKeyValNullableDouble(sb, 2, "memoryPercent", activity.Memory, true);
+                WriteKeyValNullableUlong(sb, 2, "memoryUsedBytes", activity.MemoryUsedBytes, true);
+                WriteKeyValNullableUlong(sb, 2, "memoryTotalBytes", activity.MemoryTotalBytes, true);
+                double? diskRead = activity.DiskRead;
+                double? diskWrite = activity.DiskWrite;
+                WriteKeyValNullableDouble(sb, 2, "diskReadBytesPerSec", diskRead, true);
+                WriteKeyValNullableDouble(sb, 2, "diskWriteBytesPerSec", diskWrite, true);
+                WriteKeyValNullableDouble(sb, 2, "gpuPercent", activity.GpuPercent, true);
+                WriteKeyValBool(sb, 2, "hasBattery", activity.HasBattery, true);
+                WriteKeyValNullableInt(sb, 2, "batteryPercent", activity.BatteryPercent, true);
+                WriteKeyValBool(sb, 2, "batteryCharging", activity.BatteryCharging, true);
+                WriteKeyValLong(sb, 2, "processCount", activity.Processes != null ? activity.Processes.Count : 0, true);
+                WriteKeyValLong(sb, 2, "socketCount", activity.SocketCount, true);
+                WriteKeyValLong(sb, 2, "tcpCount", activity.TcpCount, true);
+                WriteKeyValLong(sb, 2, "udpCount", activity.UdpCount, true);
+                WriteKeyValLong(sb, 2, "networkTablesReadable", activity.NetworkTables, false);
+                Indent(sb, 1);
+                sb.AppendLine("},");
+            }
+
+            // USB Topology & Forensics
+            Indent(sb, 1);
+            if (usb == null)
+            {
+                sb.AppendLine("\"usb\": null,");
+            }
+            else
+            {
+                int connectedCount = 0;
+                int warningCount = 0;
+                for (int i = 0; i < usb.Ports.Count; i++)
+                {
+                    if (usb.Ports[i].Connected) connectedCount++;
+                    if (usb.Ports[i].HasWarning) warningCount++;
+                }
+
+                sb.AppendLine("\"usb\": {");
+                WriteKeyValLong(sb, 2, "hubCount", usb.HubCount, true);
+                WriteKeyValLong(sb, 2, "unreadableHubs", usb.UnreadableHubs, true);
+                WriteKeyValLong(sb, 2, "unreadablePorts", usb.UnreadablePorts, true);
+                WriteKeyValBool(sb, 2, "usedFallback", usb.UsedFallback, true);
+                WriteKeyValLong(sb, 2, "connectedCount", connectedCount, true);
+                WriteKeyValLong(sb, 2, "totalPortCount", usb.Ports.Count, true);
+                WriteKeyValLong(sb, 2, "warningCount", warningCount, true);
+
+                Indent(sb, 2);
+                sb.AppendLine("\"ports\": [");
+                for (int i = 0; i < usb.Ports.Count; i++)
+                {
+                    UsbPort port = usb.Ports[i];
+                    bool hasMore = i < usb.Ports.Count - 1;
+                    Indent(sb, 3);
+                    sb.AppendLine("{");
+                    WriteKeyValString(sb, 4, "hub", port.Hub, true);
+                    WriteKeyValLong(sb, 4, "hubIndex", port.HubIndex, true);
+                    WriteKeyValLong(sb, 4, "portNumber", port.Number, true);
+                    WriteKeyValString(sb, 4, "shortPortTag", port.ShortPortTag, true);
+                    WriteKeyValBool(sb, 4, "connected", port.Connected, true);
+                    WriteKeyValString(sb, 4, "status", port.Status, true);
+                    WriteKeyValString(sb, 4, "device", port.Device, true);
+                    WriteKeyValString(sb, 4, "productName", string.IsNullOrEmpty(port.ProductName) ? null : port.ProductName, true);
+                    WriteKeyValString(sb, 4, "manufacturer", string.IsNullOrEmpty(port.Manufacturer) ? null : port.Manufacturer, true);
+                    WriteKeyValString(sb, 4, "speed", port.Speed, true);
+                    WriteKeyValString(sb, 4, "bcdUsb", port.BcdUsb == 0 ? null : ("0x" + port.BcdUsb.ToString("X4", CultureInfo.InvariantCulture)), true);
+                    WriteKeyValString(sb, 4, "usbVersion", port.BcdUsb == 0 ? null : FormatBcdUsb(port.BcdUsb), true);
+                    WriteKeyValString(sb, 4, "deviceClass", port.DeviceClass == 0 ? null : ("0x" + port.DeviceClass.ToString("X2", CultureInfo.InvariantCulture)), true);
+                    WriteKeyValBool(sb, 4, "isTypeC", port.IsTypeC, true);
+                    WriteKeyValLong(sb, 4, "companionPortNumber", port.CompanionPortNumber, true);
+                    WriteKeyValString(sb, 4, "hardwareId", port.HardwareId, true);
+                    WriteKeyValString(sb, 4, "instanceId", port.InstanceId, true);
+                    WriteKeyValString(sb, 4, "location", port.Location, true);
+                    WriteKeyValBool(sb, 4, "hasWarning", port.HasWarning, true);
+                    WriteKeyValString(sb, 4, "diagnosticHint", string.IsNullOrEmpty(port.DiagnosticHint) ? null : port.DiagnosticHint, false);
+                    Indent(sb, 3);
+                    sb.AppendLine(hasMore ? "}," : "}");
+                }
+                Indent(sb, 2);
+                sb.AppendLine("]");
+                Indent(sb, 1);
+                sb.AppendLine("},");
+            }
+
+            // Top 25 Processes
+            var topProcesses = new List<ProcessSample>();
+            if (activity != null && activity.Processes != null)
+            {
+                topProcesses = activity.Processes
+                    .OrderByDescending(p => p.Cpu ?? -1.0)
+                    .ThenByDescending(p => p.WorkingSet ?? 0L)
+                    .ThenBy(p => p.Id)
+                    .Take(25)
+                    .ToList();
+            }
+
+            Indent(sb, 1);
+            sb.AppendLine("\"topProcesses\": [");
+            for (int i = 0; i < topProcesses.Count; i++)
+            {
+                ProcessSample proc = topProcesses[i];
+                bool hasMore = i < topProcesses.Count - 1;
+                string procImagePath = null;
+                try
+                {
+                    procImagePath = ActivitySampler.ImagePath(proc.Id, proc.Started);
+                }
+                catch (Exception) { }
+
+                Indent(sb, 2);
+                sb.AppendLine("{");
+                WriteKeyValLong(sb, 3, "pid", proc.Id, true);
+                WriteKeyValString(sb, 3, "name", proc.Name, true);
+                WriteKeyValNullableDouble(sb, 3, "cpuPercent", proc.Cpu, true);
+                WriteKeyValNullableLong(sb, 3, "workingSetBytes", proc.WorkingSet, true);
+                WriteKeyValNullableDouble(sb, 3, "readBytesPerSec", proc.ReadRate, true);
+                WriteKeyValNullableDouble(sb, 3, "writeBytesPerSec", proc.WriteRate, true);
+                WriteKeyValLong(sb, 3, "connectionCount", proc.Connections != null ? proc.Connections.Count : 0, true);
+                WriteKeyValString(sb, 3, "imagePath", procImagePath, false);
+                Indent(sb, 2);
+                sb.AppendLine(hasMore ? "}," : "}");
+            }
+            Indent(sb, 1);
+            sb.AppendLine("],");
+
+            // Recent Events
+            var validEvents = new List<ActivityEvent>();
+            if (events != null)
+            {
+                int eventLimit = Math.Min(EventLogStore.MaxPersistedEvents, events.Count);
+                for (int i = 0; i < eventLimit; i++)
+                {
+                    if (events[i] != null) validEvents.Add(events[i]);
+                }
+            }
+
+            Indent(sb, 1);
+            sb.AppendLine("\"recentEvents\": [");
+            for (int i = 0; i < validEvents.Count; i++)
+            {
+                ActivityEvent ev = validEvents[i];
+                bool hasMore = i < validEvents.Count - 1;
+                Indent(sb, 2);
+                sb.AppendLine("{");
+                WriteKeyValString(sb, 3, "time", ev.Time.ToString("o", CultureInfo.InvariantCulture), true);
+                WriteKeyValString(sb, 3, "kind", ev.Kind, true);
+                WriteKeyValString(sb, 3, "subject", ev.Subject, true);
+                WriteKeyValString(sb, 3, "where", ev.Where, false);
+                Indent(sb, 2);
+                sb.AppendLine(hasMore ? "}," : "}");
+            }
+            Indent(sb, 1);
+            sb.AppendLine("]");
+
+            sb.AppendLine("}");
+            return sb.ToString();
+        }
+
+        public static void AppendJsonString(StringBuilder sb, string value)
+        {
+            if (value == null)
+            {
+                sb.Append("null");
+                return;
+            }
+
+            sb.Append('"');
+            for (int i = 0; i < value.Length; i++)
+            {
+                char c = value[i];
+                switch (c)
+                {
+                    case '"': sb.Append("\\\""); break;
+                    case '\\': sb.Append("\\\\"); break;
+                    case '\b': sb.Append("\\b"); break;
+                    case '\f': sb.Append("\\f"); break;
+                    case '\n': sb.Append("\\n"); break;
+                    case '\r': sb.Append("\\r"); break;
+                    case '\t': sb.Append("\\t"); break;
+                    default:
+                        if (c < 0x20)
+                        {
+                            sb.Append("\\u");
+                            sb.Append(((int)c).ToString("X4", CultureInfo.InvariantCulture));
+                        }
+                        else
+                        {
+                            sb.Append(c);
+                        }
+                        break;
+                }
+            }
+            sb.Append('"');
+        }
+
+        private static void Indent(StringBuilder sb, int level)
+        {
+            for (int i = 0; i < level; i++) sb.Append("  ");
+        }
+
+        private static void WriteKeyValString(StringBuilder sb, int level, string key, string value, bool comma)
+        {
+            Indent(sb, level);
+            AppendJsonString(sb, key);
+            sb.Append(": ");
+            AppendJsonString(sb, value);
+            sb.AppendLine(comma ? "," : "");
+        }
+
+        private static void WriteKeyValBool(StringBuilder sb, int level, string key, bool value, bool comma)
+        {
+            Indent(sb, level);
+            AppendJsonString(sb, key);
+            sb.Append(value ? ": true" : ": false");
+            sb.AppendLine(comma ? "," : "");
+        }
+
+        private static void WriteKeyValLong(StringBuilder sb, int level, string key, long value, bool comma)
+        {
+            Indent(sb, level);
+            AppendJsonString(sb, key);
+            sb.Append(": ");
+            sb.Append(value.ToString(CultureInfo.InvariantCulture));
+            sb.AppendLine(comma ? "," : "");
+        }
+
+        private static void WriteKeyValNullableLong(StringBuilder sb, int level, string key, long? value, bool comma)
+        {
+            Indent(sb, level);
+            AppendJsonString(sb, key);
+            sb.Append(": ");
+            sb.Append(value.HasValue ? value.Value.ToString(CultureInfo.InvariantCulture) : "null");
+            sb.AppendLine(comma ? "," : "");
+        }
+
+        private static void WriteKeyValNullableInt(StringBuilder sb, int level, string key, int? value, bool comma)
+        {
+            Indent(sb, level);
+            AppendJsonString(sb, key);
+            sb.Append(": ");
+            sb.Append(value.HasValue ? value.Value.ToString(CultureInfo.InvariantCulture) : "null");
+            sb.AppendLine(comma ? "," : "");
+        }
+
+        private static void WriteKeyValNullableUlong(StringBuilder sb, int level, string key, ulong? value, bool comma)
+        {
+            Indent(sb, level);
+            AppendJsonString(sb, key);
+            sb.Append(": ");
+            sb.Append(value.HasValue ? value.Value.ToString(CultureInfo.InvariantCulture) : "null");
+            sb.AppendLine(comma ? "," : "");
+        }
+
+        private static void WriteKeyValDouble(StringBuilder sb, int level, string key, double value, bool comma)
+        {
+            Indent(sb, level);
+            AppendJsonString(sb, key);
+            sb.Append(": ");
+            if (double.IsNaN(value) || double.IsInfinity(value))
+                sb.Append("null");
+            else
+                sb.Append(Math.Round(value, 2).ToString("0.##", CultureInfo.InvariantCulture));
+            sb.AppendLine(comma ? "," : "");
+        }
+
+        private static void WriteKeyValNullableDouble(StringBuilder sb, int level, string key, double? value, bool comma)
+        {
+            Indent(sb, level);
+            AppendJsonString(sb, key);
+            sb.Append(": ");
+            if (!value.HasValue || double.IsNaN(value.Value) || double.IsInfinity(value.Value))
+                sb.Append("null");
+            else
+                sb.Append(Math.Round(value.Value, 2).ToString("0.##", CultureInfo.InvariantCulture));
+            sb.AppendLine(comma ? "," : "");
         }
     }
 }
