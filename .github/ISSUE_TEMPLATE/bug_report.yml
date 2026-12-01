@@ -1,0 +1,66 @@
+name: 🐛 Bug 报告
+description: 报告 Kora (pc-activity-monitor) 中的问题
+title: "[Bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢反馈问题！请尽量填写以下信息，方便我们排查。
+  - type: textarea
+    id: description
+    attributes:
+      label: 问题描述
+      description: 清晰描述你遇到的问题
+      placeholder: 例如：切换到 USB 拓扑页面后程序崩溃
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤
+      description: 请列出复现该问题的具体步骤
+      placeholder: |
+        1. 启动 Kora.exe
+        2. 点击...
+        3. ...
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: 期望行为
+      description: 你期望发生什么
+    validations:
+      required: false
+  - type: input
+    id: os-version
+    attributes:
+      label: 操作系统版本
+      description: 例如 Windows 11 23H2
+      placeholder: Windows 11 23H2
+    validations:
+      required: true
+  - type: input
+    id: dotnet-version
+    attributes:
+      label: .NET Framework 版本
+      description: 可在"控制面板-程序和功能"或 `reg query` 中查看
+      placeholder: 例如 4.8.1
+    validations:
+      required: false
+  - type: input
+    id: app-version
+    attributes:
+      label: 程序版本
+      description: 可通过 `Kora.exe --version` 查看
+      placeholder: 例如 0.1.0
+    validations:
+      required: false
+  - type: textarea
+    id: diagnostic
+    attributes:
+      label: 诊断报告（可选）
+      description: 可通过 `Kora.exe --export-json <路径>` 导出 JSON 诊断报告后粘贴相关内容（注意检查是否包含敏感信息如窗口标题）
+    validations:
+      required: false
