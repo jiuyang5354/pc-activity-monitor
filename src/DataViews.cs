@@ -11,6 +11,7 @@ namespace PcActivityMonitor
     internal sealed class CustomScrollbarHelper
     {
         private int _scrollOffset;
+        private readonly TweenValue _wheel = new TweenValue(0f, 0.14f, CubicBezier.EaseOut);
         private int _contentHeight;
         private int _viewportHeight;
         private bool _hovered;
@@ -21,7 +22,7 @@ namespace PcActivityMonitor
         public int ScrollOffset
         {
             get { return _scrollOffset; }
-            set { _scrollOffset = Clamp(value); }
+            set { _scrollOffset = Clamp(value); _wheel.Snap(_scrollOffset); }
         }
 
         public int ContentHeight
@@ -48,7 +49,8 @@ namespace PcActivityMonitor
         {
             _contentHeight = Math.Max(0, contentHeight);
             _viewportHeight = Math.Max(0, viewportHeight);
-            _scrollOffset = Clamp(_scrollOffset);
+            if (_scrollOffset > MaxScroll) ScrollOffset = MaxScroll;
+            else if (_wheel.Target > MaxScroll) _wheel.AnimateTo(MaxScroll, 0.14f, CubicBezier.EaseOut);
         }
 
         public int MaxScroll
@@ -80,29 +82,46 @@ namespace PcActivityMonitor
         public void EnsureVisible(int topY, int bottomY)
         {
             if (_viewportHeight <= 0) return;
+            _wheel.Snap(_scrollOffset);
             if (topY < _scrollOffset)
             {
-                _scrollOffset = Clamp(topY);
+                ScrollOffset = topY;
             }
             else if (bottomY > _scrollOffset + _viewportHeight)
             {
-                _scrollOffset = Clamp(bottomY - _viewportHeight);
+                ScrollOffset = bottomY - _viewportHeight;
             }
         }
 
         public bool HandleMouseWheel(int delta, int stepPixels)
         {
-            if (!IsScrollable) return false;
-            int lines = -Math.Sign(delta) * stepPixels;
-            int next = Clamp(_scrollOffset + lines);
-            if (next == _scrollOffset) return false;
-            _scrollOffset = next;
+            if (!IsScrollable || _dragging || delta == 0) return false;
+            float target = Math.Max(0f, Math.Min(MaxScroll, _wheel.Target - delta * (stepPixels / 120f)));
+            if (target == _wheel.Target) return false;
+            if (SystemInformation.IsMenuAnimationEnabled && !SystemInformation.HighContrast)
+            {
+                _wheel.AnimateTo(target, 0.14f, CubicBezier.EaseOut);
+                AnimationScheduler.Wake();
+                return false; // The next animation frame applies the visible offset.
+            }
+            int previous = _scrollOffset;
+            _wheel.Snap(target);
+            _scrollOffset = (int)Math.Round(target);
+            return previous != _scrollOffset;
+        }
+
+        public bool StepWheel(float dt)
+        {
+            if (!_wheel.IsActive) return false;
+            _wheel.Step(dt);
+            _scrollOffset = Clamp((int)Math.Round(_wheel.Value));
             return true;
         }
 
         public bool HandleMouseDown(Point pt, Rectangle track)
         {
             if (!IsScrollable || !track.Contains(pt)) return false;
+            _wheel.Snap(_scrollOffset);
             RectangleF thumb = GetThumbBounds(track);
             RectangleF hitThumb = new RectangleF(track.X, thumb.Y - 2f, track.Width, thumb.Height + 4f);
             if (hitThumb.Contains(pt))
@@ -114,7 +133,7 @@ namespace PcActivityMonitor
             }
 
             float frac = (pt.Y - track.Y) / (float)Math.Max(1, track.Height);
-            _scrollOffset = Clamp((int)Math.Round(frac * MaxScroll));
+            ScrollOffset = (int)Math.Round(frac * MaxScroll);
             return true;
         }
 
@@ -129,7 +148,7 @@ namespace PcActivityMonitor
                 int next = Clamp(_dragStartOffset + deltaOffset);
                 if (next != _scrollOffset)
                 {
-                    _scrollOffset = next;
+                    ScrollOffset = next;
                     return true;
                 }
                 return false;
@@ -217,6 +236,9 @@ namespace PcActivityMonitor
         private readonly TweenValue _hoverRowAlpha = new TweenValue(0f, 0.12f, CubicBezier.EaseOutStrong);
         private bool _hoverRowHasPos;
         private Func<int, int, TableCellData> _cellProvider;
+        private Bitmap[] _rowImages;
+        private int[] _imageRows;
+        private Size _rowImageSize;
         private int _rowCount;
         private int _selectedIndex = -1;
         private int _hoveredRow = -1;
@@ -233,7 +255,7 @@ namespace PcActivityMonitor
 
         public MonitorTableView()
         {
-            SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint |
+            SetStyle(ControlStyles.Opaque | ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint |
                 ControlStyles.UserPaint | ControlStyles.ResizeRedraw | ControlStyles.Selectable, true);
             TabStop = true;
             BackColor = Theme.CardSurface;
@@ -242,6 +264,7 @@ namespace PcActivityMonitor
             _themeHandler = delegate
             {
                 BackColor = Theme.CardSurface;
+                InvalidateRowImages();
                 UpdateScrollMetrics();
                 if (_hoveredRow >= 0 && _hoveredRow < _rowCount)
                 {
@@ -258,6 +281,7 @@ namespace PcActivityMonitor
             {
                 AnimationScheduler.Unregister(this);
                 Theme.ThemeChanged -= _themeHandler;
+                ReleaseRowImages();
             }
             base.Dispose(disposing);
         }
@@ -268,6 +292,8 @@ namespace PcActivityMonitor
 
             bool yWasMoving = !_hoverRowY.IsSettled;
             bool aWasMoving = _hoverRowAlpha.IsActive;
+            float oldHoverY = _hoverRowY.Value;
+            bool scrolling = _scroll.StepWheel(dt);
             bool yStillMoving = _hoverRowY.Step(dt);
             bool aStillMoving = _hoverRowAlpha.Step(dt);
 
@@ -276,12 +302,17 @@ namespace PcActivityMonitor
                 _hoverRowHasPos = false;
             }
 
-            if (yWasMoving || aWasMoving)
+            if (scrolling) Invalidate(BodyBounds());
+            else if (yWasMoving || aWasMoving)
             {
-                Invalidate(BodyBounds());
+                Rectangle body = BodyBounds();
+                int top = body.Y + (int)Math.Floor(Math.Min(oldHoverY, _hoverRowY.Value)) - _scroll.ScrollOffset - 1;
+                int bottom = body.Y + (int)Math.Ceiling(Math.Max(oldHoverY, _hoverRowY.Value)) - _scroll.ScrollOffset + RowHeight + 1;
+                Rectangle dirty = Rectangle.Intersect(body, Rectangle.FromLTRB(0, top, Width, bottom));
+                if (!dirty.IsEmpty) Invalidate(dirty);
             }
 
-            return yStillMoving || aStillMoving;
+            return scrolling || yStillMoving || aStillMoving;
         }
 
         private void UpdateHoverHighlight(int nextRow)
@@ -360,6 +391,7 @@ namespace PcActivityMonitor
 
         public void SetColumns(params TableColumn[] columns)
         {
+            InvalidateRowImages();
             _columns.Clear();
             if (columns != null) _columns.AddRange(columns);
             _scroll.ScrollOffset = 0;
@@ -372,14 +404,13 @@ namespace PcActivityMonitor
 
         public void SetData(int rowCount, int selectedIndex, Func<int, int, TableCellData> cellProvider, bool preserveScroll)
         {
-            int oldScroll = _scroll.ScrollOffset;
+            InvalidateRowImages();
             _rowCount = Math.Max(0, rowCount);
             _cellProvider = cellProvider;
             _selectedIndex = _rowCount == 0 ? -1 : Math.Max(0, Math.Min(_rowCount - 1, selectedIndex));
 
             UpdateScrollMetrics();
-            if (preserveScroll) _scroll.ScrollOffset = oldScroll;
-            else if (_selectedIndex >= 0) EnsureRowVisible(_selectedIndex);
+            if (!preserveScroll && _selectedIndex >= 0) EnsureRowVisible(_selectedIndex);
 
             if (_rowCount == 0)
             {
@@ -546,6 +577,7 @@ namespace PcActivityMonitor
         protected override void OnResize(EventArgs e)
         {
             base.OnResize(e);
+            InvalidateRowImages();
             UpdateScrollMetrics();
         }
 
@@ -935,12 +967,10 @@ namespace PcActivityMonitor
         protected override void OnPaint(PaintEventArgs e)
         {
             Graphics g = e.Graphics;
+            if (!SystemInformation.HighContrast) g.CompositingQuality = CompositingQuality.AssumeLinear;
+            Rectangle body = BodyBounds();
+            PaintTableBackground(g, e.ClipRectangle, body);
             g.SmoothingMode = SmoothingMode.AntiAlias;
-
-            using (var bgBrush = new SolidBrush(Theme.CardSurface))
-            {
-                g.FillRectangle(bgBrush, ClientRectangle);
-            }
 
             bool compactLayout;
             int padEdge;
@@ -948,7 +978,6 @@ namespace PcActivityMonitor
             int padCell = compactLayout ? Theme.S(3) : Theme.S(6);
 
             // Rows region (clipped below header)
-            Rectangle body = BodyBounds();
             GraphicsState bodyState = g.Save();
             try
             {
@@ -967,9 +996,10 @@ namespace PcActivityMonitor
                     float pillH = Math.Max(Theme.Sf(12f), RowHeight - pillPadY * 2f);
                     float pillRadius = Theme.Sf(6f);
 
-                    if (_hoverRowAlpha.Value > 0.01f)
+                    float hoverY = body.Y + _hoverRowY.Value - _scroll.ScrollOffset;
+                    bool showingHover = _hoverRowAlpha.Value > 0.01f;
+                    if (showingHover)
                     {
-                        float hoverY = body.Y + _hoverRowY.Value - _scroll.ScrollOffset;
                         if (hoverY + RowHeight > body.Top && hoverY < body.Bottom)
                         {
                             int hoverAlpha = (int)Math.Round(255f * Math.Max(0f, Math.Min(1f, _hoverRowAlpha.Value)));
@@ -989,8 +1019,11 @@ namespace PcActivityMonitor
                         }
                     }
 
-                    int first = Math.Max(0, _scroll.ScrollOffset / RowHeight);
-                    int last = Math.Min(_rowCount - 1, (_scroll.ScrollOffset + body.Height) / RowHeight + 1);
+                    Rectangle dirtyBody = Rectangle.Intersect(body, e.ClipRectangle);
+                    int first = Math.Max(0, (_scroll.ScrollOffset + dirtyBody.Top - body.Top) / RowHeight);
+                    int last = dirtyBody.Height == 0 ? -1 :
+                        Math.Min(_rowCount - 1, (_scroll.ScrollOffset + dirtyBody.Bottom - body.Top - 1) / RowHeight);
+                    if (last >= first) EnsureRowImages(body.Height);
 
                     for (int r = first; r <= last; r++)
                     {
@@ -1016,22 +1049,18 @@ namespace PcActivityMonitor
                             }
                         }
 
+                        bool touchesHover = showingHover && rowY < hoverY + RowHeight && rowY + RowHeight > hoverY;
+                        if (selected || touchesHover)
+                            DrawRowCells(g, r, rowY, widths, padEdge, padCell, compactLayout, selected, dirtyBody);
+                        else
+                            DrawCachedRow(g, r, rowY, widths, padEdge, padCell, compactLayout);
+
                         if (!selected && (r + 1) != _selectedIndex && r < _rowCount - 1)
                         {
                             using (var rowPen = new Pen(Theme.Hairline, 1f))
                             {
                                 g.DrawLine(rowPen, Theme.S(12), rowY + RowHeight - 1, Width - pillRightInset - Theme.S(4), rowY + RowHeight - 1);
                             }
-                        }
-
-                        int x = padEdge;
-                        for (int c = 0; c < _columns.Count; c++)
-                        {
-                            int cellPad = (compactLayout || widths[c] < Theme.S(48)) ? Theme.S(3) : padCell;
-                            var cellRect = new Rectangle(x + cellPad, rowY, Math.Max(10, widths[c] - cellPad * 2), RowHeight);
-                            TableCellData cell = _cellProvider(r, c);
-                            DrawCell(g, cell, _columns[c], cellRect, selected, compactLayout);
-                            x += widths[c];
                         }
                     }
                 }
@@ -1040,6 +1069,9 @@ namespace PcActivityMonitor
             {
                 g.Restore(bodyState);
             }
+
+            _scroll.Draw(g, _scroll.GetTrackBounds(body));
+            if (e.ClipRectangle.Top >= HeaderHeight) return;
 
             // Crisp pure-flat header bar
             Color headerFill = Theme.IsDark ? Theme.Well : Theme.Chrome;
@@ -1097,7 +1129,94 @@ namespace PcActivityMonitor
                 hx += widths[c];
             }
 
-            _scroll.Draw(g, _scroll.GetTrackBounds(body));
+        }
+
+        private void PaintTableBackground(Graphics g, Rectangle clip, Rectangle body)
+        {
+            // Cached rows supply their own solid background. The selected and
+            // moving hover rows are redrawn live so their text blends with the highlight.
+            using (var brush = new SolidBrush(Theme.CardSurface))
+            {
+                if (_rowCount == 0 || _cellProvider == null) { g.FillRectangle(brush, clip); return; }
+                int origin = body.Top - _scroll.ScrollOffset;
+                int height = RowHeight;
+                FillTableBand(g, brush, clip, 0, body.Top);
+                FillTableBand(g, brush, clip, origin + height * _rowCount, body.Bottom);
+                if (_selectedIndex >= 0)
+                    FillTableBand(g, brush, clip, origin + height * _selectedIndex, origin + height * (_selectedIndex + 1));
+                if (_hoverRowAlpha.Value > 0.01f)
+                {
+                    int first = (int)Math.Floor(_hoverRowY.Value / height);
+                    int last = (int)Math.Ceiling(_hoverRowY.Value / height);
+                    FillTableBand(g, brush, clip, origin + first * height, origin + (last + 1) * height);
+                }
+            }
+        }
+
+        private static void FillTableBand(Graphics g, Brush brush, Rectangle clip, int top, int bottom)
+        {
+            top = Math.Max(top, clip.Top);
+            bottom = Math.Min(bottom, clip.Bottom);
+            if (bottom > top) g.FillRectangle(brush, clip.Left, top, clip.Width, bottom - top);
+        }
+
+        private void InvalidateRowImages()
+        {
+            if (_imageRows != null) Array.Clear(_imageRows, 0, _imageRows.Length);
+        }
+
+        private void ReleaseRowImages()
+        {
+            if (_rowImages == null) return;
+            foreach (Bitmap image in _rowImages) if (image != null) image.Dispose();
+            _rowImages = null;
+            _imageRows = null;
+        }
+
+        private void EnsureRowImages(int viewportHeight)
+        {
+            var size = new Size(Math.Max(1, Width), RowHeight);
+            int visibleRows = Math.Min(_rowCount, viewportHeight / size.Height + 3);
+            int memoryLimit = (int)Math.Max(1L, 24L * 1024 * 1024 / (4L * size.Width * size.Height));
+            int count = Math.Min(visibleRows, memoryLimit);
+            if (_rowImages != null && _rowImages.Length == count && _rowImageSize == size) return;
+            ReleaseRowImages();
+            _rowImageSize = size;
+            _rowImages = new Bitmap[count];
+            _imageRows = new int[count];
+        }
+
+        private void DrawCachedRow(Graphics g, int row, int y, int[] widths, int edge, int padding, bool compact)
+        {
+            int slot = row % _rowImages.Length;
+            Bitmap image = _rowImages[slot];
+            if (image == null)
+            {
+                image = new Bitmap(_rowImageSize.Width, _rowImageSize.Height, System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
+                image.SetResolution(g.DpiX, g.DpiY);
+                _rowImages[slot] = image;
+            }
+            if (_imageRows[slot] != row + 1)
+            {
+                NativeTextBitmap.PaintOpaque(image, Theme.CardSurface, delegate(Graphics target)
+                {
+                    DrawRowCells(target, row, 0, widths, edge, padding, compact, false, new Rectangle(Point.Empty, _rowImageSize));
+                });
+                _imageRows[slot] = row + 1;
+            }
+            g.DrawImageUnscaled(image, 0, y);
+        }
+
+        private void DrawRowCells(Graphics g, int row, int y, int[] widths, int x, int padding, bool compact,
+            bool selected, Rectangle clip)
+        {
+            for (int c = 0; c < widths.Length; c++)
+            {
+                int inset = (compact || widths[c] < Theme.S(48)) ? Theme.S(3) : padding;
+                var rect = new Rectangle(x + inset, y, Math.Max(10, widths[c] - inset * 2), RowHeight);
+                if (rect.IntersectsWith(clip)) DrawCell(g, _cellProvider(row, c), _columns[c], rect, selected, compact);
+                x += widths[c];
+            }
         }
 
         private void DrawCell(Graphics g, TableCellData cell, TableColumn col, Rectangle rect, bool selected, bool compactLayout)
@@ -1207,6 +1326,7 @@ namespace PcActivityMonitor
         private int[] _entryDocY = new int[0];
         private int _totalDocHeight;
         private readonly Dictionary<string, float> _entryProgress = new Dictionary<string, float>();
+        private readonly List<string> _entering = new List<string>();
         private readonly CustomScrollbarHelper _scroll = new CustomScrollbarHelper();
         private readonly SpringValue _hoverRowY = SpringValue.SidebarGlide(0f);
         private readonly TweenValue _hoverRowAlpha = new TweenValue(0f, 0.12f, CubicBezier.EaseOutStrong);
@@ -1270,13 +1390,13 @@ namespace PcActivityMonitor
                 if (!_entryProgress.ContainsKey(id))
                 {
                     _entryProgress[id] = animateNew ? 0f : 1f;
-                    if (animateNew) woke = true;
+                    if (animateNew) { _entering.Add(id); woke = true; }
                 }
             }
 
             foreach (string old in seen)
             {
-                if (!currentIds.Contains(old)) _entryProgress.Remove(old);
+                if (!currentIds.Contains(old)) { _entryProgress.Remove(old); _entering.Remove(old); }
             }
 
             if (!string.IsNullOrEmpty(preferredSelectedId) && currentIds.Contains(preferredSelectedId))
@@ -1393,21 +1513,16 @@ namespace PcActivityMonitor
         public bool Advance(float dt)
         {
             if (!Visible || IsDisposed) return false;
-            bool any = false;
-            bool dirty = false;
-            var keys = new List<string>(_entryProgress.Keys);
-            for (int i = 0; i < keys.Count; i++)
+            bool any = _scroll.StepWheel(dt);
+            bool dirty = any;
+            for (int i = _entering.Count - 1; i >= 0; i--)
             {
-                string k = keys[i];
-                float p = _entryProgress[k];
-                if (p < 1f)
-                {
-                    p += dt / 0.24f;
-                    if (p >= 1f) p = 1f;
-                    else any = true;
-                    _entryProgress[k] = p;
-                    dirty = true;
-                }
+                string k = _entering[i];
+                float progress = Math.Min(1f, _entryProgress[k] + dt / 0.24f);
+                _entryProgress[k] = progress;
+                if (progress == 1f) _entering.RemoveAt(i);
+                else any = true;
+                dirty = true;
             }
 
             bool yWas = !_hoverRowY.IsSettled;
@@ -2186,6 +2301,7 @@ namespace PcActivityMonitor
         private int _copiedIdx = -1;
         private int _layoutContentHeight;
         private int _layoutContentWidth;
+        private int _layoutScrollOffset;
         private Rectangle _viewport;
         private Rectangle _alertRect;
         private int _alertTextW;
@@ -2254,6 +2370,8 @@ namespace PcActivityMonitor
             bool actionPressWas = !_actionPressScale.IsSettled;
             bool closePressWas = !_closePressScale.IsSettled;
             bool contentWas = _contentEnter.IsActive;
+            bool scrolling = _scroll.StepWheel(dt);
+            if (scrolling) ApplyScrollOffset();
 
             bool checkMov = _copyCheckProgress.Step(dt);
             bool copyPressMov = _copyPressScale.Step(dt);
@@ -2274,8 +2392,9 @@ namespace PcActivityMonitor
             {
                 Invalidate();
             }
+            else if (scrolling) Invalidate(_viewport);
 
-            return checkMov || copyPressMov || actionPressMov || closePressMov || contentMov;
+            return scrolling || checkMov || copyPressMov || actionPressMov || closePressMov || contentMov;
         }
 
         public void SetModel(InspectorModel model, bool resetScroll)
@@ -2377,6 +2496,34 @@ namespace PcActivityMonitor
 
             // Final pass: build final screen-local rectangles with clamped scroll offset
             MeasureAndBuildLayout(_scroll.IsScrollable, true);
+            _layoutScrollOffset = _scroll.ScrollOffset;
+        }
+
+        private void ApplyScrollOffset()
+        {
+            int dy = _layoutScrollOffset - _scroll.ScrollOffset;
+            if (dy == 0) return;
+            _layoutScrollOffset = _scroll.ScrollOffset;
+            if (!_alertRect.IsEmpty) _alertRect.Offset(0, dy);
+            _specsStartY += dy;
+            _endpointsHeaderY += dy;
+            foreach (BlockLayout block in _blockLayouts)
+            {
+                block.LabelY += dy;
+                block.BoxRect.Offset(0, dy);
+                if (block.CanCopy) block.ButtonRect.Offset(0, dy);
+            }
+            foreach (EndpointLayout endpoint in _endpointLayouts) endpoint.CardRect.Offset(0, dy);
+            foreach (ActionHitTarget action in _actionTargets)
+            {
+                action.Bounds.Offset(0, dy);
+                action.VisibleInViewport = _viewport.IntersectsWith(action.Bounds);
+            }
+            foreach (CopyHitTarget copy in _copyTargets)
+            {
+                copy.Bounds.Offset(0, dy);
+                copy.VisibleInViewport = _viewport.IntersectsWith(copy.Bounds);
+            }
         }
 
         private static bool IsPreferredWrapBreakChar(char ch)
@@ -2709,8 +2856,8 @@ namespace PcActivityMonitor
         {
             if (_scroll.HandleMouseWheel(e.Delta, Theme.S(36)))
             {
-                RecalculateLayout();
-                Invalidate();
+                ApplyScrollOffset();
+                Invalidate(_viewport);
             }
             base.OnMouseWheel(e);
         }
@@ -2720,7 +2867,7 @@ namespace PcActivityMonitor
             Rectangle track = _scroll.GetTrackBounds(_viewport);
             if (_scroll.HandleMouseDown(e.Location, track))
             {
-                RecalculateLayout();
+                ApplyScrollOffset();
                 Invalidate();
                 return;
             }
@@ -2768,7 +2915,7 @@ namespace PcActivityMonitor
             Rectangle track = _scroll.GetTrackBounds(_viewport);
             if (_scroll.HandleMouseMove(e.Location, track))
             {
-                RecalculateLayout();
+                ApplyScrollOffset();
                 Invalidate();
             }
             if (_scroll.IsDragging) return;

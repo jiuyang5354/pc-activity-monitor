@@ -227,7 +227,12 @@ namespace PcActivityMonitor
 
         public int PreferredWidth(int minDip)
         {
-            if (_iconOnly && _icon != IconKind.None)
+            return PreferredWidth(minDip, _showShortcutHint, _iconOnly);
+        }
+
+        public int PreferredWidth(int minDip, bool showShortcutHint, bool iconOnly)
+        {
+            if (iconOnly && _icon != IconKind.None)
             {
                 return Theme.S(32);
             }
@@ -237,7 +242,7 @@ namespace PcActivityMonitor
                     TextFormatFlags.NoPadding | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix).Width;
             int iconW = _icon != IconKind.None ? Theme.S(14) : 0;
             int gap = (_icon != IconKind.None && textW > 0) ? Theme.S(6) : 0;
-            int kbdW = (_showShortcutHint && !string.IsNullOrEmpty(_shortcutHint)) ? (Theme.S(7) + Theme.MeasureKbdWidth(_shortcutHint)) : 0;
+            int kbdW = (showShortcutHint && !string.IsNullOrEmpty(_shortcutHint)) ? (Theme.S(7) + Theme.MeasureKbdWidth(_shortcutHint)) : 0;
             int hPad = kbdW > 0 ? Theme.S(18) : Theme.S(22);
             return Math.Max(Theme.S(minDip), iconW + gap + textW + kbdW + hPad);
         }
@@ -2929,12 +2934,17 @@ namespace PcActivityMonitor
 
         public int PreferredWidth()
         {
+            return PreferredWidth(_compactIconsOnly);
+        }
+
+        public int PreferredWidth(bool iconsOnly)
+        {
             if (_items.Count == 0) return Theme.S(60);
             int pad = Theme.S(3);
             int total = pad * 2;
             for (int i = 0; i < _items.Count; i++)
             {
-                total += MeasureItemWidth(_items[i], _compactIconsOnly);
+                total += MeasureItemWidth(_items[i], iconsOnly);
                 if (i > 0) total += Theme.S(2);
             }
             return total;

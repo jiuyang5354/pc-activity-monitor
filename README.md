@@ -1,31 +1,49 @@
 # Kora
 
-一个面向 Windows 10 / 11 的轻量级桌面设备与实时监控工作台（原名 PcActivityMonitor），采用 Meso 空间硬件总览与 21st.dev 纯平面极简设计系统（Pure-Flat Modern Minimal UI），零外部依赖，全部采样均在本机用户态完成，无需后台服务、账户登录或额外驱动。
+一个面向 Windows 10 / 11 的轻量级桌面设备拓扑与实时监控工作台（原名 PcActivityMonitor）。主工作台采用 **Meso 空间硬件总览** 与 **纯平面现代极简设计系统**，桌面常驻层搭载 **原生 DirectX 11 + DirectComposition 液态玻璃引擎（Liquid Glass Mini HUD & Dock）**。零外部 NuGet 依赖，全部采样均在本机用户态完成，无需后台服务、账户登录或额外驱动。
 
-## 启动与构建
+## 下载与构建
 
-双击 `Start.cmd` 即可自动编译并启动。首次运行会调用 Windows 内置的 .NET Framework 4.x 编译器（`csc.exe`）生成带原生多分辨率图标的 `build/Kora.exe`，之后可直接运行该程序。修改源码后可通过以下命令重新构建：
+### 方式一：免编译即开（推荐）
+
+前往 [GitHub Releases](https://github.com/jiuyang5354/pc-activity-monitor/releases) 下载最新 `Kora-v3.0.0-win-x64.zip`，解压后双击 `Kora.exe` 即可运行：
+
+- 保持 `Kora.exe`、`KoraLiquidGlassNative.dll` 与 `Shaders.hlsl` 位于同一目录，即可启用原生 GPU 实时桌面折射与液态融合动效；
+- 若仅单独拷贝 `Kora.exe` 运行，程序会自动无缝回退至内置 CPU 渲染层，所有监控功能均可正常使用。
+
+### 方式二：从源码一键构建
+
+双击 `Start.cmd` 即可自动编译并启动，或通过 PowerShell 手动构建：
 
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\build.ps1
+```
+
+- **主程序（必选，系统自带）**：直接调用 Windows 10 / 11 内置的 `.NET Framework 4.x` 编译器（`csc.exe`）生成 `build/Kora.exe`；
+- **原生液态玻璃引擎（可选增强）**：若本机已安装 Visual Studio Build Tools（勾选「使用 C++ 的桌面开发」工作负载），`build.ps1` 会自动调用 `native/KoraLiquidGlass/build_native.ps1` 编译 `KoraLiquidGlassNative.dll` 并同步 `Shaders.hlsl`；未安装 C++ 工具链时自动跳过原生编译且不阻塞主程序生成。
+
+运行自动化渲染一致性测试：
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-NativeTextBitmap.ps1
 ```
 
 ## 核心功能
 
 | 模块 | 说明 |
 | --- | --- |
-| 首页（空间硬件总览） | 以本机工作站为中心展示已连接 USB 外设连线拓扑（标注 `Hub #N / 端口 M`、协商速率与 Type-C 标识），集成实时网络上下行吞吐、CPU 柱状图、磁盘读写双曲线、CPU / 内存 / USB 环形仪表、活跃进程与最近活动，支持右侧滑出详情抽屉与窄屏自适应布局。 |
+| 原生液态玻璃悬浮岛与 Dock（v3.0） | 按 `Ctrl+H` 呼出桌面迷你悬浮岛（Mini HUD）与伴生 Dock。基于 **DXGI Desktop Duplication + DirectX 11 + DirectComposition** 硬件合成器时钟（VSync 原生高刷锁相，静止时零 GPU 重绘），实现 Snell 边缘折射、RGB 色散、17-tap 磨砂、异步 HDR/SDR 背景亮度探针自适应极性、二阶弹簧拖拽、水滴滑块与靠近 Dock 时的 `smin` 有机液态融合，支持光学预设切换与参数微调（Tweaks）。 |
+| 首页（Meso 空间硬件总览） | 以本机工作站为中心展示已连接 USB 外设连线拓扑（标注 `Hub #N / 端口 M`、协商速率与 Type-C 标识），集成实时网络上下行吞吐、CPU 柱状图、磁盘读写双曲线、CPU / 内存 / USB 环形仪表、活跃进程与最近活动，支持右侧滑出详情抽屉与窄屏自适应布局。 |
 | 硬件与电源（This PC 视图） | 集中呈现电池健康度、充放电实时功率与自然语言电源状态解读、全部分区与可移动存储卷容量（支持一键在资源管理器中打开）、已连接显示器分辨率与刷新率，以及物理网卡实时吞吐与运行时间。 |
 | USB 拓扑与取证诊断 | 枚举 USB 集线器与端口状态，识别 USB 协议版本（`bcdUSB`）、制造商与真实产品名称（消歧通用 `USB Composite Device`），支持 Type-C 接口与伴生端口识别；自动检测 **USB 3.x 降速至 480M/12M** 与 **2.4GHz 无线接收器与 SuperSpeed (5G/10G+) 共用集线器干扰** 并给出中文排障建议；内置本地外设连接记忆（`%LOCALAPPDATA%\PcActivityMonitor\device_profiles.tsv`），在详情面板展示历史连接次数、累计在线时长与历史最高速率。 |
 | 后台进程与实时遥测 | 实时采集整机 CPU、内存、物理磁盘读写吞吐、用户态 GPU 占用（可用时）与电池电量/充电状态；列出进程 CPU、工作集内存、I/O 读写速率、程序映像路径及 TCP / UDP 活跃端点，支持实时搜索、表头排序及详情面板一键「打开所在目录」。 |
 | 剪贴板历史（纯内存隐私模式） | 通过原生 `WM_CLIPBOARDUPDATE` 监听文本复制事件，自动分类为链接 / 路径 / 代码 / 文本，支持按分类筛选、关键词搜索、暂停记录、重新复制、置顶与删除。所有内容仅驻留本地内存，不落盘，退出应用自动清空。 |
+| 全局剪贴板与顺序粘贴 | 在目标应用中用全局快捷键打开面板，搜索并粘贴文本，也可把多条记录加入队列、调整顺序，然后在目标输入框中逐项粘贴。剪贴板内容及队列只保存在内存中。 |
 | 活动记录与持久化 | 记录 USB 插入/拔出与进程启动/退出事件，通过分段筛选器按全部 / USB / 进程过滤，并自动持久化最近 500 条记录到 `%LOCALAPPDATA%\PcActivityMonitor\events.log`，重启应用后自动恢复。 |
 | 时间分布与周报 | 选定日期，回看前台应用、窗口标题和每小时活跃时长。将活动归入项目后，可查看单日及最近七天的项目用时。在当前视图点击「导出 CSV」可保存对应时段的活动明细。 |
-| 全局剪贴板与顺序粘贴 | 在目标应用中用全局快捷键打开面板，搜索并粘贴文本，也可把多条记录加入队列、调整顺序，然后在目标输入框中逐项粘贴。剪贴板内容及队列只保存在内存中。 |
 | 定时保持唤醒 | 右键托盘图标，在「保持唤醒」中选择 30 分钟、1 小时或直到手动结束。期间保持系统与显示器唤醒，迷你悬浮岛可查看剩余时间。退出程序时结束。 |
-| 迷你悬浮岛（Mini HUD） | 按 `Ctrl+H` 在桌面上显示 CPU 占用率和负载曲线。悬浮岛背景全透明，文字颜色跟随主题。鼠标停留时展开内存、上下行速度、USB 数量和电量，移开即收起。保持唤醒期间显示剩余时间。可拖动定位、点击还原主窗口，或在展开后点击右上角关闭。 |
-| 纯平面设计系统与交互 | 遵循零模糊、零投影的纯平面现代极简风格：顶栏采用 `主机名 / 当前页面` 面包屑导航、`浅色 / 深色` 分段滑块切换器、带 `KBD` 键帽提示的操作按钮及窄屏自适应防重叠布局。 |
-| 系统托盘与一键诊断导出 | 默认启用系统托盘图标（右键支持显示主窗口、显示/隐藏迷你悬浮岛、导出诊断报告、暂停/继续监控、可选最小化隐藏到托盘及退出）；支持顶部 `导出`、`Ctrl+E`、托盘菜单及无窗口命令行导出完整 UTF-8 JSON 诊断报告。 |
+| 纯平面主工作台设计系统 | 主窗口遵循零冗余装饰的纯平面现代极简风格：顶栏采用 `主机名 / 当前页面` 面包屑导航、`浅色 / 深色` 分段滑块切换器、带 `KBD` 键帽提示的操作按钮及窄屏自适应防重叠布局。 |
+| 系统托盘与一键诊断导出 | 默认启用系统托盘图标（右键支持显示主窗口、显示/隐藏迷你悬浮岛、光学预设与微调、导出诊断报告、暂停/继续监控及退出）；支持顶部 `导出`、`Ctrl+E`、托盘菜单及无窗口命令行导出完整 UTF-8 JSON 诊断报告。 |
 | 动态 DPI 与无障碍支持 | 原生响应 Per-Monitor V2 `WM_DPICHANGED`，跨不同缩放比例显示器拖动窗口时自动重算字体、控件与画布布局；内置 Windows UIA3 辅助功能树与完整键盘导航。 |
 
 ## 快捷键
@@ -55,10 +73,19 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\build.ps1
 | `--size <宽x高>` | 指定初始窗口逻辑尺寸，例如 `--size 1320x820` |
 | `--theme <light\|dark>` | 指定初始界面主题（默认 `light`） |
 | `--select-device` | 首页加载完成后自动选中首个已连接外设并展开详情抽屉 |
+| `--background` / `--hud-only` | 无主窗口静默启动，直接驻留后台并开启液态玻璃迷你悬浮岛 |
 | `--no-tray` | 禁用系统托盘图标与告警气泡（适合自动化检查或静默运行） |
 | `--export-json <路径>` | 不弹出窗口，快速采样两次（间隔约 350ms 以计算 CPU 增量）并将完整 UTF-8 JSON 诊断报告写入指定路径后退出 |
 | `--version` / `-v` | 输出程序版本号并退出 |
 | `--help` / `-h` | 显示命令行帮助并退出 |
+
+## 仓库目录结构
+
+- `src/` — Kora C# 主程序源码（WinForms + Native Win32 / UIA3 / P/Invoke 桥接层）
+- `native/KoraLiquidGlass/` — 原生 C++17 / DirectX 11 / DirectComposition 液态玻璃与 `smin` 融合引擎（`KoraLiquidGlassNative.cpp`、`Shaders.hlsl`）
+- `assets/` — 应用多尺寸图标资源（`kora.ico`）
+- `tests/` — 自动化测试脚本（`Test-NativeTextBitmap.ps1`）
+- `液态玻璃融合交互Demo_2026-12-01/` — WebGL2 液态玻璃光学与水滴融合参考原型
 
 ## 采样与局限说明
 

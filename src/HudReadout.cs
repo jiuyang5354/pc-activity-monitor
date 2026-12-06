@@ -10,6 +10,24 @@ namespace PcActivityMonitor
     internal static class HudReadout
     {
         private static readonly string[] RateUnits = { "B/s", "KB/s", "MB/s", "GB/s", "TB/s" };
+        private static readonly Dictionary<int, Font> MorphFontCache = new Dictionary<int, Font>();
+
+        private static Font GetMorphHeroFont(float fontSizePx)
+        {
+            int key = Math.Max(16, (int)Math.Round(fontSizePx * 2f));
+            Font cached;
+            if (!MorphFontCache.TryGetValue(key, out cached))
+            {
+                if (MorphFontCache.Count > 48)
+                {
+                    foreach (Font f in MorphFontCache.Values) f.Dispose();
+                    MorphFontCache.Clear();
+                }
+                cached = new Font(Theme.FontMonoDisk.FontFamily, key * 0.5f, FontStyle.Bold, GraphicsUnit.Pixel);
+                MorphFontCache[key] = cached;
+            }
+            return cached;
+        }
 
         public static void Draw(Graphics g, Size canvasSize, Rectangle pillBounds, HudLiquidGlassRenderer glass,
             bool darkBackdrop, bool highContrast, double progress,
@@ -24,7 +42,9 @@ namespace PcActivityMonitor
 
             g.SmoothingMode = SmoothingMode.AntiAlias;
             g.CompositingMode = CompositingMode.SourceOver;
-            g.CompositingQuality = CompositingQuality.HighQuality;
+            // All HUD layers already use premultiplied alpha. Gamma-correcting their
+            // full surfaces on each pointer frame is particularly costly in GDI+.
+            g.CompositingQuality = highContrast ? CompositingQuality.HighQuality : CompositingQuality.AssumeLinear;
             g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
 
             if (glass != null)
@@ -64,37 +84,36 @@ namespace PcActivityMonitor
                     format.FormatFlags |= StringFormatFlags.NoWrap;
                     format.Trimming = StringTrimming.EllipsisCharacter;
 
-                    float labelY = 2f + 6f * p;
-                    Label(g, "CPU", Theme.FontMicro, muted, halo, 17, labelY, 35, 14, format);
-                    float numberY = 13f + 8f * p;
+                    float labelY = 6f + 2f * p;
+                    Label(g, "CPU", Theme.FontMicro, muted, halo, 18, labelY, 35, 14, format);
+                    float numberY = 17f + 4f * p;
                     string percentage = Percent(cpu);
                     if (p <= 0f || p >= 1f)
                         Label(g, percentage, p <= 0f ? Theme.FontMonoDisk : Theme.FontMonoHero,
-                            ink, halo, 16, numberY, 69, 21 + 8 * p, format);
+                            ink, halo, 17, numberY, 70, 22 + 7 * p, format);
                     else
                     {
                         float fontSize = Theme.FontMonoDisk.Size + (Theme.FontMonoHero.Size - Theme.FontMonoDisk.Size) * p;
-                        using (var number = new Font(Theme.FontMonoDisk.FontFamily, fontSize, FontStyle.Bold, GraphicsUnit.Pixel))
-                            Label(g, percentage, number, ink, halo, 16, numberY, 69, 21 + 8 * p, format);
+                        Label(g, percentage, GetMorphHeroFont(fontSize), ink, halo, 17, numberY, 70, 22 + 7 * p, format);
                     }
                     if (paused)
                     {
                         using (var brush = new SolidBrush(pauseInk))
                         {
-                            g.FillRectangle(brush, Rect(41, labelY + 4, 2, 6));
-                            g.FillRectangle(brush, Rect(45, labelY + 4, 2, 6));
+                            g.FillRectangle(brush, Rect(42, labelY + 4, 2, 6));
+                            g.FillRectangle(brush, Rect(46, labelY + 4, 2, 6));
                         }
                         Label(g, "已暂停", Theme.FontMicro, Fade(pauseInk, Reveal(p, .5f, .9f)),
-                            Fade(halo, Reveal(p, .5f, .9f)), 51, labelY, 42, 14, format);
+                            Fade(halo, Reveal(p, .5f, .9f)), 52, labelY, 42, 14, format);
                     }
-                    DrawTrace(g, Rect(77 + p * 5, 10 + p * 16, 64 + p * 28, 17 + p * 4), teal, halo, darkBackdrop, highContrast, cpuHistory, cpu);
+                    DrawTrace(g, Rect(80 + p * 4, 13 + p * 12, 74 + p * 18, 20 + p * 2), teal, halo, darkBackdrop, highContrast, cpuHistory, cpu);
 
                     bool awake = !string.IsNullOrEmpty(awakeLabel);
                     if (awake && p < .45f)
                     {
                         float awakeAlpha = 1f - Reveal(p, 0, .45f);
                         Label(g, "唤醒 " + awakeLabel, Theme.FontSmall, Fade(ink, awakeAlpha), Fade(halo, awakeAlpha),
-                            154, 8 + p * 10, 86, 22, format);
+                            164, 12 + p * 8, 86, 22, format);
                     }
 
                     float details = Reveal(p, .34f, .98f);
@@ -103,8 +122,8 @@ namespace PcActivityMonitor
                         // Whisper-thin tapered optical divider separating hero strip from telemetry metrics
                         if (!highContrast)
                         {
-                            DrawTaperedDivider(g, Theme.Sf(17f), Theme.Sf(52.5f + 5f * (1f - p)),
-                                Theme.Sf(320f), darkBackdrop, details);
+                            DrawTaperedDivider(g, Theme.Sf(17f), Theme.Sf(54.5f + 5f * (1f - p)),
+                                Theme.Sf(322f), darkBackdrop, details);
                         }
 
                         Color detailInk = Fade(ink, details);
@@ -118,11 +137,11 @@ namespace PcActivityMonitor
                             Label(g, "唤醒", Theme.FontMicro, detailLabel, detailHalo, 250, 8 + drift, 36, 14, format);
                             Label(g, awakeLabel, Theme.FontBodyMedium, detailInk, detailHalo, 250, 23 + drift, 66, 26, format);
                         }
-                        Metric(g, "下载", Rate(downBps), 17, 86, drift, detailLabel, detailInk, detailHalo, format);
-                        Metric(g, "上传", Rate(upBps), 104, 81, drift, detailLabel, detailInk, detailHalo, format);
-                        Metric(g, "USB", usb.ToString(CultureInfo.InvariantCulture), 188, 68, drift, detailLabel, detailInk, detailHalo, format);
+                        Metric(g, "下载", Rate(downBps), 18, 86, drift, detailLabel, detailInk, detailHalo, format);
+                        Metric(g, "上传", Rate(upBps), 105, 81, drift, detailLabel, detailInk, detailHalo, format);
+                        Metric(g, "USB", usb.ToString(CultureInfo.InvariantCulture), 189, 68, drift, detailLabel, detailInk, detailHalo, format);
                         Metric(g, charging && battery.HasValue ? "电量 | 充电" : "电量",
-                            Percent(battery), 262, 76, drift, detailLabel, detailInk, detailHalo, format);
+                            Percent(battery), 263, 76, drift, detailLabel, detailInk, detailHalo, format);
                     }
                     if (!tweaksRect.IsEmpty && p > .85f)
                     {
@@ -285,8 +304,8 @@ namespace PcActivityMonitor
         private static void Metric(Graphics g, string label, string value, int x, int width, float drift,
             Color muted, Color ink, Color halo, StringFormat format)
         {
-            Label(g, label, Theme.FontMicro, muted, halo, x, 58 + drift, width, 15, format);
-            Label(g, value, Theme.FontMonoBody, ink, halo, x, 72 + drift, width, 19, format);
+            Label(g, label, Theme.FontMicro, muted, halo, x, 61 + drift, width, 15, format);
+            Label(g, value, Theme.FontMonoBody, ink, halo, x, 76 + drift, width, 19, format);
         }
 
         private static string Percent(double? value)

@@ -93,7 +93,7 @@
     background: #0a0e17;
     touch-action: none;
   }
-  canvas#gl {
+  canvas#gl, .stage-backdrop {
     position: absolute;
     inset: 0;
     width: 100%;
@@ -151,7 +151,7 @@
     cursor: grab;
     touch-action: none;
     overflow: hidden;
-    will-change: transform, width, height, border-radius;
+    will-change: transform;
     --ink: #f8fafc;
     --muted: rgba(226, 232, 240, 0.84);
     --trace: #5eead4;
@@ -169,6 +169,7 @@
   .hud-layer.dragging { cursor: grabbing; }
 
   /* CSS fallback when WebGL is unavailable */
+  .no-webgl #gl { display: none; }
   .no-webgl .hud-layer,
   .no-webgl .dock-layer {
     background: rgba(255, 255, 255, 0.16);
@@ -475,7 +476,7 @@
     <canvas id="gl"></canvas>
     <div class="stage-hud-bar">
       <div class="stage-hint">拖拽悬浮岛观察实时折射 | 悬停展开 | 点击触发水波 | 靠近底部 Dock 液滴融合</div>
-      <div class="stage-badge" id="engineBadge">WebGL 60fps | Snell n=1.5</div>
+      <div class="stage-badge" id="engineBadge">WebGL | Snell n=1.5</div>
     </div>
 
     <!-- Draggable & Hover-Expanding Kora Liquid Glass Mini HUD -->
@@ -598,8 +599,19 @@
 
   let W = 880, H = 450, DPR = Math.min(2, window.devicePixelRatio || 1);
 
-  /* ---------- 1. Offscreen high-DPI backdrop scene texture (sampled in real time by WebGL refraction shader) ---------- */
+  let frameId = 0, lastTs = null;
+  let geometryDirty = true, stageLeft = 0, stageTop = 0;
+  function requestFrame() {
+    if (frameId || document.hidden) return;
+    if (lastTs === null) lastTs = performance.now();
+    frameId = requestAnimationFrame(frame);
+  }
+
+  /* ---------- 1. Static backdrop, also used as the refraction texture ---------- */
   const bgCanvas = document.createElement('canvas');
+  bgCanvas.className = 'stage-backdrop';
+  bgCanvas.setAttribute('aria-hidden', 'true');
+  stage.insertBefore(bgCanvas, glCanvas);
   const bgCtx = bgCanvas.getContext('2d');
   let bgDirty = true;
 
@@ -761,7 +773,6 @@
     precision highp float;
     uniform sampler2D uBg;
     uniform vec2 uRes;
-    uniform float uTime;
 
     // HUD box: center xy, halfSize zw; radius + squash in uHudMeta (radius, squashX, squashY, isLight)
     uniform vec4 uHudRect;
@@ -780,8 +791,8 @@
 
     // Live Tweaks: x=refractPx, y=bevelPx, z=chrom, w=frost
     uniform vec4 uOpt1;
-    // x=specGain, y=mergeK, z=dockLight, w=unused
-    uniform vec4 uOpt2;
+    // x=specGain, y=mergeK
+    uniform vec2 uOpt2;
 
     float sdRoundedBox(vec2 p, vec2 b, float r) {
       vec2 q = abs(p) - b + r;
@@ -894,8 +905,12 @@
         vec2 N = sceneNormal(p);
 
         // Live ripple perturbation on surface normal
-        float rip0 = rippleField(p);
-        vec2 ripGrad = vec2(rippleField(p + vec2(1.5, 0.0)) - rip0, rippleField(p + vec2(0.0, 1.5)) - rip0);
+        float rip0 = 0.0;
+        vec2 ripGrad = vec2(0.0);
+        if (uRip[0].w > 0.005) {
+          rip0 = rippleField(p);
+          ripGrad = vec2(rippleField(p + vec2(1.5, 0.0)) - rip0, rippleField(p + vec2(0.0, 1.5)) - rip0);
+        }
 
         // 2. Real Snell's-law rim refraction + R/G/B chromatic dispersion (#44445 + #47153)
         float bend = snellBend(u);
@@ -904,10 +919,11 @@
         // Add subtle lens magnification inside active Dock droplet (#47161 + #43059)
         float dd = dropSdf(p);
         float inDrop = smoothstep(1.0, -1.0, dd) * smoothstep(1.0, -2.0, dockSdf(p));
+        vec2 dN = vec2(0.0);
         if (inDrop > 0.01) {
           float du = clamp(-dd / 11.0, 0.0, 1.0);
           vec2 e = vec2(1.0, 0.0);
-          vec2 dN = normalize(vec2(dropSdf(p + e.xy) - dropSdf(p - e.xy), dropSdf(p + e.yx) - dropSdf(p - e.yx)) + 1e-5);
+          dN = normalize(vec2(dropSdf(p + e.xy) - dropSdf(p - e.xy), dropSdf(p + e.yx) - dropSdf(p - e.yx)) + 1e-5);
           dispDir += -dN * (snellBend(du) * uOpt1.x * 0.72) * inDrop;
           // Gentle convex center magnification inside active droplet
           dispDir += (uDropA.xy - p) * (0.08 * inDrop);
@@ -919,10 +935,11 @@
         vec2 uvB = uv + (dispDir * max(0.0, 1.0 - chrom)) / uRes;
 
         float frostPx = uOpt1.w;
-        vec3 refr;
-        refr.r = sampleBgFrost(uvR, frostPx).r;
-        refr.g = sampleBgFrost(uvG, frostPx).g;
-        refr.b = sampleBgFrost(uvB, frostPx).b;
+        vec3 refr = sampleBgFrost(uvG, frostPx);
+        if (chrom > 0.0 && any(notEqual(dispDir, vec2(0.0)))) {
+          refr.r = sampleBgFrost(uvR, frostPx).r;
+          refr.b = sampleBgFrost(uvB, frostPx).b;
+        }
 
         // Gentle clarity / saturation boost like Apple Liquid Glass saturate(1.35)
         float avg = (refr.r + refr.g + refr.b) * 0.3333;
@@ -974,8 +991,6 @@
         // 5. Active Dock water-drop luminous rim + blue chromatic fringe (#43059 + #47128)
         if (inDrop > 0.01) {
           float dropEdge = exp(-pow((max(0.0, -dd) - 0.9) / 0.85, 2.0));
-          vec2 e = vec2(1.0, 0.0);
-          vec2 dN = normalize(vec2(dropSdf(p + e.xy) - dropSdf(p - e.xy), dropSdf(p + e.yx) - dropSdf(p - e.yx)) + 1e-5);
           float dLit = clamp(dot(dN, L), 0.0, 1.0);
           float dOpp = clamp(dot(dN, -L), 0.0, 1.0);
           // Subtle blue refraction fringe on side curves (#47128)
@@ -1004,7 +1019,7 @@
   `;
 
   function initWebGL(canvas) {
-    const gl = canvas.getContext('webgl', { alpha: false, antialias: false, premultipliedAlpha: false });
+    const gl = canvas.getContext('webgl', { alpha: true, antialias: false });
     if (!gl) return null;
     const compile = (type, src) => {
       const s = gl.createShader(type);
@@ -1041,8 +1056,9 @@
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
 
     const u = {};
-    ['uBg','uRes','uTime','uHudRect','uHudMeta','uDockRect','uDropA','uDropB','uPointer','uRip','uOpt1','uOpt2']
+    ['uBg','uRes','uHudRect','uHudMeta','uDockRect','uDropA','uDropB','uPointer','uRip','uOpt1','uOpt2']
       .forEach(k => u[k] = gl.getUniformLocation(prog, k));
+    gl.uniform1i(u.uBg, 0);
 
     return { gl, tex, u };
   }
@@ -1083,10 +1099,13 @@
 
   const pointer = { x: 0, y: 0, alpha: 0, targetAlpha: 0 };
   const ripples = [];
+  const ripFlat = new Float32Array(16);
+  const buttons = dockBtns.map(() => ({ x: 0, width: 0 }));
 
   function spawnRipple(x, y, amp = 1.0) {
     ripples.push({ x, y, age: 0, amp });
     if (ripples.length > 4) ripples.shift();
+    requestFrame();
   }
 
   // Closed-form damped harmonic spring (from #47128 floodesign: z=0.53, wn=11.1)
@@ -1100,35 +1119,31 @@
   }
 
   function measureDock() {
-    const sr = stage.getBoundingClientRect();
     const dr = dockEl.getBoundingClientRect();
-    dock.cx = (dr.left - sr.left) + dr.width * 0.5;
-    dock.cy = (dr.top - sr.top) + dr.height * 0.5;
+    dock.cx = dr.left - stageLeft + dr.width * 0.5;
+    dock.cy = dr.top - stageTop + dr.height * 0.5;
     dock.w = dr.width;
     dock.h = dr.height;
-    const btn = dockBtns[dock.active];
-    if (btn) {
+    dockBtns.forEach((btn, i) => {
       const br = btn.getBoundingClientRect();
-      const bx = (br.left - sr.left) + br.width * 0.5;
-      const bw = Math.max(48, br.width - 8);
-      if (dock.dropX === 0) {
-        dock.dropX = dock.targetX = dock.fromX = bx;
-        dock.dropW = dock.targetW = dock.fromW = bw;
-      } else {
-        dock.targetX = bx;
-        dock.targetW = bw;
-      }
+      buttons[i].x = br.left - stageLeft + br.width * 0.5;
+      // The active label scales about its centre independently of the glass.
+      buttons[i].width = Math.max(48, btn.offsetWidth - 8);
+    });
+    dock.targetX = buttons[dock.active].x;
+    dock.targetW = buttons[dock.active].width;
+    if (dock.animT >= 1.25) {
+      dock.dropX = dock.fromX = dock.targetX;
+      dock.dropW = dock.fromW = dock.targetW;
     }
   }
 
   function selectDock(idx) {
-    const prev = dock.active;
+    if (geometryDirty) updateGeometry();
     dock.active = idx;
     dockBtns.forEach((b, i) => b.classList.toggle('active', i === idx));
-    const sr = stage.getBoundingClientRect();
-    const br = dockBtns[idx].getBoundingClientRect();
-    const nx = (br.left - sr.left) + br.width * 0.5;
-    const nw = Math.max(48, br.width - 8);
+    const nx = buttons[idx].x;
+    const nw = buttons[idx].width;
     dock.fromX = dock.dropX;
     dock.fromW = dock.dropW;
     dock.targetX = nx;
@@ -1155,6 +1170,7 @@
     hud.tw = exp ? 356 : 174;
     hud.th = exp ? 104 : 46;
     hudEl.classList.toggle('expanded', exp);
+    requestFrame();
   }
 
   hudEl.addEventListener('pointerenter', () => {
@@ -1172,15 +1188,16 @@
     }
   });
 
-  let downX = 0, downY = 0, movedDrag = false;
+  let downX = 0, downY = 0, movedDrag = false, dragPointerId = null;
   hudEl.addEventListener('pointerdown', (e) => {
-    if (e.target.closest('#hudHomeBtn')) return;
+    if (hud.dragging || e.target.closest('#hudHomeBtn')) return;
     e.preventDefault();
     hudEl.setPointerCapture(e.pointerId);
-    const sr = stage.getBoundingClientRect();
-    const px = e.clientX - sr.left;
-    const py = e.clientY - sr.top;
+    if (geometryDirty) updateGeometry();
+    const px = e.clientX - stageLeft;
+    const py = e.clientY - stageTop;
     hud.dragging = true;
+    dragPointerId = e.pointerId;
     movedDrag = false;
     downX = px; downY = py;
     hud.dragOffX = px - hud.x;
@@ -1192,12 +1209,13 @@
     spawnRipple(px, py, 0.85);
   });
 
-  hudEl.addEventListener('pointermove', (e) => {
-    const sr = stage.getBoundingClientRect();
-    const px = e.clientX - sr.left;
-    const py = e.clientY - sr.top;
+  stage.addEventListener('pointermove', (e) => {
+    if (geometryDirty) updateGeometry();
+    const px = e.clientX - stageLeft;
+    const py = e.clientY - stageTop;
     pointer.x = px; pointer.y = py; pointer.targetAlpha = 1;
-    if (!hud.dragging) return;
+    requestFrame();
+    if (!hud.dragging || dragPointerId !== e.pointerId) return;
     if (Math.hypot(px - downX, py - downY) > 4) movedDrag = true;
     const padX = hud.w * 0.5 + 10;
     const padY = hud.h * 0.5 + 10;
@@ -1206,11 +1224,13 @@
   });
 
   function endDrag(e) {
-    if (!hud.dragging) return;
+    if (!hud.dragging || dragPointerId !== e.pointerId) return;
     hud.dragging = false;
+    dragPointerId = null;
+    requestFrame();
     hudEl.classList.remove('dragging');
     try { hudEl.releasePointerCapture(e.pointerId); } catch (_) {}
-    if (!movedDrag) {
+    if (!movedDrag && e.type === 'pointerup') {
       // Tap toggles expansion cleanly on touch/click
       const next = hud.tw < 250;
       setHudExpanded(next);
@@ -1218,6 +1238,7 @@
   }
   hudEl.addEventListener('pointerup', endDrag);
   hudEl.addEventListener('pointercancel', endDrag);
+  hudEl.addEventListener('lostpointercapture', endDrag);
 
   document.getElementById('hudHomeBtn').addEventListener('click', (e) => {
     e.stopPropagation();
@@ -1226,13 +1247,7 @@
     spawnRipple(hud.x, hud.y, 1.0);
   });
 
-  stage.addEventListener('pointermove', (e) => {
-    const sr = stage.getBoundingClientRect();
-    pointer.x = e.clientX - sr.left;
-    pointer.y = e.clientY - sr.top;
-    pointer.targetAlpha = 1;
-  });
-  stage.addEventListener('pointerleave', () => { pointer.targetAlpha = 0; });
+  stage.addEventListener('pointerleave', () => { pointer.targetAlpha = 0; requestFrame(); });
 
   /* ---------- 5. Live Telemetry Simulation (Sparkline + Readouts) ---------- */
   const cpuHist = [18, 22, 20, 27, 31, 26, 24, 29, 34, 28, 25, 23, 26, 30, 27, 24, 22, 25];
@@ -1273,13 +1288,17 @@
   updateTelemetry();
   setInterval(updateTelemetry, 950);
 
-  /* ---------- 6. Adaptive Ink Polarity Sampler (reads real backdrop luminance behind HUD & Dock) ---------- */
+  /* ---------- 6. Ink polarity of the current scene regions ---------- */
   function sampleRegionLuma(cx, cy) {
     if (params.scene === 'dark') return 0.08;
     if (params.scene === 'light') return 0.94;
     if (params.scene === 'vivid') return 0.36;
     // Split mode: left dark, right pure white
     return cx >= W * 0.5 ? 0.94 : 0.08;
+  }
+
+  function updateDockInk() {
+    dockBtns.forEach((b, i) => b.classList.toggle('light-ink', sampleRegionLuma(buttons[i].x, dock.cy) >= 0.58));
   }
 
   /* ---------- 7. Tweaks & Scene Controls ---------- */
@@ -1289,6 +1308,8 @@
       btn.classList.add('active');
       params.scene = btn.dataset.scene;
       paintBackdrop(W, H, DPR);
+      updateDockInk();
+      requestFrame();
     });
   });
 
@@ -1298,6 +1319,7 @@
     const sync = () => {
       params[key] = parseFloat(el.value);
       out.textContent = fmt(params[key]);
+      requestFrame();
     };
     el.addEventListener('input', sync);
     sync();
@@ -1324,27 +1346,79 @@
     });
   });
 
-  /* ---------- 8. Resize + Main 60fps Loop ---------- */
-  function resize() {
+  /* ---------- 8. Layout changes and display-paced interactive rendering ---------- */
+  function updateGeometry() {
+    geometryDirty = false;
     const r = stage.getBoundingClientRect();
-    W = Math.max(200, Math.round(r.width));
-    H = Math.max(260, Math.round(r.height));
-    DPR = Math.min(2, window.devicePixelRatio || 1);
-    glCanvas.width = Math.round(W * DPR);
-    glCanvas.height = Math.round(H * DPR);
-    paintBackdrop(W, H, DPR);
-    hud.x = hud.tx = Math.max(90, Math.min(W - 90, hud.x || W * 0.5));
-    hud.y = hud.ty = Math.max(46, Math.min(H - 110, hud.y || H * 0.38));
+    stageLeft = r.left + stage.clientLeft;
+    stageTop = r.top + stage.clientTop;
+    const w = Math.max(1, stage.clientWidth), h = Math.max(1, stage.clientHeight);
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    if (W !== w || H !== h || DPR !== dpr || glCanvas.width !== Math.round(w * dpr)) {
+      W = w; H = h; DPR = dpr;
+      glCanvas.width = Math.round(W * DPR);
+      glCanvas.height = Math.round(H * DPR);
+      paintBackdrop(W, H, DPR);
+      hud.x = hud.tx = Math.max(90, Math.min(W - 90, hud.x || W * 0.5));
+      hud.y = hud.ty = Math.max(46, Math.min(H - 110, hud.y || H * 0.38));
+    }
     measureDock();
+    updateDockInk();
   }
-  const ro = new ResizeObserver(resize);
+  function layoutChanged() {
+    geometryDirty = true;
+    requestFrame();
+  }
+  const ro = new ResizeObserver(layoutChanged);
   ro.observe(stage);
-  resize();
+  ro.observe(dockEl);
+  dockBtns.forEach(b => ro.observe(b));
+  window.addEventListener('resize', layoutChanged);
+  window.addEventListener('scroll', layoutChanged, { capture: true, passive: true });
+  if (document.fonts) document.fonts.ready.then(layoutChanged);
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) {
+      cancelAnimationFrame(frameId);
+      frameId = 0;
+      lastTs = null;
+    } else layoutChanged();
+  });
+  updateGeometry();
   hud.x = hud.tx = W * 0.5;
   hud.y = hud.ty = H * 0.36;
 
-  let lastTs = performance.now();
+  function drawRegion(gl, left, top, right, bottom) {
+    const x = Math.max(0, Math.floor(left * DPR));
+    const y = Math.max(0, Math.floor(top * DPR));
+    const x2 = Math.min(glCanvas.width, Math.ceil(right * DPR));
+    const y2 = Math.min(glCanvas.height, Math.ceil(bottom * DPR));
+    if (x2 <= x || y2 <= y) return;
+    gl.scissor(x, glCanvas.height - y2, x2 - x, y2 - y);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+  }
+
+  function drawGlassRegions(gl) {
+    // The shader's shadow reaches 22 physical pixels with a 5 px offset.
+    // Its smooth union can extend both shapes by a further merge/4.
+    const pad = 29 / DPR + params.merge * 0.25;
+    const hudPad = pad * Math.max(hud.squashX, hud.squashY) / Math.min(hud.squashX, hud.squashY);
+    const hx = hud.w * hud.squashX * 0.5 + hudPad, hy = hud.h * hud.squashY * 0.5 + hudPad;
+    const dx = dock.w * 0.5 + pad, dy = dock.h * 0.5 + pad;
+    gl.clear(gl.COLOR_BUFFER_BIT);
+    gl.enable(gl.SCISSOR_TEST);
+    if (Math.abs(hud.x - dock.cx) <= hx + dx && Math.abs(hud.y - dock.cy) <= hy + dy) {
+      drawRegion(gl, Math.min(hud.x - hx, dock.cx - dx), Math.min(hud.y - hy, dock.cy - dy),
+        Math.max(hud.x + hx, dock.cx + dx), Math.max(hud.y + hy, dock.cy + dy));
+    } else {
+      drawRegion(gl, hud.x - hx, hud.y - hy, hud.x + hx, hud.y + hy);
+      drawRegion(gl, dock.cx - dx, dock.cy - dy, dock.cx + dx, dock.cy + dy);
+    }
+    gl.disable(gl.SCISSOR_TEST);
+  }
+
   function frame(now) {
+    frameId = 0;
+    if (geometryDirty) updateGeometry();
     const dt = Math.min(0.033, Math.max(0.001, (now - lastTs) / 1000));
     lastTs = now;
 
@@ -1371,6 +1445,16 @@
     hud.vh += ((hud.th - hud.h) * 240 - hud.vh * 24) * dt;
     hud.w += hud.vw * dt;
     hud.h += hud.vh * dt;
+    const hudMoving = Math.max(Math.abs(hud.x - hud.tx), Math.abs(hud.y - hud.ty),
+      Math.abs(hud.w - hud.tw), Math.abs(hud.h - hud.th)) > 0.02 ||
+      Math.max(Math.abs(hud.vx), Math.abs(hud.vy), Math.abs(hud.vw), Math.abs(hud.vh)) > 0.2 ||
+      Math.max(Math.abs(hud.squashX - 1), Math.abs(hud.squashY - 1)) > 0.0002 ||
+      Math.max(Math.abs(hud.vSqX), Math.abs(hud.vSqY)) > 0.002;
+    if (!hudMoving) {
+      hud.x = hud.tx; hud.y = hud.ty; hud.w = hud.tw; hud.h = hud.th;
+      hud.squashX = hud.squashY = 1;
+      hud.vx = hud.vy = hud.vw = hud.vh = hud.vSqX = hud.vSqY = 0;
+    }
     hud.exp = Math.max(0, Math.min(1, (hud.h - 46) / (104 - 46)));
     const hudRad = Math.min(hud.h * 0.5, 23 + 3 * hud.exp);
 
@@ -1380,16 +1464,12 @@
     hudEl.style.borderRadius = hudRad.toFixed(1) + 'px';
     hudEl.style.transform = `translate3d(${(hud.x - hud.w * 0.5).toFixed(1)}px, ${(hud.y - hud.h * 0.5).toFixed(1)}px, 0) scale(${hud.squashX.toFixed(4)}, ${hud.squashY.toFixed(4)})`;
 
-    // Adaptive ink polarity per HUD + per Dock tab button (handles Split Dark/Light seam cleanly!)
+    // The moving HUD can cross the split background independently of the Dock.
     const hudLuma = sampleRegionLuma(hud.x, hud.y);
-    hudEl.classList.toggle('light-ink', hudLuma >= 0.58);
-    const dockLuma = sampleRegionLuma(dock.cx, dock.cy);
-    const sr = stage.getBoundingClientRect();
-    dockBtns.forEach(b => {
-      const br = b.getBoundingClientRect();
-      const bx = (br.left - sr.left) + br.width * 0.5;
-      b.classList.toggle('light-ink', sampleRegionLuma(bx, dock.cy) >= 0.58);
-    });
+    if (hud.lightInk !== (hudLuma >= 0.58)) {
+      hud.lightInk = hudLuma >= 0.58;
+      hudEl.classList.toggle('light-ink', hud.lightInk);
+    }
 
     // Dock closed-form damped spring + trailing smin satellite droplet (#47128 + #43059)
     dock.animT += dt;
@@ -1405,10 +1485,12 @@
       const pull = 1 - Math.exp(-dt * 11);
       dock.satX += (dock.dropX - dock.satX) * pull;
       dock.satRad = Math.max(0, 12 * Math.exp(-dock.satAge * 4.2));
+      if (dock.satRad <= 0.2) dock.satRad = 0;
     }
 
     // Pointer sheen & water ripples
     pointer.alpha += (pointer.targetAlpha - pointer.alpha) * Math.min(1, dt * 10);
+    if (Math.abs(pointer.targetAlpha - pointer.alpha) < 0.001) pointer.alpha = pointer.targetAlpha;
     for (let i = ripples.length - 1; i >= 0; i--) {
       ripples[i].age += dt;
       if (ripples[i].age > 1.8) ripples.splice(i, 1);
@@ -1417,16 +1499,13 @@
     // Render WebGL 4-in-1 Liquid Glass frame
     if (glState) {
       const { gl, tex, u } = glState;
-      gl.viewport(0, 0, glCanvas.width, glCanvas.height);
       if (bgDirty) {
+        gl.viewport(0, 0, glCanvas.width, glCanvas.height);
+        gl.uniform2f(u.uRes, glCanvas.width, glCanvas.height);
         gl.bindTexture(gl.TEXTURE_2D, tex);
         gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, bgCanvas);
         bgDirty = false;
       }
-
-      gl.uniform1i(u.uBg, 0);
-      gl.uniform2f(u.uRes, W * DPR, H * DPR);
-      gl.uniform1f(u.uTime, now * 0.001);
 
       gl.uniform4f(u.uHudRect, hud.x * DPR, hud.y * DPR, hud.w * 0.5 * DPR, hud.h * 0.5 * DPR);
       gl.uniform4f(u.uHudMeta, hudRad * DPR, hud.squashX, hud.squashY, hudLuma);
@@ -1439,7 +1518,7 @@
 
       gl.uniform4f(u.uPointer, pointer.x * DPR, pointer.y * DPR, pointer.alpha, 0);
 
-      const ripFlat = new Float32Array(16);
+      ripFlat.fill(0);
       for (let i = 0; i < ripples.length; i++) {
         ripFlat[i * 4] = ripples[i].x * DPR;
         ripFlat[i * 4 + 1] = ripples[i].y * DPR;
@@ -1449,14 +1528,16 @@
       gl.uniform4fv(u.uRip, ripFlat);
 
       gl.uniform4f(u.uOpt1, params.refract * DPR, params.bevel * DPR, params.chrom, params.frost * DPR);
-      gl.uniform4f(u.uOpt2, params.spec, params.merge * DPR, dockLuma, 0);
+      gl.uniform2f(u.uOpt2, params.spec, params.merge * DPR);
 
-      gl.drawArrays(gl.TRIANGLES, 0, 3);
+      drawGlassRegions(gl);
     }
 
-    requestAnimationFrame(frame);
+    if (hudMoving || dock.animT < 1.25 || dock.satRad > 0 ||
+        pointer.alpha !== pointer.targetAlpha || ripples.length) requestFrame();
+    else lastTs = null;
   }
-  requestAnimationFrame(frame);
+  requestFrame();
 })();
 </script>
 </body>

@@ -22,6 +22,8 @@ namespace PcActivityMonitor
     internal static class Program
     {
         public const string AppVersion = "3.0.0";
+        private const string SingleInstanceMutexName = "Local\\KoraActivityMonitorSingleInstance";
+        internal static readonly int WakeExistingMessage = RegisterWindowMessage("KoraActivityMonitor_WakeExisting");
 
         [STAThread]
         private static int Main(string[] args)
@@ -33,6 +35,7 @@ namespace PcActivityMonitor
             bool startDark = false;
             bool selectFirstDevice = false;
             bool disableTray = false;
+            bool startInBackground = false;
             bool showHelp = false;
             bool showVersion = false;
             bool exportRequested = false;
@@ -56,6 +59,10 @@ namespace PcActivityMonitor
                     else if (arg == "--no-tray")
                     {
                         disableTray = true;
+                    }
+                    else if (arg == "--background" || arg == "--hud-only" || arg == "--minimized")
+                    {
+                        startInBackground = true;
                     }
                     else if (arg == "--export-json")
                     {
@@ -125,11 +132,27 @@ namespace PcActivityMonitor
                 return RunHeadlessExport(exportJsonPath);
             }
 
-            Application.EnableVisualStyles();
-            Application.SetCompatibleTextRenderingDefault(false);
+            bool createdNew;
+            using (var instanceMutex = new Mutex(true, SingleInstanceMutexName, out createdNew))
+            {
+                if (!createdNew)
+                {
+                    // Wake existing background/tray instance instead of spawning duplicate HUDs.
+                    if (WakeExistingMessage != 0)
+                    {
+                        PostMessage((IntPtr)0xFFFF /* HWND_BROADCAST */, WakeExistingMessage,
+                            new IntPtr(startInBackground ? 1 : 0), IntPtr.Zero);
+                    }
+                    return 0;
+                }
 
-            if (startDark) Theme.ApplyMode(true);
-            Application.Run(new MonitorWindow(initialTab, initialSize, selectFirstDevice, disableTray));
+                Application.EnableVisualStyles();
+                Application.SetCompatibleTextRenderingDefault(false);
+
+                if (startDark) Theme.ApplyMode(true);
+                Application.Run(new MonitorWindow(initialTab, initialSize, selectFirstDevice, disableTray, startInBackground));
+                GC.KeepAlive(instanceMutex);
+            }
             return 0;
         }
 
@@ -144,6 +167,7 @@ namespace PcActivityMonitor
             sb.AppendLine("  --size <宽x高>          指定初始窗口逻辑尺寸，例如 --size 1320x820");
             sb.AppendLine("  --theme <light|dark>    指定初始主题 (默认 light)");
             sb.AppendLine("  --select-device         首页加载完成后自动选中首个外设");
+            sb.AppendLine("  --background, --hud-only 无主窗口静默启动，直接驻留后台并开启液态玻璃悬浮岛");
             sb.AppendLine("  --no-tray               禁用系统托盘图标与告警气泡");
             sb.AppendLine("  --export-json <路径>    无窗口快速采样两次并导出 UTF-8 JSON 诊断报告后退出");
             sb.AppendLine("  --version, -v           输出程序版本号并退出");
@@ -242,6 +266,12 @@ namespace PcActivityMonitor
 
         [DllImport("kernel32.dll", SetLastError = true)]
         private static extern uint GetFileType(IntPtr hFile);
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        private static extern int RegisterWindowMessage(string lpString);
+
+        [DllImport("user32.dll")]
+        private static extern bool PostMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
     }
 
     internal static class EventLogStore

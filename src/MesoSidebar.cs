@@ -43,7 +43,6 @@ namespace PcActivityMonitor
         private readonly SpringValue _devPressSpring;
         private readonly GridBeamField _railBeam = new GridBeamField();
         private readonly PulseWaveList _pulses = new PulseWaveList();
-        private float _railPaintAccum;
 
         private int _selectedPage;
         private string _selectedDeviceKey;
@@ -54,6 +53,7 @@ namespace PcActivityMonitor
         private bool _pulseActive;
         private float _pingPhase;
         private float _lastPaintedPhase = -1f;
+        private float _railBeamAccum;
 
         private int _hoveredNav = -1;
         private bool _hoveredPc;
@@ -356,7 +356,7 @@ namespace PcActivityMonitor
 
         public bool Advance(float dt)
         {
-            if (!_initialized || !Visible || IsDisposed)
+            if (!_initialized || !AnimationScheduler.CanAnimate(this))
             {
                 if (_initialized) SnapAllToTargets();
                 _pulseActive = false;
@@ -364,7 +364,13 @@ namespace PcActivityMonitor
             }
 
             bool navDirty = false;
-            bool devDirty = false;
+            bool devDirty = _scroll.StepWheel(dt);
+            if (devDirty && _hoveredDev >= 0)
+            {
+                Point pointer = PointToClient(Cursor.Position);
+                int next = HitDeviceIndex(pointer);
+                if (_hoveredDev != next) { _hoveredDev = next; UpdateDeviceHoverTarget(); }
+            }
             bool d;
 
             StepPixelSpring(_navHoverY, dt, out d);
@@ -432,15 +438,16 @@ namespace PcActivityMonitor
             bool pulseWave = _pulses.Step(dt);
             if (pulseWave)
             {
-                _railPaintAccum = 0f;
+                _railBeamAccum = 0f;
                 Invalidate();
             }
             else
             {
-                _railPaintAccum += dt;
-                if (_railPaintAccum >= 0.042f)
+                _railBeamAccum += dt;
+                float interval = _railBeam.BurstStrength > 0.05f ? 0.033f : 0.050f;
+                if (_railBeamAccum >= interval)
                 {
-                    _railPaintAccum = 0f;
+                    _railBeamAccum = 0f;
                     Invalidate(new Rectangle(Math.Max(0, Width - Theme.S(7)), 0, Theme.S(7), Height));
                 }
             }

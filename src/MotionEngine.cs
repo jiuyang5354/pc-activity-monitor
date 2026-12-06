@@ -449,7 +449,7 @@ namespace PcActivityMonitor
     internal sealed class RollingNumberAnimator
     {
         private const float Duration = 0.30f;
-        private const string DigitGlyphs = "0123456789";
+        private static readonly string[] DigitGlyphs = { "0", "1", "2", "3", "4", "5", "6", "7", "8", "9" };
 
         private sealed class Slot
         {
@@ -461,6 +461,12 @@ namespace PcActivityMonitor
         }
 
         private Slot[] slots = new Slot[0];
+        private readonly float[] digitWidths = new float[10];
+        private Font measuredFont;
+        private float measuredDpiX, measuredDpiY, digitWidth, lineHeight, totalWidth;
+        private TextRenderingHint measuredHint;
+        private Slot[] measuredSlots;
+        private float[] widths = new float[0];
         private string currentText = string.Empty;
         private float elapsed = Duration;
 
@@ -576,25 +582,7 @@ namespace PcActivityMonitor
                     format.FormatFlags |= StringFormatFlags.MeasureTrailingSpaces
                         | StringFormatFlags.NoWrap;
 
-                    float digitWidth = 0f;
-                    float[] digitWidths = new float[10];
-                    for (int i = 0; i < digitWidths.Length; i++)
-                    {
-                        digitWidths[i] = Measure(g, DigitGlyphs.Substring(i, 1), font, format);
-                        digitWidth = Math.Max(digitWidth, digitWidths[i]);
-                    }
-
-                    float[] widths = new float[slots.Length];
-                    float totalWidth = 0f;
-                    for (int i = 0; i < slots.Length; i++)
-                    {
-                        Slot slot = slots[i];
-                        widths[i] = slot.IsDigit ? digitWidth
-                            : Measure(g, slot.Character.ToString(), font, format);
-                        totalWidth += widths[i];
-                    }
-
-                    float lineHeight = font.GetHeight(g);
+                    MeasureSlots(g, font, format);
                     float x = bounds.Left;
                     float y = bounds.Top;
                     const ContentAlignment Center = ContentAlignment.TopCenter
@@ -628,7 +616,7 @@ namespace PcActivityMonitor
                         {
                             int digit = slot.Character - '0';
                             brush.Color = color;
-                            g.DrawString(DigitGlyphs.Substring(digit, 1), font, brush,
+                            g.DrawString(DigitGlyphs[digit], font, brush,
                                 x + (digitWidth - digitWidths[digit]) * 0.5f, y, format);
                         }
                         else
@@ -661,9 +649,34 @@ namespace PcActivityMonitor
             }
         }
 
-        private static float Measure(Graphics g, string text, Font font, StringFormat format)
+        private void MeasureSlots(Graphics g, Font font, StringFormat format)
         {
-            return g.MeasureString(text, font, PointF.Empty, format).Width;
+            float dpiX = g.DpiX, dpiY = g.DpiY;
+            if (measuredFont != font || measuredDpiX != dpiX || measuredDpiY != dpiY || measuredHint != g.TextRenderingHint)
+            {
+                measuredFont = font;
+                measuredDpiX = dpiX;
+                measuredDpiY = dpiY;
+                measuredHint = g.TextRenderingHint;
+                digitWidth = 0f;
+                for (int i = 0; i < digitWidths.Length; i++)
+                {
+                    digitWidths[i] = g.MeasureString(DigitGlyphs[i], font, PointF.Empty, format).Width;
+                    digitWidth = Math.Max(digitWidth, digitWidths[i]);
+                }
+                lineHeight = font.GetHeight(g);
+                measuredSlots = null;
+            }
+            if (measuredSlots == slots) return;
+            if (widths.Length != slots.Length) widths = new float[slots.Length];
+            totalWidth = 0f;
+            for (int i = 0; i < slots.Length; i++)
+            {
+                Slot slot = slots[i];
+                widths[i] = slot.IsDigit ? digitWidth : g.MeasureString(slot.Character.ToString(), font, PointF.Empty, format).Width;
+                totalWidth += widths[i];
+            }
+            measuredSlots = slots;
         }
 
         private static void DrawDigit(Graphics g, int index, float offset, float x, float y,
@@ -677,7 +690,7 @@ namespace PcActivityMonitor
 
             int digit = (index % 10 + 10) % 10;
             brush.Color = Theme.WithAlpha(color, alpha);
-            g.DrawString(DigitGlyphs.Substring(digit, 1), font, brush,
+            g.DrawString(DigitGlyphs[digit], font, brush,
                 x + (width - digitWidths[digit]) * 0.5f, y + offset * lineHeight, format);
         }
 
@@ -786,10 +799,11 @@ namespace PcActivityMonitor
     internal static class AnimationScheduler
     {
         private static readonly List<IAnimatable> items = new List<IAnimatable>();
+        private static readonly HashSet<IAnimatable> registered = new HashSet<IAnimatable>();
         private static readonly List<IAnimatable> frameItems = new List<IAnimatable>();
         private static readonly List<IAnimatable> movingItems = new List<IAnimatable>();
         private static readonly Stopwatch clock = new Stopwatch();
-        private static Timer timer;
+        private static AnimationFrameClock timer;
         private static bool advancing;
         private static bool wakeRequested;
 
@@ -798,7 +812,7 @@ namespace PcActivityMonitor
             if (item == null)
                 throw new ArgumentNullException("item");
 
-            if (items.Contains(item))
+            if (!registered.Add(item))
                 return;
 
             items.Add(item);
@@ -807,9 +821,20 @@ namespace PcActivityMonitor
 
         public static void Unregister(IAnimatable item)
         {
+            if (!registered.Remove(item)) return;
             items.Remove(item);
             if (items.Count == 0)
+            {
                 Stop();
+                if (timer != null) { timer.Dispose(); timer = null; }
+            }
+        }
+
+        public static bool CanAnimate(Control control)
+        {
+            if (!control.Visible || control.IsDisposed) return false;
+            Form host = control.TopLevelControl as Form;
+            return host == null || host.WindowState != FormWindowState.Minimized;
         }
 
         public static void Wake()
@@ -817,24 +842,16 @@ namespace PcActivityMonitor
             if (items.Count == 0)
                 return;
 
-            if (advancing)
-                wakeRequested = true;
-
-            if (timer == null)
+            if (advancing) { wakeRequested = true; return; }
+            if (!clock.IsRunning)
             {
-                timer = new Timer();
-                timer.Interval = 16;
-                timer.Tick += OnTick;
-            }
-
-            if (!timer.Enabled)
-            {
+                if (timer == null) timer = new AnimationFrameClock(OnTick);
                 clock.Restart();
-                timer.Start();
+                timer.RequestFrame();
             }
         }
 
-        private static void OnTick(object sender, EventArgs e)
+        private static void OnTick()
         {
             if (advancing)
                 return;
@@ -850,14 +867,14 @@ namespace PcActivityMonitor
                 for (int i = 0; i < frameItems.Count; i++)
                 {
                     IAnimatable item = frameItems[i];
-                    if (items.Contains(item) && item.Advance(dt))
+                    if (registered.Contains(item) && item.Advance(dt))
                         movingItems.Add(item);
                 }
 
                 bool anyMoving = false;
                 for (int i = 0; i < movingItems.Count; i++)
                 {
-                    if (items.Contains(movingItems[i]))
+                    if (registered.Contains(movingItems[i]))
                     {
                         anyMoving = true;
                         break;
@@ -866,6 +883,12 @@ namespace PcActivityMonitor
 
                 if (items.Count == 0 || (!anyMoving && !wakeRequested))
                     Stop();
+                else
+                {
+                    if (timer == null) timer = new AnimationFrameClock(OnTick);
+                    if (!clock.IsRunning) clock.Restart();
+                    timer.RequestFrame();
+                }
             }
             finally
             {

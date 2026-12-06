@@ -28,6 +28,7 @@ namespace PcActivityMonitor
         public float Frost;           // 0.00 .. 3.00
         public float Specular;        // 0.00 .. 1.40
         public float BodyTint;        // 0.04 .. 0.40
+        public float MergeRadius;     // 0 .. 36 DIP (smin liquid bridge radius)
 
         public static HudGlassSettings CreatePreset(HudGlassPreset preset)
         {
@@ -42,7 +43,8 @@ namespace PcActivityMonitor
                         Chromatic = 0.44f,
                         Frost = 0.15f,
                         Specular = 1.22f,
-                        BodyTint = 0.13f
+                        BodyTint = 0.13f,
+                        MergeRadius = 24f
                     };
                 case HudGlassPreset.FrostedDrop:
                     return new HudGlassSettings
@@ -53,7 +55,8 @@ namespace PcActivityMonitor
                         Chromatic = 0.12f,
                         Frost = 2.15f,
                         Specular = 0.78f,
-                        BodyTint = 0.30f
+                        BodyTint = 0.30f,
+                        MergeRadius = 20f
                     };
                 case HudGlassPreset.AppleClear:
                 default:
@@ -65,7 +68,8 @@ namespace PcActivityMonitor
                         Chromatic = 0.18f,
                         Frost = 0.35f,
                         Specular = 0.95f,
-                        BodyTint = 0.17f
+                        BodyTint = 0.17f,
+                        MergeRadius = 16f
                     };
             }
         }
@@ -91,7 +95,8 @@ namespace PcActivityMonitor
                 Chromatic = Chromatic,
                 Frost = Frost,
                 Specular = Specular,
-                BodyTint = BodyTint
+                BodyTint = BodyTint,
+                MergeRadius = MergeRadius
             };
         }
 
@@ -103,6 +108,7 @@ namespace PcActivityMonitor
             Frost = ClampF(Frost, 0f, 3.0f);
             Specular = ClampF(Specular, 0f, 1.4f);
             BodyTint = ClampF(BodyTint, 0.04f, 0.40f);
+            MergeRadius = ClampF(MergeRadius, 0f, 36f);
         }
 
         public int ComputeHash()
@@ -116,6 +122,7 @@ namespace PcActivityMonitor
                 h = h * 31 + (int)Math.Round(Frost * 40f);
                 h = h * 31 + (int)Math.Round(Specular * 50f);
                 h = h * 31 + (int)Math.Round(BodyTint * 100f);
+                h = h * 31 + (int)Math.Round(MergeRadius * 2f);
                 return h;
             }
         }
@@ -158,6 +165,7 @@ namespace PcActivityMonitor
                         else if (key == "Frost") s.Frost = parsed;
                         else if (key == "Specular") s.Specular = parsed;
                         else if (key == "BodyTint") s.BodyTint = parsed;
+                        else if (key == "MergeRadius") s.MergeRadius = parsed;
                     }
                 }
                 s.Clamp();
@@ -182,6 +190,7 @@ namespace PcActivityMonitor
                 sb.AppendLine("Frost=" + Frost.ToString("0.###", CultureInfo.InvariantCulture));
                 sb.AppendLine("Specular=" + Specular.ToString("0.###", CultureInfo.InvariantCulture));
                 sb.AppendLine("BodyTint=" + BodyTint.ToString("0.###", CultureInfo.InvariantCulture));
+                sb.AppendLine("MergeRadius=" + MergeRadius.ToString("0.##", CultureInfo.InvariantCulture));
                 File.WriteAllText(path, sb.ToString(), Encoding.UTF8);
             }
             catch (Exception) { }
@@ -203,10 +212,11 @@ namespace PcActivityMonitor
         public static HudOverlayMargins Current()
         {
             HudOverlayMargins m;
-            m.Left = Theme.S(12);
-            m.Top = Theme.S(8);
-            m.Right = Theme.S(12);
-            m.Bottom = Theme.S(16);
+            // Full 24 DIP headroom for 22 DIP ambient shadow + 5 DIP drop offset + 1.14x jelly stretch.
+            m.Left = Theme.S(24);
+            m.Top = Theme.S(16);
+            m.Right = Theme.S(24);
+            m.Bottom = Theme.S(24);
             return m;
         }
 
@@ -227,7 +237,8 @@ namespace PcActivityMonitor
         public static float GetCornerRadius(float expansion, float pillHeight)
         {
             float p = Math.Max(0f, Math.Min(1f, expansion));
-            float target = Theme.Sf(19f + 4f * p);
+            // Exact 1:1 parity with index.html: 23 DIP collapsed pill -> 26 DIP expanded card
+            float target = Theme.Sf(23f + 3f * p);
             return Math.Min(target, pillHeight * 0.5f);
         }
     }
@@ -630,22 +641,42 @@ namespace PcActivityMonitor
         private int _cacheLightKey;
         private int _cacheSampleSig;
         private int _cacheSettingsHash;
+        private int _cacheSampleStep;
 
         public bool IsLightBackdrop { get { return _isLightBackdrop; } }
         public float SurfaceLightness { get { return _smoothLightness; } }
         public HudGlassSettings Settings { get { return _settings; } }
         public bool HasActiveRipples { get { return _ripples.Count > 0; } }
+        private HudNativeGlassBackdrop _nativeBackdrop;
+        public bool UseNativeBackdrop { get { return _nativeBackdrop != null && _nativeBackdrop.IsAvailable; } }
+
+        public void AttachNativeBackdrop(HudNativeGlassBackdrop backdrop)
+        {
+            _nativeBackdrop = backdrop;
+            if (backdrop != null)
+            {
+                backdrop.SetOpticalParams(_settings);
+                backdrop.SetLightness(_smoothLightness);
+            }
+        }
 
         public void ApplySettings(HudGlassSettings settings)
         {
             if (settings == null) return;
             _settings = settings.Clone();
             _settings.Clamp();
+            if (_nativeBackdrop != null) _nativeBackdrop.SetOpticalParams(_settings);
         }
 
         public void SpawnRipple(float localX, float localY)
         {
             if (SystemInformation.HighContrast) return;
+            if (UseNativeBackdrop)
+            {
+                // GPU shader renders pure optical refraction ripples + caustic sparkle natively.
+                _nativeBackdrop.SpawnRipple(localX, localY);
+                return;
+            }
             if (_ripples.Count >= 4) _ripples.RemoveAt(0);
             _ripples.Add(new WaterRipple
             {
@@ -669,6 +700,36 @@ namespace PcActivityMonitor
 
         public bool SampleBackdrop(Rectangle overlayBounds, bool darkTheme, bool snap, Rectangle excludedRect)
         {
+            // When native GPU glass is active, NEVER block the UI thread with GDI BitBlt(GetDC(NULL))
+            // (67+ ms freeze on 4K HDR!). Read the lock-free HDR-normalized GPU luminance instead.
+            if (UseNativeBackdrop)
+            {
+                float gpuLuma;
+                if (_nativeBackdrop.TryGetLuminance(out gpuLuma))
+                {
+                    _initialized = true;
+                    bool prevLight = _isLightBackdrop;
+                    bool lumaChanged = Math.Abs(gpuLuma - _targetLightness) > 0.015f;
+                    _targetLightness = gpuLuma;
+                    if (snap)
+                    {
+                        _smoothLightness = gpuLuma;
+                        _isLightBackdrop = gpuLuma >= 0.56f;
+                        _nativeBackdrop.SetLightness(_smoothLightness);
+                    }
+                    else
+                    {
+                        UpdatePolarityFromLightness(_smoothLightness);
+                        if (Math.Abs(_targetLightness - _smoothLightness) > 0.008f)
+                            AnimationScheduler.Wake();
+                    }
+                    return lumaChanged || prevLight != _isLightBackdrop;
+                }
+                // First frame not probed yet; wake animation clock so it picks up gpuLuma next tick.
+                AnimationScheduler.Wake();
+                return false;
+            }
+
             bool captured = _sample.CaptureAround(overlayBounds, darkTheme, excludedRect);
             _initialized = true;
             float nextLuma = captured ? _sample.Luminance : (darkTheme ? 0.08f : 0.94f);
@@ -679,6 +740,7 @@ namespace PcActivityMonitor
             {
                 _smoothLightness = nextLuma;
                 _isLightBackdrop = nextLuma >= 0.60f;
+                if (_nativeBackdrop != null) _nativeBackdrop.SetLightness(_smoothLightness);
             }
             else
             {
@@ -689,9 +751,32 @@ namespace PcActivityMonitor
             return changed;
         }
 
+        public bool PollNativeLuminance()
+        {
+            if (!UseNativeBackdrop) return false;
+            float gpuLuma;
+            if (!_nativeBackdrop.TryGetLuminance(out gpuLuma)) return false;
+            if (Math.Abs(gpuLuma - _targetLightness) > 0.012f)
+            {
+                _targetLightness = gpuLuma;
+                AnimationScheduler.Wake();
+                return true;
+            }
+            return false;
+        }
+
         public bool Step(float dt)
         {
             bool moving = false;
+
+            if (UseNativeBackdrop)
+            {
+                float gpuLuma;
+                if (_nativeBackdrop.TryGetLuminance(out gpuLuma) && Math.Abs(gpuLuma - _targetLightness) > 0.012f)
+                {
+                    _targetLightness = gpuLuma;
+                }
+            }
 
             if (_ripples.Count > 0)
             {
@@ -711,6 +796,7 @@ namespace PcActivityMonitor
                 {
                     _smoothLightness = _targetLightness;
                     UpdatePolarityFromLightness(_smoothLightness);
+                    if (_nativeBackdrop != null) _nativeBackdrop.SetLightness(_smoothLightness);
                 }
             }
             else
@@ -718,6 +804,7 @@ namespace PcActivityMonitor
                 float alpha = 1f - (float)Math.Exp(-dt * 12.0f);
                 _smoothLightness += diff * alpha;
                 UpdatePolarityFromLightness(_smoothLightness);
+                if (_nativeBackdrop != null) _nativeBackdrop.SetLightness(_smoothLightness);
                 moving = true;
             }
 
@@ -762,20 +849,23 @@ namespace PcActivityMonitor
                 return;
             }
 
-            EnsureGlassCache(canvasSize, pillRect, radius, expansion);
-            if (_cachedGlass != null)
+            if (!UseNativeBackdrop)
             {
-                g.DrawImageUnscaled(_cachedGlass, Point.Empty);
-            }
+                // Interpolate the straight bevel while the HWND resizes. The curved
+                // catchlights always get physical pixels.
+                int sampleStep = expansion > 0.01f && expansion < 0.99f ? Math.Max(2, Theme.S(6)) : 1;
+                EnsureGlassCache(canvasSize, pillRect, radius, expansion, sampleStep);
+                g.DrawImageUnscaledAndClipped(_cachedGlass, new Rectangle(Point.Empty, canvasSize));
 
-            if (pointerAlpha > 0.01f)
-            {
-                DrawPointerLiquidSheen(g, pillRect, radius, pointerX, pointerY, pointerAlpha);
-            }
+                if (pointerAlpha > 0.01f)
+                {
+                    DrawPointerLiquidSheen(g, pillRect, radius, pointerX, pointerY, pointerAlpha);
+                }
 
-            if (_ripples.Count > 0)
-            {
-                DrawWaterRipples(g, pillRect, radius);
+                if (_ripples.Count > 0)
+                {
+                    DrawWaterRipples(g, pillRect, radius);
+                }
             }
         }
 
@@ -911,12 +1001,13 @@ namespace PcActivityMonitor
             }
         }
 
-        private void EnsureGlassCache(Size canvasSize, Rectangle pillRect, float radius, float expansion)
+        private void EnsureGlassCache(Size canvasSize, Rectangle pillRect, float radius, float expansion, int sampleStep)
         {
             int radiusKey = (int)Math.Round(radius * 4f);
             int lightKey = (int)Math.Round(_smoothLightness * 40f);
             int settingsHash = _settings.ComputeHash();
             if (_cachedGlass != null &&
+                _cacheSampleStep == sampleStep &&
                 _cacheW == canvasSize.Width &&
                 _cacheH == canvasSize.Height &&
                 _cachePill == pillRect &&
@@ -928,14 +1019,16 @@ namespace PcActivityMonitor
                 return;
             }
 
-            if (_cachedGlass == null || _cachedGlass.Width != canvasSize.Width || _cachedGlass.Height != canvasSize.Height)
+            if (_cachedGlass == null || _cachedGlass.Width < canvasSize.Width || _cachedGlass.Height < canvasSize.Height)
             {
+                Size capacity = HudLayeredWindow.BufferCapacity(_cachedGlass == null ? Size.Empty : _cachedGlass.Size, canvasSize);
                 if (_cachedGlass != null) _cachedGlass.Dispose();
-                _cachedGlass = new Bitmap(canvasSize.Width, canvasSize.Height, PixelFormat.Format32bppPArgb);
+                _cachedGlass = new Bitmap(capacity.Width, capacity.Height, PixelFormat.Format32bppPArgb);
             }
 
-            RenderGlassSurface(_cachedGlass, pillRect, radius, expansion, _smoothLightness, _settings);
+            RenderGlassSurface(_cachedGlass, canvasSize, pillRect, radius, expansion, _smoothLightness, _settings, sampleStep);
 
+            _cacheSampleStep = sampleStep;
             _cacheW = canvasSize.Width;
             _cacheH = canvasSize.Height;
             _cachePill = pillRect;
@@ -946,14 +1039,14 @@ namespace PcActivityMonitor
         }
 
         private void RenderGlassSurface(
-            Bitmap target, Rectangle pillRect, float radius,
-            float expansion, float lightness, HudGlassSettings cfg)
+            Bitmap target, Size canvasSize, Rectangle pillRect, float radius,
+            float expansion, float lightness, HudGlassSettings cfg, int sampleStep)
         {
-            int w = target.Width;
-            int h = target.Height;
+            int w = canvasSize.Width;
+            int h = canvasSize.Height;
             int needed = w * h * 4;
-            if (_pixelScratch == null || _pixelScratch.Length != needed)
-                _pixelScratch = new byte[needed];
+            if (_pixelScratch == null || _pixelScratch.Length < needed)
+                _pixelScratch = new byte[Math.Max(needed, _pixelScratch == null ? 0 : _pixelScratch.Length * 2)];
             else
                 Array.Clear(_pixelScratch, 0, needed);
 
@@ -1024,15 +1117,18 @@ namespace PcActivityMonitor
             float lightSubEdge = lightness * (0.135f * Math.Min(1.3f, 0.6f + 0.5f * specGain));
             float grainAmp = frostNorm > 0.22f ? (frostNorm - 0.22f) * 0.042f : 0f;
 
-            float aaHalf = 0.55f;
+            const float aaHalf = 0.55f;
             byte[] buf = _pixelScratch;
+            int flatLeft = (int)Math.Ceiling(pillRect.Left + r);
+            int flatRight = (int)Math.Floor(pillRect.Right - r) - 1;
 
             for (int y = 0; y < h; y++)
             {
-                float py = (y + 0.5f) - centerY;
+                float sampleY = y + 0.5f;
+                float py = sampleY - centerY;
                 float absPy = py < 0f ? -py : py;
                 float qy = absPy - innerHalfH;
-                float uY = ((y + 0.5f) - pillRect.Y) * invPillH;
+                float uY = (sampleY - pillRect.Y) * invPillH;
 
                 float spy = py - shadowOffY;
                 float absSpy = spy < 0f ? -spy : spy;
@@ -1041,9 +1137,11 @@ namespace PcActivityMonitor
 
                 int rowOff = y * w * 4;
 
-                for (int x = 0; x < w; x++)
+                int previousX = -1;
+                for (int x = 0; x < w; )
                 {
-                    float px = (x + 0.5f) - centerX;
+                    float sampleX = x + 0.5f;
+                    float px = sampleX - centerX;
                     float absPx = px < 0f ? -px : px;
                     float qx = absPx - innerHalfW;
 
@@ -1107,7 +1205,7 @@ namespace PcActivityMonitor
                     {
                         float cov = Clamp01((aaHalf - d) / (2f * aaHalf));
                         float edgeDepth = d < 0f ? -d : 0f;
-                        float uX = ((x + 0.5f) - pillRect.X) * invPillW;
+                        float uX = (sampleX - pillRect.X) * invPillW;
                         float uXC = Clamp01(uX);
                         float yClamped = Clamp01(uY);
 
@@ -1324,6 +1422,10 @@ namespace PcActivityMonitor
                             buf[idx + 3] = (byte)aByte;
                         }
                     }
+                    if (x > previousX + 1)
+                        FillSampleSpan(buf, rowOff + previousX * 4, x - previousX);
+                    previousX = x;
+                    x += x >= flatLeft && x < flatRight ? Math.Min(sampleStep, flatRight - x) : 1;
                 }
             }
 
@@ -1334,7 +1436,7 @@ namespace PcActivityMonitor
                 int rowBytes = w * 4;
                 if (data.Stride == rowBytes)
                 {
-                    Marshal.Copy(buf, 0, data.Scan0, buf.Length);
+                    Marshal.Copy(buf, 0, data.Scan0, needed);
                 }
                 else
                 {
@@ -1380,6 +1482,22 @@ namespace PcActivityMonitor
             int idx = (int)f;
             float frac = f - idx;
             return BendLut[idx] * (1f - frac) + BendLut[idx + 1] * frac;
+        }
+
+        private static void FillSampleSpan(byte[] pixels, int start, int count)
+        {
+            int end = start + count * 4;
+            if (pixels[start + 3] == 0 && pixels[end + 3] == 0) return;
+            for (int channel = 0; channel < 4; channel++)
+            {
+                int value = (pixels[start + channel] << 8) + 128;
+                int delta = ((pixels[end + channel] - pixels[start + channel]) << 8) / count;
+                for (int index = start + 4 + channel; index < end; index += 4)
+                {
+                    value += delta;
+                    pixels[index] = (byte)(value >> 8);
+                }
+            }
         }
 
         private static void Over(ref float dr, ref float dg, ref float db, ref float da, float sr, float sg, float sb, float sa)

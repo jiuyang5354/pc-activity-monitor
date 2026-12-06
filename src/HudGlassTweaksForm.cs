@@ -1,6 +1,7 @@
 using System;
 using System.Drawing;
 using System.Drawing.Drawing2D;
+using System.Drawing.Imaging;
 using System.Drawing.Text;
 using System.Globalization;
 using System.Runtime.InteropServices;
@@ -9,8 +10,17 @@ using System.Windows.Forms;
 namespace PcActivityMonitor
 {
     /// <summary>
-    /// Floating Liquid Glass Presets + Fine-Tuning Tweaks Panel for Kora Mini HUD.
-    /// Follows Kora's Observability Hairline Lattice styling in both Light and Dark themes.
+    /// Real GPU-Refracted Liquid Glass Presets + Fine-Tuning Tweaks Panel for Kora Mini HUD.
+    ///
+    /// Shares the single Zero-VRAM DirectComposition stage and HudNativeGlassBackdrop panel
+    /// with MiniHudForm so:
+    ///  - 100% of the glass refraction, RGB dispersion, 135-deg specular catchlights, pointer
+    ///    light pool, click water ripples, and active preset water-drop / satellite droplet lens
+    ///    are rendered on the GPU in real time at 160 Hz (live-reacting to its own sliders!).
+    ///  - Dragging the Mini HUD and Tweaks Panel near each other melts them seamlessly with a
+    ///    true smin(dHud, dTweaks, mergeK) liquid surface-tension bridge.
+    ///  - Degrades cleanly to an opaque WinForms card when native GPU glass is unavailable or
+    ///    High Contrast mode is enabled.
     /// </summary>
     internal sealed class HudGlassTweaksForm : Form
     {
@@ -27,6 +37,7 @@ namespace PcActivityMonitor
         }
 
         private const int WS_EX_TOOLWINDOW = 0x00000080;
+        private const int WS_EX_NOREDIRECTIONBITMAP = 0x00200000;
         private const int DWMWA_WINDOW_CORNER_PREFERENCE = 33;
         private const int DWMWCP_ROUND = 2;
 
@@ -40,9 +51,20 @@ namespace PcActivityMonitor
             HudGlassPreset.FrostedDrop
         };
 
+        private readonly bool _useNativeGlass;
+        private HudNativeGlassBackdrop _backdrop;
+        private HudBackdropHostWindow _stageHost;
+        private IntPtr _hudHwnd;
+        private Bitmap _overlayFrame;
+        private bool _isLightBackdrop;
+        private bool _lumaInitialized;
+        private bool _pointerInside;
+        private Point _lastPointerLocal;
+
         private HudGlassSettings _settings;
         private bool _pinExpanded;
         private Rectangle _headerRect;
+        private Rectangle _presetTrackRect;
         private Rectangle _pinRect;
         private Rectangle _resetRect;
         private Rectangle _closeRect;
@@ -60,6 +82,8 @@ namespace PcActivityMonitor
         public event Action<HudGlassSettings, bool> SettingsChanged;
         public event Action<bool> PinExpandedChanged;
 
+        public bool IsNativeGlassMode { get { return _useNativeGlass; } }
+
         public bool PinExpanded
         {
             get { return _pinExpanded; }
@@ -67,13 +91,18 @@ namespace PcActivityMonitor
             {
                 if (_pinExpanded == value) return;
                 _pinExpanded = value;
-                Invalidate();
+                RefreshVisual();
             }
         }
 
-        public HudGlassTweaksForm(HudGlassSettings initial)
+        public HudGlassTweaksForm(HudGlassSettings initial, HudNativeGlassBackdrop backdrop, HudBackdropHostWindow stageHost, IntPtr hudHwnd)
         {
             _settings = initial != null ? initial.Clone() : HudGlassSettings.CreatePreset(HudGlassPreset.AppleClear);
+            _backdrop = backdrop;
+            _stageHost = stageHost;
+            _hudHwnd = hudHwnd;
+            _useNativeGlass = (_backdrop != null && _backdrop.IsAvailable && !SystemInformation.HighContrast);
+            _isLightBackdrop = !Theme.IsDark;
 
             FormBorderStyle = FormBorderStyle.None;
             TopMost = true;
@@ -128,21 +157,34 @@ namespace PcActivityMonitor
                     Getter = delegate(HudGlassSettings s) { return s.BodyTint; },
                     Setter = delegate(HudGlassSettings s, float v) { s.BodyTint = (float)Math.Round(v, 2); },
                     Formatter = delegate(float v) { return ((int)Math.Round(v * 100f)).ToString(CultureInfo.InvariantCulture) + "%"; }
+                },
+                new SliderDef
+                {
+                    Label = "液态融合", Min = 0f, Max = 36f,
+                    Getter = delegate(HudGlassSettings s) { return s.MergeRadius; },
+                    Setter = delegate(HudGlassSettings s, float v) { s.MergeRadius = (float)Math.Round(v); },
+                    Formatter = delegate(float v) { return ((int)Math.Round(v)).ToString(CultureInfo.InvariantCulture) + " px"; }
                 }
             };
 
-            Size = Theme.SSize(348, 336);
+            Size = Theme.SSize(348, 384);
             RebuildLayout();
 
             _themeHandler = delegate
             {
                 if (IsDisposed) return;
                 BackColor = Theme.Card;
-                Size = Theme.SSize(348, 336);
+                Size = Theme.SSize(348, 384);
                 RebuildLayout();
-                Invalidate();
+                if (Visible) SyncNativeBoundsAndOverlay(true);
+                else RefreshVisual();
             };
             Theme.ThemeChanged += _themeHandler;
+        }
+
+        private float CardCornerRadiusPx
+        {
+            get { return _useNativeGlass ? Theme.Sf(20f) : Theme.Sf(12f); }
         }
 
         protected override CreateParams CreateParams
@@ -151,6 +193,8 @@ namespace PcActivityMonitor
             {
                 CreateParams cp = base.CreateParams;
                 cp.ExStyle |= WS_EX_TOOLWINDOW;
+                if (_useNativeGlass)
+                    cp.ExStyle |= WS_EX_NOREDIRECTIONBITMAP;
                 return cp;
             }
         }
@@ -158,28 +202,47 @@ namespace PcActivityMonitor
         protected override void OnHandleCreated(EventArgs e)
         {
             base.OnHandleCreated(e);
-            try
+            if (!_useNativeGlass)
             {
-                int pref = DWMWCP_ROUND;
-                DwmSetWindowAttribute(Handle, DWMWA_WINDOW_CORNER_PREFERENCE, ref pref, sizeof(int));
+                try
+                {
+                    int pref = DWMWCP_ROUND;
+                    DwmSetWindowAttribute(Handle, DWMWA_WINDOW_CORNER_PREFERENCE, ref pref, sizeof(int));
+                }
+                catch (Exception) { }
             }
-            catch (Exception) { }
             UpdateRoundedRegion();
+        }
+
+        public void AttachStageContext(HudNativeGlassBackdrop backdrop, HudBackdropHostWindow stageHost, IntPtr hudHwnd)
+        {
+            _backdrop = backdrop;
+            _stageHost = stageHost;
+            _hudHwnd = hudHwnd;
+            if (Visible && _useNativeGlass)
+                SyncNativeBoundsAndOverlay(true);
         }
 
         public void SyncSettings(HudGlassSettings settings)
         {
             if (settings == null) return;
+            if (settings.Preset == _settings.Preset && settings.ComputeHash() == _settings.ComputeHash())
+                return;
+            HudGlassPreset prevPreset = _settings.Preset;
             _settings = settings.Clone();
-            Invalidate();
+            if (_useNativeGlass && Visible && prevPreset != _settings.Preset)
+                PushPresetDropletToNative(false);
+            RefreshVisual();
         }
 
         public void AnchorNear(Rectangle hudBounds)
         {
             Screen scr = Screen.FromRectangle(hudBounds);
             Rectangle wa = scr != null ? scr.WorkingArea : Screen.PrimaryScreen.WorkingArea;
-            int gap = Theme.S(12);
-            int pad = Theme.S(8);
+            // Anchor 28 DIP below the HUD so both glass cards sit cleanly separated initially,
+            // and dragging either one slightly closer (or increasing MergeRadius) smoothly bridges them via smin!
+            int gap = Theme.S(28);
+            int pad = Theme.S(10);
             int x = hudBounds.Left + (hudBounds.Width - Width) / 2;
             int y = hudBounds.Bottom + gap;
             if (y + Height > wa.Bottom - pad)
@@ -189,13 +252,139 @@ namespace PcActivityMonitor
             x = Math.Max(wa.Left + pad, Math.Min(wa.Right - Width - pad, x));
             y = Math.Max(wa.Top + pad, Math.Min(wa.Bottom - Height - pad, y));
             Location = new Point(x, y);
+            if (Visible && _useNativeGlass)
+                SyncNativeConfigOnly();
+        }
+
+        public bool PollLuminance()
+        {
+            if (!_useNativeGlass || !Visible || _backdrop == null || !_backdrop.IsAvailable) return false;
+            float luma;
+            if (!_backdrop.TryGetDockLuminance(out luma)) return false;
+
+            bool nextLight = _isLightBackdrop;
+            if (!_lumaInitialized)
+            {
+                _lumaInitialized = true;
+                nextLight = luma >= 0.54f;
+            }
+            else if (_isLightBackdrop)
+            {
+                if (luma <= 0.44f) nextLight = false;
+            }
+            else
+            {
+                if (luma >= 0.56f) nextLight = true;
+            }
+
+            if (nextLight != _isLightBackdrop)
+            {
+                _isLightBackdrop = nextLight;
+                UploadOverlayToNative();
+                return true;
+            }
+            return false;
+        }
+
+        public void DisableNativeSurface()
+        {
+            if (!_useNativeGlass || _backdrop == null || !_backdrop.IsAvailable) return;
+            if (_pointerInside)
+            {
+                _backdrop.SetDockPointer(_lastPointerLocal.X, _lastPointerLocal.Y, 0f);
+                _pointerInside = false;
+            }
+            _backdrop.SetDockConfig(false, Rectangle.Empty, HudOverlayMargins.Current(), CardCornerRadiusPx, _settings.MergeRadius);
+        }
+
+        private void SyncNativeConfigOnly()
+        {
+            if (!_useNativeGlass || !Visible || _backdrop == null || !_backdrop.IsAvailable) return;
+            HudOverlayMargins margins = HudOverlayMargins.Current();
+            Rectangle overlayBounds = margins.Inflate(Bounds);
+            _backdrop.SetDockConfig(true, overlayBounds, margins, CardCornerRadiusPx, _settings.MergeRadius);
+        }
+
+        private void SyncNativeBoundsAndOverlay(bool snapDroplet)
+        {
+            if (!_useNativeGlass || !Visible || _backdrop == null || !_backdrop.IsAvailable) return;
+            SyncNativeConfigOnly();
+            PushPresetDropletToNative(snapDroplet);
+            UploadOverlayToNative();
+            EnsureStageBehindBoth();
+        }
+
+        private void PushPresetDropletToNative(bool snap)
+        {
+            if (!_useNativeGlass || _backdrop == null || !_backdrop.IsAvailable) return;
+            int activeIdx = -1;
+            for (int i = 0; i < _presetKinds.Length; i++)
+            {
+                if (_settings.Preset == _presetKinds[i]) { activeIdx = i; break; }
+            }
+            if (activeIdx < 0)
+            {
+                // Hide water-drop when Custom parameters are active
+                _backdrop.SelectDockTab(0f, 0f, 0f, 0f, true);
+                return;
+            }
+            Rectangle pr = _presetRects[activeIdx];
+            float cx = pr.X + pr.Width * 0.5f;
+            float cy = pr.Y + pr.Height * 0.5f;
+            _backdrop.SelectDockTab(cx, cy, Math.Max(Theme.Sf(44f), pr.Width - Theme.Sf(2f)), pr.Height, snap);
+        }
+
+        private void EnsureStageBehindBoth()
+        {
+            if (_stageHost != null && !_stageHost.IsDisposed && IsHandleCreated)
+                _stageHost.EnsureBehindAll(_hudHwnd, Handle);
+        }
+
+        private void RefreshVisual()
+        {
+            if (IsDisposed) return;
+            if (_useNativeGlass)
+            {
+                if (Visible) UploadOverlayToNative();
+            }
+            else
+            {
+                Invalidate();
+            }
+        }
+
+        protected override void OnVisibleChanged(EventArgs e)
+        {
+            base.OnVisibleChanged(e);
+            if (_sliders == null) return;
+            if (Visible)
+            {
+                if (_useNativeGlass)
+                {
+                    _lumaInitialized = false;
+                    SyncNativeBoundsAndOverlay(true);
+                }
+            }
+            else
+            {
+                DisableNativeSurface();
+                _hoverPreset = _hoverSlider = _dragSlider = -1;
+                _hoverPin = _hoverReset = _hoverClose = _draggingForm = false;
+            }
+        }
+
+        protected override void OnActivated(EventArgs e)
+        {
+            base.OnActivated(e);
+            if (_useNativeGlass && Visible)
+                EnsureStageBehindBoth();
         }
 
         private void RebuildLayout()
         {
-            int pad = Theme.S(14);
+            int pad = Theme.S(16);
             int w = ClientSize.Width;
-            int headerH = Theme.S(40);
+            int headerH = Theme.S(44);
             _headerRect = new Rectangle(0, 0, w, headerH);
 
             int closeSz = Theme.S(24);
@@ -206,20 +395,22 @@ namespace PcActivityMonitor
             int pinW = Theme.S(68);
             _pinRect = new Rectangle(_resetRect.Left - Theme.S(6) - pinW, (headerH - btnH) / 2, pinW, btnH);
 
-            // 3 Preset cards row
-            int presetY = headerH + Theme.S(10);
+            // 3 Preset cards inside sleek glass segmented trough
+            int presetY = headerH + Theme.S(12);
             int presetH = Theme.S(34);
-            int gap = Theme.S(6);
             int usableW = w - pad * 2;
-            int itemW = (usableW - gap * 2) / 3;
+            _presetTrackRect = new Rectangle(pad, presetY, usableW, presetH);
+            int innerPad = Theme.S(3);
+            int innerW = Math.Max(1, usableW - innerPad * 2);
+            int pillH = presetH - innerPad * 2;
             for (int i = 0; i < 3; i++)
             {
-                int px = pad + i * (itemW + gap);
-                int pw = (i == 2) ? (w - pad - px) : itemW;
-                _presetRects[i] = new Rectangle(px, presetY, pw, presetH);
+                int left = pad + innerPad + (innerW * i) / 3;
+                int right = pad + innerPad + (innerW * (i + 1)) / 3;
+                _presetRects[i] = new Rectangle(left, presetY + innerPad, Math.Max(1, right - left), pillH);
             }
 
-            // 6 Fine-tuning sliders
+            // 7 Fine-tuning sliders
             int y = presetY + presetH + Theme.S(14);
             int rowH = Theme.S(36);
             for (int i = 0; i < _sliders.Length; i++)
@@ -235,7 +426,7 @@ namespace PcActivityMonitor
         private void UpdateRoundedRegion()
         {
             if (Width <= 0 || Height <= 0) return;
-            using (GraphicsPath path = Theme.CreateRoundedRect(ClientRectangle, Theme.Sf(12f)))
+            using (GraphicsPath path = Theme.CreateRoundedRect(ClientRectangle, CardCornerRadiusPx))
             {
                 Region old = Region;
                 Region = new Region(path);
@@ -249,25 +440,105 @@ namespace PcActivityMonitor
             if (_sliders != null) RebuildLayout();
         }
 
+        private void UploadOverlayToNative()
+        {
+            if (!_useNativeGlass || IsDisposed || !Visible || Width <= 0 || Height <= 0 || _backdrop == null || !_backdrop.IsAvailable)
+                return;
+
+            HudOverlayMargins margins = HudOverlayMargins.Current();
+            Size frameSize = new Size(Width + margins.Left + margins.Right, Height + margins.Top + margins.Bottom);
+            if (_overlayFrame == null || _overlayFrame.Width < frameSize.Width || _overlayFrame.Height < frameSize.Height)
+            {
+                Size cap = HudLayeredWindow.BufferCapacity(_overlayFrame == null ? Size.Empty : _overlayFrame.Size, frameSize);
+                if (_overlayFrame != null) _overlayFrame.Dispose();
+                _overlayFrame = new Bitmap(cap.Width, cap.Height, PixelFormat.Format32bppPArgb);
+            }
+
+            using (Graphics g = Graphics.FromImage(_overlayFrame))
+            {
+                g.Clear(Color.Transparent);
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                g.CompositingMode = CompositingMode.SourceOver;
+                g.CompositingQuality = CompositingQuality.AssumeLinear;
+                g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
+
+                Rectangle cardRect = new Rectangle(margins.Left, margins.Top, Width, Height);
+                using (GraphicsPath clipPath = Theme.CreateRoundedRect(cardRect, CardCornerRadiusPx))
+                {
+                    g.SetClip(clipPath, CombineMode.Intersect);
+                }
+                g.TranslateTransform(margins.Left, margins.Top);
+                DrawPanelContents(g, true);
+            }
+
+            _backdrop.UploadDockOverlayBitmap(_overlayFrame, frameSize);
+        }
+
         protected override void OnPaint(PaintEventArgs e)
         {
+            if (_useNativeGlass) return;
             Graphics g = e.Graphics;
             g.SmoothingMode = SmoothingMode.AntiAlias;
             g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
+            DrawPanelContents(g, false);
+        }
 
+        private void DrawPanelContents(Graphics g, bool nativeGlass)
+        {
             Rectangle rc = ClientRectangle;
-            float rad = Theme.Sf(12f);
+            bool darkSurface = nativeGlass ? !_isLightBackdrop : Theme.IsDark;
 
-            using (SolidBrush bg = new SolidBrush(Theme.Card))
-                g.FillRectangle(bg, rc);
+            Color inkPrimary = nativeGlass
+                ? (darkSurface ? Color.FromArgb(248, 250, 252) : Color.FromArgb(14, 21, 36))
+                : Theme.TextPrimary;
+            Color inkSecondary = nativeGlass
+                ? (darkSurface ? Color.FromArgb(216, 226, 236, 248) : Color.FromArgb(210, 38, 50, 72))
+                : Theme.TextSecondary;
+            Color inkMuted = nativeGlass
+                ? (darkSurface ? Color.FromArgb(182, 206, 220, 236) : Color.FromArgb(172, 60, 74, 96))
+                : Theme.TextMuted;
+            Color accent = nativeGlass
+                ? (darkSurface ? Color.FromArgb(110, 178, 255) : Color.FromArgb(29, 88, 226))
+                : Theme.Accent;
+            Color halo = nativeGlass
+                ? (darkSurface ? Color.FromArgb(148, 3, 7, 14) : Color.FromArgb(118, 255, 255, 255))
+                : Color.Empty;
+            Color pillBgIdle = nativeGlass
+                ? (darkSurface ? Color.FromArgb(28, 255, 255, 255) : Color.FromArgb(22, 15, 23, 42))
+                : Theme.Well;
+            Color pillBgHover = nativeGlass
+                ? (darkSurface ? Color.FromArgb(52, 255, 255, 255) : Color.FromArgb(40, 15, 23, 42))
+                : Theme.RaisedHover;
+            Color pillBgActive = nativeGlass
+                ? (darkSurface ? Color.FromArgb(62, 96, 165, 250) : Color.FromArgb(36, 37, 99, 235))
+                : Theme.AccentFill;
+            Color pillBorderIdle = nativeGlass
+                ? (darkSurface ? Color.FromArgb(44, 255, 255, 255) : Color.FromArgb(32, 15, 23, 42))
+                : Theme.Hairline;
+            Color pillBorderActive = nativeGlass
+                ? (darkSurface ? Color.FromArgb(130, 147, 197, 253) : Color.FromArgb(120, 37, 99, 235))
+                : Theme.AccentBorder;
+            Color trackWell = nativeGlass
+                ? (darkSurface ? Color.FromArgb(54, 255, 255, 255) : Color.FromArgb(42, 15, 23, 42))
+                : Theme.Well;
 
-            // Header subtle tint band + crisp hairline separator
-            using (SolidBrush hdrBg = new SolidBrush(Theme.Chrome))
-                g.FillRectangle(hdrBg, _headerRect);
-            using (Pen sep = new Pen(Theme.Hairline, 1f))
-                g.DrawLine(sep, 0, _headerRect.Bottom - 1, rc.Width, _headerRect.Bottom - 1);
+            if (!nativeGlass)
+            {
+                using (SolidBrush bg = new SolidBrush(Theme.Card))
+                    g.FillRectangle(bg, rc);
+                using (SolidBrush hdrBg = new SolidBrush(Theme.Chrome))
+                    g.FillRectangle(hdrBg, _headerRect);
+                using (Pen sep = new Pen(Theme.Hairline, 1f))
+                    g.DrawLine(sep, 0, _headerRect.Bottom - 1, rc.Width, _headerRect.Bottom - 1);
+            }
+            else
+            {
+                // Whisper-thin tapered optical divider below header (matches HudReadout aesthetic)
+                int padX = Theme.S(16);
+                DrawTaperedDivider(g, padX, _headerRect.Bottom - 0.5f, rc.Width - padX * 2, darkSurface);
+            }
 
-            int pad = Theme.S(14);
+            int pad = Theme.S(16);
             using (StringFormat sfLeft = (StringFormat)StringFormat.GenericTypographic.Clone())
             using (StringFormat sfCenter = (StringFormat)StringFormat.GenericTypographic.Clone())
             using (StringFormat sfRight = (StringFormat)StringFormat.GenericTypographic.Clone())
@@ -282,85 +553,148 @@ namespace PcActivityMonitor
                 sfRight.FormatFlags |= StringFormatFlags.NoWrap;
 
                 // Title
-                using (Brush titleInk = new SolidBrush(Theme.TextPrimary))
-                {
-                    g.DrawString("液态玻璃微调", Theme.FontCardTitle, titleInk,
-                        new RectangleF(pad, 0, _pinRect.Left - pad - Theme.S(6), _headerRect.Height), sfLeft);
-                }
+                DrawHaloText(g, "液态玻璃微调", Theme.FontBodyMedium, inkPrimary, halo,
+                    new RectangleF(pad, 0, _pinRect.Left - pad - Theme.S(6), _headerRect.Height), sfLeft);
 
                 // Header action pills: Lock Expanded + Reset + Close
-                DrawActionPill(g, _pinRect, _pinExpanded ? "已锁展开" : "锁定展开", _pinExpanded, _hoverPin, sfCenter);
-                DrawActionPill(g, _resetRect, "重置", false, _hoverReset, sfCenter);
+                DrawActionPill(g, _pinRect, _pinExpanded ? "已锁展开" : "锁定展开",
+                    _pinExpanded ? pillBgActive : (_hoverPin ? pillBgHover : pillBgIdle),
+                    _pinExpanded ? pillBorderActive : pillBorderIdle,
+                    _pinExpanded ? accent : (_hoverPin ? inkPrimary : inkSecondary),
+                    halo, sfCenter);
+                DrawActionPill(g, _resetRect, "重置",
+                    _hoverReset ? pillBgHover : pillBgIdle,
+                    pillBorderIdle,
+                    _hoverReset ? inkPrimary : inkSecondary,
+                    halo, sfCenter);
 
                 if (_hoverClose)
                 {
-                    using (GraphicsPath cp = Theme.CreateRoundedRect(_closeRect, Theme.Sf(6f)))
-                    using (Brush hb = new SolidBrush(Theme.RaisedHover))
+                    using (GraphicsPath cp = Theme.CreateRoundedRect(_closeRect, _closeRect.Height * 0.5f))
+                    using (Brush hb = new SolidBrush(pillBgHover))
                         g.FillPath(hb, cp);
                 }
                 float cx = _closeRect.X + _closeRect.Width * 0.5f;
                 float cy = _closeRect.Y + _closeRect.Height * 0.5f;
                 float cr = Theme.Sf(3.8f);
-                using (Pen xp = new Pen(_hoverClose ? Theme.TextPrimary : Theme.TextMuted, Theme.Sf(1.4f)))
+                if (halo.A > 0)
+                {
+                    using (Pen hxp = new Pen(halo, Theme.Sf(1.6f)))
+                    {
+                        hxp.StartCap = hxp.EndCap = LineCap.Round;
+                        g.DrawLine(hxp, cx - cr, cy - cr + Theme.Sf(0.8f), cx + cr, cy + cr + Theme.Sf(0.8f));
+                        g.DrawLine(hxp, cx + cr, cy - cr + Theme.Sf(0.8f), cx - cr, cy + cr + Theme.Sf(0.8f));
+                    }
+                }
+                using (Pen xp = new Pen(_hoverClose ? inkPrimary : inkMuted, Theme.Sf(1.45f)))
                 {
                     xp.StartCap = xp.EndCap = LineCap.Round;
                     g.DrawLine(xp, cx - cr, cy - cr, cx + cr, cy + cr);
                     g.DrawLine(xp, cx + cr, cy - cr, cx - cr, cy + cr);
                 }
 
-                // 3 Preset cards
+                // 3 Preset cards segmented trough (in nativeGlass mode, GPU water-drop lens glides behind active label!)
+                using (GraphicsPath troughPath = Theme.CreateRoundedRect(_presetTrackRect, _presetTrackRect.Height * 0.5f))
+                using (Brush troughBrush = new SolidBrush(nativeGlass
+                    ? (darkSurface ? Color.FromArgb(24, 255, 255, 255) : Color.FromArgb(18, 15, 23, 42))
+                    : Theme.Well))
+                using (Pen troughPen = new Pen(pillBorderIdle, 1f))
+                {
+                    g.FillPath(troughBrush, troughPath);
+                    g.DrawPath(troughPen, troughPath);
+                }
+
                 for (int i = 0; i < 3; i++)
                 {
                     Rectangle pr = _presetRects[i];
                     bool active = _settings.Preset == _presetKinds[i];
                     bool hover = _hoverPreset == i;
-                    Color fill = active ? Theme.AccentFill : (hover ? Theme.RaisedHover : Theme.Well);
-                    Color border = active ? Theme.AccentBorder : Theme.Hairline;
-                    Color fg = active ? Theme.Accent : (hover ? Theme.TextPrimary : Theme.TextSecondary);
-
-                    using (GraphicsPath pp = Theme.CreateRoundedRect(pr, Theme.Sf(8f)))
-                    using (Brush fb = new SolidBrush(fill))
-                    using (Pen bp = new Pen(border, 1f))
+                    if (!nativeGlass)
                     {
-                        g.FillPath(fb, pp);
-                        g.DrawPath(bp, pp);
+                        if (active || hover)
+                        {
+                            using (GraphicsPath pp = Theme.CreateRoundedRect(pr, pr.Height * 0.5f))
+                            using (Brush fb = new SolidBrush(active ? Theme.AccentFill : Theme.RaisedHover))
+                            using (Pen bp = new Pen(active ? Theme.AccentBorder : Theme.Hairline, 1f))
+                            {
+                                g.FillPath(fb, pp);
+                                g.DrawPath(bp, pp);
+                            }
+                        }
                     }
-                    using (Brush tb = new SolidBrush(fg))
-                        g.DrawString(HudGlassSettings.GetPresetTitle(_presetKinds[i]), active ? Theme.FontBodyMedium : Theme.FontSmall, tb, pr, sfCenter);
+                    else if (hover && !active)
+                    {
+                        using (GraphicsPath pp = Theme.CreateRoundedRect(pr, pr.Height * 0.5f))
+                        using (Brush hb = new SolidBrush(darkSurface ? Color.FromArgb(24, 255, 255, 255) : Color.FromArgb(18, 15, 23, 42)))
+                            g.FillPath(hb, pp);
+                    }
+
+                    Color fg = active ? inkPrimary : (hover ? inkPrimary : inkSecondary);
+                    DrawHaloText(g, HudGlassSettings.GetPresetTitle(_presetKinds[i]),
+                        active ? Theme.FontBodyMedium : Theme.FontSmall, fg, halo, pr, sfCenter);
                 }
 
-                // 6 Sliders
+                // 7 Sliders
                 for (int i = 0; i < _sliders.Length; i++)
                 {
-                    DrawSlider(g, _sliders[i], _hoverSlider == i || _dragSlider == i, _dragSlider == i, sfLeft, sfRight);
+                    DrawSlider(g, _sliders[i], _hoverSlider == i || _dragSlider == i, _dragSlider == i,
+                        inkPrimary, inkSecondary, accent, trackWell, halo, darkSurface, sfLeft, sfRight);
                 }
             }
 
-            // Crisp outer 1px panel frame
-            using (GraphicsPath outer = Theme.CreateRoundedRect(new RectangleF(0.5f, 0.5f, rc.Width - 1f, rc.Height - 1f), rad))
-            using (Pen framePen = new Pen(Theme.HairlineStrong, 1f))
+            if (!nativeGlass)
             {
-                g.DrawPath(framePen, outer);
+                using (GraphicsPath outer = Theme.CreateRoundedRect(new RectangleF(0.5f, 0.5f, rc.Width - 1f, rc.Height - 1f), CardCornerRadiusPx))
+                using (Pen framePen = new Pen(Theme.HairlineStrong, 1f))
+                    g.DrawPath(framePen, outer);
             }
         }
 
-        private static void DrawActionPill(Graphics g, Rectangle rect, string text, bool active, bool hover, StringFormat sf)
+        private static void DrawTaperedDivider(Graphics g, float x, float y, float width, bool darkSurface)
         {
-            Color fill = active ? Theme.AccentFill : (hover ? Theme.RaisedHover : Theme.Well);
-            Color border = active ? Theme.AccentBorder : Theme.Hairline;
-            Color fg = active ? Theme.Accent : (hover ? Theme.TextPrimary : Theme.TextSecondary);
-            using (GraphicsPath p = Theme.CreateRoundedRect(rect, Theme.Sf(6f)))
+            if (width <= 8f) return;
+            Color edge = darkSurface ? Color.FromArgb(0, 255, 255, 255) : Color.FromArgb(0, 15, 23, 42);
+            Color mid = darkSurface ? Color.FromArgb(48, 255, 255, 255) : Color.FromArgb(36, 15, 23, 42);
+            using (LinearGradientBrush brush = new LinearGradientBrush(
+                new PointF(x, y), new PointF(x + width, y), edge, edge))
+            {
+                brush.InterpolationColors = new ColorBlend
+                {
+                    Colors = new Color[] { edge, mid, mid, edge },
+                    Positions = new float[] { 0f, 0.14f, 0.86f, 1f }
+                };
+                using (Pen pen = new Pen(brush, 1f))
+                    g.DrawLine(pen, x, y, x + width, y);
+            }
+        }
+
+        private static void DrawHaloText(Graphics g, string text, Font font, Color color, Color halo, RectangleF rect, StringFormat sf)
+        {
+            if (halo.A > 0)
+            {
+                using (Brush hb = new SolidBrush(halo))
+                    g.DrawString(text, font, hb, new RectangleF(rect.X, rect.Y + Theme.Sf(0.8f), rect.Width, rect.Height), sf);
+            }
+            using (Brush fb = new SolidBrush(color))
+                g.DrawString(text, font, fb, rect, sf);
+        }
+
+        private static void DrawActionPill(Graphics g, Rectangle rect, string text, Color fill, Color border, Color fg, Color halo, StringFormat sf)
+        {
+            using (GraphicsPath p = Theme.CreateRoundedRect(rect, rect.Height * 0.5f))
             using (Brush b = new SolidBrush(fill))
             using (Pen pen = new Pen(border, 1f))
             {
                 g.FillPath(b, p);
                 g.DrawPath(pen, p);
             }
-            using (Brush tb = new SolidBrush(fg))
-                g.DrawString(text, Theme.FontMicro, tb, rect, sf);
+            DrawHaloText(g, text, Theme.FontMicro, fg, halo, rect, sf);
         }
 
-        private void DrawSlider(Graphics g, SliderDef def, bool active, bool dragging, StringFormat sfLeft, StringFormat sfRight)
+        private void DrawSlider(
+            Graphics g, SliderDef def, bool active, bool dragging,
+            Color inkPrimary, Color inkSecondary, Color accent, Color trackWell, Color halo, bool darkSurface,
+            StringFormat sfLeft, StringFormat sfRight)
         {
             float val = def.Getter(_settings);
             float t = (def.Max > def.Min) ? Math.Max(0f, Math.Min(1f, (val - def.Min) / (def.Max - def.Min))) : 0f;
@@ -368,38 +702,41 @@ namespace PcActivityMonitor
             RectangleF labelRect = new RectangleF(def.RowRect.X, def.RowRect.Y, def.RowRect.Width * 0.58f, Theme.Sf(17f));
             RectangleF valRect = new RectangleF(def.RowRect.X + def.RowRect.Width * 0.58f, def.RowRect.Y, def.RowRect.Width * 0.42f, Theme.Sf(17f));
 
-            using (Brush lb = new SolidBrush(active ? Theme.TextPrimary : Theme.TextSecondary))
-                g.DrawString(def.Label, Theme.FontSmall, lb, labelRect, sfLeft);
-            using (Brush vb = new SolidBrush(active ? Theme.Accent : Theme.TextPrimary))
-                g.DrawString(def.Formatter(val), Theme.FontMonoSmall, vb, valRect, sfRight);
+            DrawHaloText(g, def.Label, Theme.FontSmall, active ? inkPrimary : inkSecondary, halo, labelRect, sfLeft);
+            DrawHaloText(g, def.Formatter(val), Theme.FontMonoSmall, active ? accent : inkPrimary, halo, valRect, sfRight);
 
-            float trackH = Theme.Sf(4f);
+            float trackH = Theme.Sf(4.5f);
             float trackY = def.TrackRect.Y + (def.TrackRect.Height - trackH) * 0.5f;
             RectangleF fullTrack = new RectangleF(def.TrackRect.X, trackY, def.TrackRect.Width, trackH);
             float fillW = Math.Max(trackH, fullTrack.Width * t);
             RectangleF activeTrack = new RectangleF(fullTrack.X, trackY, fillW, trackH);
 
             using (GraphicsPath tp = Theme.CreateRoundedRect(fullTrack, trackH * 0.5f))
-            using (Brush tb = new SolidBrush(Theme.Well))
+            using (Brush tb = new SolidBrush(trackWell))
                 g.FillPath(tb, tp);
 
             using (GraphicsPath ap = Theme.CreateRoundedRect(activeTrack, trackH * 0.5f))
-            using (Brush ab = new SolidBrush(Theme.Accent))
+            using (Brush ab = new SolidBrush(accent))
                 g.FillPath(ab, ap);
 
             float thumbX = fullTrack.X + fullTrack.Width * t;
             float thumbY = trackY + trackH * 0.5f;
-            float thumbR = Theme.Sf(dragging ? 6.5f : (active ? 6.0f : 5.2f));
+            float thumbR = Theme.Sf(dragging ? 6.6f : (active ? 6.0f : 5.2f));
             RectangleF thumbRect = new RectangleF(thumbX - thumbR, thumbY - thumbR, thumbR * 2f, thumbR * 2f);
+
+            // Soft elevation shadow under tactile glass thumb
+            float shadR = thumbR + Theme.Sf(1.4f);
+            using (Brush sb = new SolidBrush(Color.FromArgb(darkSurface ? 86 : 44, 4, 8, 18)))
+                g.FillEllipse(sb, thumbX - shadR, thumbY - shadR + Theme.Sf(1.0f), shadR * 2f, shadR * 2f);
 
             if (active)
             {
-                float haloR = thumbR + Theme.Sf(2.8f);
-                using (Brush hb = new SolidBrush(Color.FromArgb(Theme.IsDark ? 55 : 38, Theme.Accent)))
+                float haloR = thumbR + Theme.Sf(3.0f);
+                using (Brush hb = new SolidBrush(Color.FromArgb(darkSurface ? 68 : 42, accent)))
                     g.FillEllipse(hb, thumbX - haloR, thumbY - haloR, haloR * 2f, haloR * 2f);
             }
-            using (Brush tb = new SolidBrush(Theme.IsDark ? Color.FromArgb(248, 250, 252) : Color.White))
-            using (Pen tp = new Pen(Theme.Accent, Theme.Sf(1.6f)))
+            using (Brush tb = new SolidBrush(Color.FromArgb(250, 252, 255)))
+            using (Pen tp = new Pen(accent, Theme.Sf(1.6f)))
             {
                 g.FillEllipse(tb, thumbRect);
                 g.DrawEllipse(tp, thumbRect);
@@ -428,9 +765,12 @@ namespace PcActivityMonitor
             float appliedVal = def.Getter(_settings);
             if (Math.Abs(appliedVal - prevVal) > 1e-4f || persist)
             {
+                bool wasPreset = (_settings.Preset != HudGlassPreset.Custom);
                 _settings.Preset = HudGlassPreset.Custom;
                 _settings.Clamp();
-                Invalidate();
+                if (_useNativeGlass && wasPreset)
+                    PushPresetDropletToNative(true);
+                RefreshVisual();
                 FireChanged(persist);
             }
         }
@@ -446,6 +786,12 @@ namespace PcActivityMonitor
             base.OnMouseDown(e);
             if (e.Button != MouseButtons.Left) return;
 
+            if (_useNativeGlass && _backdrop != null && _backdrop.IsAvailable)
+            {
+                EnsureStageBehindBoth();
+                _backdrop.SpawnDockRipple(e.X, e.Y);
+            }
+
             if (_closeRect.Contains(e.Location))
             {
                 Hide();
@@ -454,7 +800,7 @@ namespace PcActivityMonitor
             if (_pinRect.Contains(e.Location))
             {
                 _pinExpanded = !_pinExpanded;
-                Invalidate();
+                RefreshVisual();
                 Action<bool> ph = PinExpandedChanged;
                 if (ph != null) ph(_pinExpanded);
                 return;
@@ -465,7 +811,8 @@ namespace PcActivityMonitor
                     ? HudGlassPreset.AppleClear
                     : _settings.Preset;
                 _settings = HudGlassSettings.CreatePreset(target);
-                Invalidate();
+                if (_useNativeGlass) PushPresetDropletToNative(false);
+                RefreshVisual();
                 FireChanged(true);
                 return;
             }
@@ -474,7 +821,8 @@ namespace PcActivityMonitor
                 if (_presetRects[i].Contains(e.Location))
                 {
                     _settings = HudGlassSettings.CreatePreset(_presetKinds[i]);
-                    Invalidate();
+                    if (_useNativeGlass) PushPresetDropletToNative(false);
+                    RefreshVisual();
                     FireChanged(true);
                     return;
                 }
@@ -502,6 +850,13 @@ namespace PcActivityMonitor
         protected override void OnMouseMove(MouseEventArgs e)
         {
             base.OnMouseMove(e);
+            if (_useNativeGlass && _backdrop != null && _backdrop.IsAvailable)
+            {
+                _pointerInside = true;
+                _lastPointerLocal = e.Location;
+                _backdrop.SetDockPointer(e.X, e.Y, 1.0f);
+            }
+
             if (_dragSlider >= 0)
             {
                 ApplySliderAtX(_dragSlider, e.X, false);
@@ -510,7 +865,17 @@ namespace PcActivityMonitor
             if (_draggingForm)
             {
                 Point cur = Cursor.Position;
-                Location = new Point(_dragStartLoc.X + (cur.X - _dragStartScreen.X), _dragStartLoc.Y + (cur.Y - _dragStartScreen.Y));
+                Point nextLoc = new Point(_dragStartLoc.X + (cur.X - _dragStartScreen.X), _dragStartLoc.Y + (cur.Y - _dragStartScreen.Y));
+                if (Location != nextLoc)
+                {
+                    Location = nextLoc;
+                    // ZERO GDI+ overlay repaint during drag: only update GPU DComp visual screen coords!
+                    if (_useNativeGlass)
+                    {
+                        SyncNativeConfigOnly();
+                        PollLuminance();
+                    }
+                }
                 return;
             }
 
@@ -535,7 +900,7 @@ namespace PcActivityMonitor
                 Cursor = (nextPreset >= 0 || nextSlider >= 0 || nextPin || nextReset || nextClose)
                     ? Cursors.Hand
                     : (_headerRect.Contains(e.Location) ? Cursors.SizeAll : Cursors.Default);
-                Invalidate();
+                RefreshVisual();
             }
         }
 
@@ -555,19 +920,25 @@ namespace PcActivityMonitor
                 _draggingForm = false;
                 if (Capture) Capture = false;
                 Cursor = Cursors.Default;
+                if (_useNativeGlass) EnsureStageBehindBoth();
             }
         }
 
         protected override void OnMouseLeave(EventArgs e)
         {
             base.OnMouseLeave(e);
+            if (_useNativeGlass && _backdrop != null && _backdrop.IsAvailable)
+            {
+                _pointerInside = false;
+                _backdrop.SetDockPointer(_lastPointerLocal.X, _lastPointerLocal.Y, 0f);
+            }
             if (_dragSlider < 0 && !_draggingForm)
             {
                 _hoverPreset = -1;
                 _hoverSlider = -1;
                 _hoverPin = _hoverReset = _hoverClose = false;
                 Cursor = Cursors.Default;
-                Invalidate();
+                RefreshVisual();
             }
         }
 
@@ -585,7 +956,9 @@ namespace PcActivityMonitor
         {
             if (disposing)
             {
+                DisableNativeSurface();
                 Theme.ThemeChanged -= _themeHandler;
+                if (_overlayFrame != null) { _overlayFrame.Dispose(); _overlayFrame = null; }
                 Region old = Region;
                 if (old != null)
                 {

@@ -154,9 +154,17 @@ namespace PcActivityMonitor
         private ToolStripMenuItem trayHudMenuItem;
         private ToolStripMenuItem trayPauseMenuItem;
         private ToolStripMenuItem trayAwakeItem;
+        private ToolStripMenuItem trayCloseToBgMenuItem;
         private ToolStripMenuItem trayMinimizeMenuItem;
+        private ToolStripMenuItem trayAutoStartBgMenuItem;
         private Icon trayIconGraphic;
+        private bool closeToBackground = true;
         private bool minimizeToTray;
+        private bool allowRealExit;
+        private bool suppressInitialShow;
+        private bool backgroundInitialized;
+        private bool mainUiNeedsRefresh;
+        private bool shownBackgroundHint;
         private DateTime lastBalloonUtc = DateTime.MinValue;
         private string lastTrayText = BrandAsset.AppName;
 
@@ -207,22 +215,33 @@ namespace PcActivityMonitor
         private DateTime nextProfileSaveUtc = DateTime.UtcNow.AddSeconds(30);
         private Icon appIcon;
 
-        public MonitorWindow() : this(0, null, false, false)
+        public MonitorWindow() : this(0, null, false, false, false)
         {
         }
 
         public MonitorWindow(int initialTab, Size? initialSize, bool selectFirstDevice)
-            : this(initialTab, initialSize, selectFirstDevice, false)
+            : this(initialTab, initialSize, selectFirstDevice, false, false)
         {
         }
 
         public MonitorWindow(int initialTab, Size? initialSize, bool selectFirstDevice, bool disableTray)
+            : this(initialTab, initialSize, selectFirstDevice, disableTray, false)
+        {
+        }
+
+        public MonitorWindow(int initialTab, Size? initialSize, bool selectFirstDevice, bool disableTray, bool startInBackground)
         {
             selectFirstDeviceOnLoad = selectFirstDevice;
             dailyView = new DailyActivityView(new ProjectRules(), dailyTracker);
             globalClipboard = new GlobalClipboardController(clipboardStore, NotifyClipboard);
             keepAwake.Changed += UpdateAwakeStatus;
             trayEnabled = !disableTray;
+            LoadBackgroundPrefs();
+            if (startInBackground && trayEnabled)
+            {
+                suppressInitialShow = true;
+                ShowInTaskbar = false;
+            }
 
             // Initialize animator and segmented tabs BEFORE sizing so resize hooks never observe nulls
             drawerAnimator = new DrawerSlideAnimator(this);
@@ -600,12 +619,20 @@ namespace PcActivityMonitor
                     _initialClipboardSeeded = true;
                     TryCaptureClipboardText(false);
                 }
-                timer.Start();
+                if (!timer.Enabled) timer.Start();
                 dailyTracker.Sample();
                 await Tick();
             };
-            FormClosing += delegate
+            FormClosing += delegate(object sender, FormClosingEventArgs e)
             {
+                if (!allowRealExit && trayEnabled && closeToBackground && e.CloseReason == CloseReason.UserClosing)
+                {
+                    e.Cancel = true;
+                    SaveEventLogIfNeeded();
+                    deviceProfiles.SaveIfDirty();
+                    HideMainWindowToBackground(true);
+                    return;
+                }
                 eventSaveTimer.Stop();
                 SaveEventLogIfNeeded();
                 deviceProfiles.SaveIfDirty();
@@ -774,16 +801,37 @@ namespace PcActivityMonitor
                 if (!paused) await Tick();
             };
 
+            trayCloseToBgMenuItem = new ToolStripMenuItem("关闭主窗口时后台常驻");
+            trayCloseToBgMenuItem.CheckOnClick = true;
+            trayCloseToBgMenuItem.Checked = closeToBackground;
+            trayCloseToBgMenuItem.CheckedChanged += delegate
+            {
+                closeToBackground = trayCloseToBgMenuItem.Checked;
+                SaveBackgroundPrefs();
+            };
+
             trayMinimizeMenuItem = new ToolStripMenuItem("最小化时隐藏到托盘");
             trayMinimizeMenuItem.CheckOnClick = true;
-            trayMinimizeMenuItem.Checked = false;
+            trayMinimizeMenuItem.Checked = minimizeToTray;
             trayMinimizeMenuItem.CheckedChanged += delegate
             {
                 minimizeToTray = trayMinimizeMenuItem.Checked;
+                SaveBackgroundPrefs();
             };
 
-            var exitItem = new ToolStripMenuItem("退出");
-            exitItem.Click += delegate { Close(); };
+            trayAutoStartBgMenuItem = new ToolStripMenuItem("开机静默启动悬浮岛（后台）");
+            trayAutoStartBgMenuItem.CheckOnClick = true;
+            trayAutoStartBgMenuItem.Checked = IsBackgroundAutoStartEnabled();
+            trayAutoStartBgMenuItem.Click += delegate
+            {
+                if (!SetBackgroundAutoStart(trayAutoStartBgMenuItem.Checked))
+                {
+                    trayAutoStartBgMenuItem.Checked = IsBackgroundAutoStartEnabled();
+                }
+            };
+
+            var exitItem = new ToolStripMenuItem("退出 Kora");
+            exitItem.Click += delegate { ExitApplication(); };
 
             trayMenu.Items.Add(showItem);
             trayMenu.Items.Add(trayHudMenuItem);
@@ -806,7 +854,9 @@ namespace PcActivityMonitor
             trayMenu.Items.Add(exportItem);
             trayMenu.Items.Add(trayPauseMenuItem);
             trayMenu.Items.Add(new ToolStripSeparator());
+            trayMenu.Items.Add(trayCloseToBgMenuItem);
             trayMenu.Items.Add(trayMinimizeMenuItem);
+            trayMenu.Items.Add(trayAutoStartBgMenuItem);
             trayMenu.Items.Add(new ToolStripSeparator());
             trayMenu.Items.Add(exitItem);
 
@@ -853,13 +903,197 @@ namespace PcActivityMonitor
             if (miniHud != null && !miniHud.IsDisposed) miniHud.SetAwakeLabel(keepAwake.Label);
         }
 
+        protected override void SetVisibleCore(bool value)
+        {
+            if (suppressInitialShow && value)
+            {
+                if (!IsHandleCreated) CreateHandle();
+                base.SetVisibleCore(false);
+                if (!backgroundInitialized)
+                {
+                    backgroundInitialized = true;
+                    BeginInvoke((Action)InitializeBackgroundStartup);
+                }
+                return;
+            }
+            base.SetVisibleCore(value);
+        }
+
+        private async void InitializeBackgroundStartup()
+        {
+            if (IsDisposed) return;
+            if (!_initialClipboardSeeded)
+            {
+                _initialClipboardSeeded = true;
+                TryCaptureClipboardText(false);
+            }
+            EnsureMiniHudVisible(false);
+            if (!timer.Enabled) timer.Start();
+            dailyTracker.Sample();
+            await Tick();
+        }
+
+        private void HideMainWindowToBackground(bool ensureHudVisible)
+        {
+            if (IsDisposed) return;
+            suppressInitialShow = false;
+            Hide();
+            ShowInTaskbar = false;
+            mainUiNeedsRefresh = true;
+            if (ensureHudVisible)
+            {
+                EnsureMiniHudVisible(false);
+            }
+            if (!shownBackgroundHint && trayEnabled)
+            {
+                shownBackgroundHint = true;
+                TryShowBalloonTip(BrandAsset.AppName + " 后台常驻运行中",
+                    "主窗口已关闭，液态玻璃悬浮岛继续在后台实时监控；点击悬浮岛或托盘图标可随时恢复主界面，右键可完全退出。",
+                    ToolTipIcon.Info);
+            }
+        }
+
+        private void ExitApplication()
+        {
+            if (IsDisposed) return;
+            allowRealExit = true;
+            Close();
+        }
+
+        private static string GetBehaviorSettingsPath()
+        {
+            try
+            {
+                string dir = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+                if (string.IsNullOrEmpty(dir)) return null;
+                return Path.Combine(Path.Combine(dir, "PcActivityMonitor"), "hud_behavior.ini");
+            }
+            catch (Exception) { return null; }
+        }
+
+        private void LoadBackgroundPrefs()
+        {
+            closeToBackground = true;
+            minimizeToTray = false;
+            try
+            {
+                string path = GetBehaviorSettingsPath();
+                if (string.IsNullOrEmpty(path) || !File.Exists(path)) return;
+                string[] lines = File.ReadAllLines(path);
+                for (int i = 0; i < lines.Length; i++)
+                {
+                    string line = lines[i];
+                    if (string.IsNullOrEmpty(line)) continue;
+                    int eq = line.IndexOf('=');
+                    if (eq <= 0) continue;
+                    string key = line.Substring(0, eq).Trim();
+                    string val = line.Substring(eq + 1).Trim();
+                    bool parsed;
+                    if (string.Equals(key, "CloseToBackground", StringComparison.OrdinalIgnoreCase) && bool.TryParse(val, out parsed))
+                        closeToBackground = parsed;
+                    else if (string.Equals(key, "MinimizeToTray", StringComparison.OrdinalIgnoreCase) && bool.TryParse(val, out parsed))
+                        minimizeToTray = parsed;
+                }
+            }
+            catch (Exception) { }
+        }
+
+        private void SaveBackgroundPrefs()
+        {
+            try
+            {
+                string path = GetBehaviorSettingsPath();
+                if (string.IsNullOrEmpty(path)) return;
+                string dir = Path.GetDirectoryName(path);
+                if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir)) Directory.CreateDirectory(dir);
+                File.WriteAllLines(path, new string[]
+                {
+                    "CloseToBackground=" + closeToBackground.ToString(CultureInfo.InvariantCulture),
+                    "MinimizeToTray=" + minimizeToTray.ToString(CultureInfo.InvariantCulture)
+                });
+            }
+            catch (Exception) { }
+        }
+
+        private const string AutoStartRegPath = @"Software\Microsoft\Windows\CurrentVersion\Run";
+        private const string AutoStartValueName = "KoraActivityMonitor";
+
+        private static bool IsBackgroundAutoStartEnabled()
+        {
+            try
+            {
+                using (RegistryKey key = Registry.CurrentUser.OpenSubKey(AutoStartRegPath, false))
+                {
+                    if (key == null) return false;
+                    object val = key.GetValue(AutoStartValueName);
+                    return val != null && !string.IsNullOrEmpty(val.ToString());
+                }
+            }
+            catch (Exception) { return false; }
+        }
+
+        private static bool SetBackgroundAutoStart(bool enable)
+        {
+            try
+            {
+                using (RegistryKey key = Registry.CurrentUser.OpenSubKey(AutoStartRegPath, true))
+                {
+                    if (key == null) return false;
+                    if (enable)
+                    {
+                        string exePath = Application.ExecutablePath;
+                        key.SetValue(AutoStartValueName, "\"" + exePath + "\" --background", RegistryValueKind.String);
+                    }
+                    else
+                    {
+                        key.DeleteValue(AutoStartValueName, false);
+                    }
+                    return true;
+                }
+            }
+            catch (Exception) { return false; }
+        }
+
         private void RestoreFromTray()
         {
             if (IsDisposed) return;
+            suppressInitialShow = false;
             ShowInTaskbar = true;
             if (!Visible) Show();
             if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
+            if (mainUiNeedsRefresh)
+            {
+                mainUiNeedsRefresh = false;
+                if (sidebar != null && sidebar.SelectedPage != page)
+                    ApplyPage(page);
+                RefreshRows(false);
+                ShowStatus();
+            }
+            AnimationScheduler.Wake();
             Activate();
+        }
+
+        private void EnsureMiniHudVisible(bool showToast)
+        {
+            if (IsDisposed) return;
+            if (miniHud != null && !miniHud.IsDisposed && miniHud.Visible)
+            {
+                SyncHudToggleState(true);
+                return;
+            }
+            if (miniHud == null || miniHud.IsDisposed)
+            {
+                miniHud = new MiniHudForm();
+                miniHud.SetAwakeLabel(keepAwake.Label);
+                miniHud.RestoreMainRequested += delegate { RestoreFromTray(); };
+                miniHud.HudClosedByUser += delegate { SyncHudToggleState(false); };
+                miniHud.ExitAppRequested += delegate { ExitApplication(); };
+            }
+            UpdateMiniHudTelemetry();
+            miniHud.EnsureOnScreen(this);
+            miniHud.Show();
+            SyncHudToggleState(true);
+            if (showToast) ShowToastNotification("已开启迷你悬浮岛 (Ctrl+H)", IconKind.Hud, false);
         }
 
         private void ToggleMiniHud()
@@ -872,26 +1106,7 @@ namespace PcActivityMonitor
                 ShowToastNotification("已隐藏迷你悬浮岛", IconKind.Hud, false);
                 return;
             }
-
-            if (miniHud == null || miniHud.IsDisposed)
-            {
-                miniHud = new MiniHudForm();
-                miniHud.SetAwakeLabel(keepAwake.Label);
-                miniHud.RestoreMainRequested += delegate
-                {
-                    RestoreFromTray();
-                };
-                miniHud.HudClosedByUser += delegate
-                {
-                    SyncHudToggleState(false);
-                };
-            }
-
-            UpdateMiniHudTelemetry();
-            miniHud.EnsureOnScreen(this);
-            miniHud.Show();
-            SyncHudToggleState(true);
-            ShowToastNotification("已开启迷你悬浮岛 (Ctrl+H)", IconKind.Hud, false);
+            EnsureMiniHudVisible(true);
         }
 
         private void OpenMiniHudGlassTweaks()
@@ -999,7 +1214,22 @@ namespace PcActivityMonitor
             clearHistoryButton.Size = new Size(clearHistoryButton.PreferredWidth(62), subH);
         }
 
-        private void ApplyGlobalToolbarDensity(bool showHints, bool iconOnly)
+        private struct ToolbarWidths
+        {
+            public int ThemeTabs, Hud, Export, Refresh, Pause;
+            public int Total(int gap) { return ThemeTabs + Hud + Export + Refresh + Pause + 4 * gap; }
+        }
+
+        private ToolbarWidths MeasureToolbar(bool hints, bool icons)
+        {
+            return new ToolbarWidths {
+                ThemeTabs = themeTabs.PreferredWidth(icons), Hud = hudButton.PreferredWidth(68, hints, icons),
+                Export = exportButton.PreferredWidth(64, hints, icons), Refresh = refreshButton.PreferredWidth(80, hints, icons),
+                Pause = pauseButton.PreferredWidth(64, hints, icons)
+            };
+        }
+
+        private void ApplyGlobalToolbarDensity(bool showHints, bool iconOnly, ToolbarWidths widths)
         {
             themeTabs.CompactIconsOnly = iconOnly;
             hudButton.IconOnly = iconOnly;
@@ -1014,16 +1244,11 @@ namespace PcActivityMonitor
             pauseButton.ShowShortcutHint = hints;
 
             int btnH = Theme.S(30);
-            themeTabs.Size = new Size(themeTabs.PreferredWidth(), btnH);
-            hudButton.Size = new Size(hudButton.PreferredWidth(68), btnH);
-            exportButton.Size = new Size(exportButton.PreferredWidth(64), btnH);
-            refreshButton.Size = new Size(refreshButton.PreferredWidth(80), btnH);
-            pauseButton.Size = new Size(pauseButton.PreferredWidth(64), btnH);
-        }
-
-        private int MeasureGlobalToolbarWidth(int gap)
-        {
-            return themeTabs.Width + gap + hudButton.Width + gap + exportButton.Width + gap + refreshButton.Width + gap + pauseButton.Width;
+            themeTabs.Size = new Size(widths.ThemeTabs, btnH);
+            hudButton.Size = new Size(widths.Hud, btnH);
+            exportButton.Size = new Size(widths.Export, btnH);
+            refreshButton.Size = new Size(widths.Refresh, btnH);
+            pauseButton.Size = new Size(widths.Pause, btnH);
         }
 
         private void ExportDiagnosticReportInteractive()
@@ -1356,6 +1581,12 @@ namespace PcActivityMonitor
             base.OnHandleDestroyed(e);
         }
 
+        protected override void OnVisibleChanged(EventArgs e)
+        {
+            base.OnVisibleChanged(e);
+            if (Visible && controlsInitialized) AnimationScheduler.Wake();
+        }
+
         protected override void OnResize(EventArgs e)
         {
             base.OnResize(e);
@@ -1366,6 +1597,7 @@ namespace PcActivityMonitor
                 return;
             }
             if (!controlsInitialized || drawerAnimator == null) return;
+            if (WindowState != FormWindowState.Minimized) AnimationScheduler.Wake();
             SnapDrawerToTargetIfAnimating();
             LayoutShell();
             Invalidate(new Rectangle(SidebarWidth, 0, Math.Max(0, Width - SidebarWidth), TopBarHeight + Math.Max(1, subBarRows) * SubBarHeight));
@@ -1373,6 +1605,13 @@ namespace PcActivityMonitor
 
         protected override void WndProc(ref Message message)
         {
+            if (Program.WakeExistingMessage != 0 && message.Msg == Program.WakeExistingMessage)
+            {
+                if (message.WParam.ToInt64() == 1) EnsureMiniHudVisible(false);
+                else RestoreFromTray();
+                message.Result = IntPtr.Zero;
+                return;
+            }
             if (globalClipboard != null && globalClipboard.HandleMessage(ref message)) return;
             if (message.Msg == WM_DPICHANGED)
             {
@@ -1704,17 +1943,12 @@ namespace PcActivityMonitor
             int subH = Theme.S(28);
             int searchH = Theme.S(30);
             int switchH = Theme.S(30);
-            int connectedSwitchW = connectedOnlySwitch.PreferredWidth();
-            int clipFilterW = clipFilterTabs.PreferredWidth();
-            int clipPauseW = clipPauseSwitch.PreferredWidth();
-            int clearClipW = clearClipButton.PreferredWidth(62);
-            int actFilterW = activityFilterTabs.PreferredWidth();
-            int clearHistW = clearHistoryButton.PreferredWidth(62);
-
-            clipFilterTabs.Size = new Size(clipFilterW, subH);
-            clearClipButton.Size = new Size(clearClipW, subH);
-            activityFilterTabs.Size = new Size(actFilterW, subH);
-            clearHistoryButton.Size = new Size(clearHistW, subH);
+            int connectedSwitchW = page == PageUsb ? connectedOnlySwitch.PreferredWidth() : 0;
+            int clipFilterW = page == PageClipboard ? clipFilterTabs.PreferredWidth() : 0;
+            int clipPauseW = page == PageClipboard ? clipPauseSwitch.PreferredWidth() : 0;
+            int clearClipW = page == PageClipboard ? clearClipButton.PreferredWidth(62) : 0;
+            int actFilterW = page == PageActivity ? activityFilterTabs.PreferredWidth() : 0;
+            int clearHistW = page == PageActivity ? clearHistoryButton.PreferredWidth(62) : 0;
 
             int idealCtxW = 0;
             int minCtxW = 0;
@@ -1745,8 +1979,10 @@ namespace PcActivityMonitor
             // Tier 2: Full buttons without KBD hints (single row)
             // Tier 3: Contextual tools drop to crisp flat sub-bar (1 or 2 rows for narrow Clipboard)
             // Tier 4: Global buttons compress to crisp Icon-Only mode so breadcrumb NEVER collides
-            ApplyGlobalToolbarDensity(true, false);
-            int globalWWithHints = MeasureGlobalToolbarWidth(btnGap);
+            bool showHints = true, iconsOnly = false;
+            ToolbarWidths full = MeasureToolbar(true, false);
+            ToolbarWidths widths = full;
+            int globalWWithHints = full.Total(btnGap);
             int neededIdealWithHints = globalWWithHints + (idealCtxW > 0 ? ctxGap + idealCtxW : 0);
 
             int prevSubBarRows = subBarRows;
@@ -1759,15 +1995,16 @@ namespace PcActivityMonitor
             }
             else
             {
-                ApplyGlobalToolbarDensity(false, false);
-                int globalWCompact = MeasureGlobalToolbarWidth(btnGap);
+                showHints = false;
+                widths = MeasureToolbar(false, false);
+                int globalWCompact = widths.Total(btnGap);
                 int neededMinCompact = globalWCompact + (minCtxW > 0 ? ctxGap + minCtxW : 0);
 
                 if (minCtxW == 0)
                 {
                     if (barW - padRight - globalWCompact < minLeftW)
                     {
-                        ApplyGlobalToolbarDensity(false, true);
+                        iconsOnly = true;
                     }
                     subBarRows = 0;
                 }
@@ -1782,11 +2019,12 @@ namespace PcActivityMonitor
                     subBarRows = 1;
                     if (barW - padRight - globalWWithHints >= desiredLeftW)
                     {
-                        ApplyGlobalToolbarDensity(true, false);
+                        showHints = true;
+                        widths = full;
                     }
                     else if (barW - padRight - globalWCompact < minLeftW)
                     {
-                        ApplyGlobalToolbarDensity(false, true);
+                        iconsOnly = true;
                     }
 
                     if (page == PageClipboard)
@@ -1799,6 +2037,9 @@ namespace PcActivityMonitor
                     }
                 }
             }
+
+            if (iconsOnly) widths = MeasureToolbar(false, true);
+            ApplyGlobalToolbarDensity(showHints, iconsOnly, widths);
 
             // Place persistent global controls in top bar (right-aligned)
             int btnY = (topH - pauseButton.Height) / 2;
@@ -2082,19 +2323,30 @@ namespace PcActivityMonitor
                         nextProfileSaveUtc = DateTime.UtcNow.AddSeconds(30);
                     }
 
-                    RefreshRows(true);
-                    ShowStatus();
+                    bool mainVisible = Visible && WindowState != FormWindowState.Minimized;
+                    if (mainVisible)
+                    {
+                        mainUiNeedsRefresh = false;
+                        RefreshRows(true);
+                        ShowStatus();
+                        if (pendingHotplugBeamKeys.Count > 0)
+                        {
+                            for (int i = 0; i < pendingHotplugBeamKeys.Count; i++)
+                            {
+                                overviewView.TriggerHotplugBeam(pendingHotplugBeamKeys[i]);
+                            }
+                            pendingHotplugBeamKeys.Clear();
+                        }
+                    }
+                    else
+                    {
+                        mainUiNeedsRefresh = true;
+                        pendingHotplugBeamKeys.Clear();
+                    }
+
                     if (miniHud != null && !miniHud.IsDisposed && miniHud.Visible)
                     {
                         UpdateMiniHudTelemetry();
-                    }
-                    if (pendingHotplugBeamKeys.Count > 0)
-                    {
-                        for (int i = 0; i < pendingHotplugBeamKeys.Count; i++)
-                        {
-                            overviewView.TriggerHotplugBeam(pendingHotplugBeamKeys[i]);
-                        }
-                        pendingHotplugBeamKeys.Clear();
                     }
                 }
             }
@@ -2436,6 +2688,28 @@ namespace PcActivityMonitor
         }
 
         private void SwitchPage(int value)
+        {
+            int previous = page;
+            SuspendLayout();
+            try { ApplyPage(value); }
+            finally { ResumeLayout(true); }
+
+            if (previous == page || !IsHandleCreated || !Visible || WindowState == FormWindowState.Minimized) return;
+            // Present the destination as soon as its data and bounds are ready.
+            // Header, sidebar and inspector invalidations can paint in their usual order.
+            Control destination;
+            switch (page)
+            {
+                case PageHome: destination = overviewView; break;
+                case PageHardware: destination = hardwareView; break;
+                case PageActivity: destination = timelineView; break;
+                case PageDaily: destination = dailyView; break;
+                default: destination = tableView; break;
+            }
+            destination.Update();
+        }
+
+        private void ApplyPage(int value)
         {
             int target = Math.Max(PageHome, Math.Min(PageCount - 1, value));
             if (target != PageHome)

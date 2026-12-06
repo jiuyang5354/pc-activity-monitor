@@ -8,7 +8,7 @@ namespace PcActivityMonitor
 {
     /// <summary>
     /// 21st.dev Plan 1 (Dashboard 10 #1604 + Feature 08 #26797 + Grid Beam #18024 + Spotlight #1652/#47560)
-    /// Native 60fps GDI+ Kinetic Lattice & Visual Effects Engine.
+    /// Tracks the pointer for the native GDI+ spotlight and lattice effects.
     /// </summary>
     internal sealed class PointerSpotlightTracker
     {
@@ -23,6 +23,16 @@ namespace PcActivityMonitor
         public float Y { get { return _y.Value; } }
         public float Alpha { get { return _alpha.Value; } }
         public bool IsActive { get { return _alpha.Value > 0.005f || _alpha.IsActive || !_x.IsSettled || !_y.IsSettled; } }
+
+        public Rectangle PaintBounds
+        {
+            get
+            {
+                if (Alpha <= 0.005f) return Rectangle.Empty;
+                int r = Theme.S(184);
+                return new Rectangle((int)Math.Floor(X) - r, (int)Math.Floor(Y) - r, r * 2 + 2, r * 2 + 2);
+            }
+        }
 
         public void OnMove(Point pt)
         {
@@ -234,7 +244,7 @@ namespace PcActivityMonitor
         /// </summary>
         public void DrawBeamsOnLines(Graphics g, RectangleF area, float[] hLines, float[] vLines, float strength = 1.0f)
         {
-            if (area.Width < 24f || area.Height < 24f) return;
+            if (area.Width <= 0f || area.Height <= 0f) return;
 
             float elapsed = _elapsed;
             float duration = 5.4f;
@@ -425,6 +435,109 @@ namespace PcActivityMonitor
 
     internal static class LatticeChrome
     {
+        private sealed class CardSurface
+        {
+            public Bitmap Image;
+            public Color Fill, Sheen;
+            public float Radius;
+        }
+
+        // Rounded masks and gradients are rasterized once at device resolution. During
+        // scrolling a translated card can reuse exactly the same pixels.
+        private static readonly List<CardSurface> Surfaces = new List<CardSurface>();
+        private static int surfacePixels;
+        private const int MaxSurfacePixels = 6000000;
+
+        private static void DrawCardSurface(Graphics g, Rectangle bounds, float radius, Color fill, Color sheen)
+        {
+            var keySize = bounds.Size;
+            for (int i = 0; i < Surfaces.Count; i++)
+            {
+                CardSurface entry = Surfaces[i];
+                if (entry.Image.Size == keySize && entry.Fill == fill && entry.Sheen == sheen && entry.Radius == radius)
+                {
+                    g.DrawImageUnscaled(entry.Image, bounds.Location);
+                    return;
+                }
+            }
+            long pixels = (long)bounds.Width * bounds.Height;
+            if (pixels > MaxSurfacePixels / 2 || (fill != Theme.CardSurface && fill != Theme.Card && fill != Theme.Well))
+            {
+                PaintCardSurface(g, bounds, radius, fill, sheen);
+                return;
+            }
+            while (Surfaces.Count >= 20 || surfacePixels + pixels > MaxSurfacePixels)
+            {
+                Bitmap old = Surfaces[0].Image;
+                surfacePixels -= old.Width * old.Height;
+                old.Dispose();
+                Surfaces.RemoveAt(0);
+            }
+            var image = new Bitmap(bounds.Width, bounds.Height, System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
+            using (Graphics sg = Graphics.FromImage(image))
+            {
+                sg.SmoothingMode = SmoothingMode.AntiAlias;
+                PaintCardSurface(sg, new Rectangle(Point.Empty, keySize), radius, fill, sheen);
+            }
+            Surfaces.Add(new CardSurface { Image = image, Fill = fill, Sheen = sheen, Radius = radius });
+            surfacePixels += (int)pixels;
+            g.DrawImageUnscaled(image, bounds.Location);
+        }
+
+        private static void PaintCardSurface(Graphics g, Rectangle bounds, float radius, Color fill, Color sheen)
+        {
+            var rect = new RectangleF(bounds.X, bounds.Y, bounds.Width - 1, bounds.Height - 1);
+            using (GraphicsPath path = Theme.CreateRoundedRect(rect, radius))
+            using (var brush = new SolidBrush(fill))
+            {
+                g.FillPath(brush, path);
+                float height = Math.Min(rect.Height * .42f, Theme.Sf(68f));
+                if (sheen.A == 0 || height <= 4f) return;
+                GraphicsState state = g.Save();
+                try
+                {
+                    g.SetClip(path, CombineMode.Intersect);
+                    using (var gradient = new LinearGradientBrush(rect.Location, new PointF(rect.X, rect.Y + height), sheen, Color.FromArgb(0, Color.White)))
+                        g.FillRectangle(gradient, rect.X, rect.Y, rect.Width, height);
+                }
+                finally { g.Restore(state); }
+            }
+        }
+
+        private sealed class SpotTexture
+        {
+            public Color Color;
+            public int Alpha;
+            public Bitmap Image;
+        }
+
+        private static readonly List<SpotTexture> SpotTextures = new List<SpotTexture>();
+        private static Bitmap GetSpotTexture(Color color, int strength, int diameter)
+        {
+            foreach (var cached in SpotTextures)
+                if (cached.Image.Width == diameter && cached.Color == color && cached.Alpha == strength) return cached.Image;
+            if (SpotTextures.Count >= 8)
+            {
+                SpotTextures[0].Image.Dispose();
+                SpotTextures.RemoveAt(0);
+            }
+            var image = new Bitmap(diameter, diameter, System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
+            var rect = new RectangleF(0, 0, diameter, diameter);
+            using (Graphics sg = Graphics.FromImage(image))
+            using (var path = new GraphicsPath())
+            {
+                path.AddEllipse(rect);
+                using (var brush = new PathGradientBrush(path))
+                {
+                    brush.CenterColor = Color.FromArgb(strength, color);
+                    brush.SurroundColors = new Color[] { Color.FromArgb(0, color) };
+                    sg.FillEllipse(brush, rect);
+                }
+            }
+            SpotTextures.Add(new SpotTexture { Color = color, Alpha = strength, Image = image });
+            return image;
+        }
+
         /// <summary>
         /// Draws a Dashboard 10 (#1604) architectural lattice container: crisp 1px outer border,
         /// subtle inner highlight, optional pointer surface spotlight + border-only spotlight (#1652),
@@ -447,37 +560,8 @@ namespace PcActivityMonitor
 
             using (GraphicsPath path = Theme.CreateRoundedRect(rect, radius))
             {
-                using (var bg = new SolidBrush(fill))
-                {
-                    g.FillPath(bg, path);
-                }
-
-                // Subtle top architectural sheen (#26797 / #47560)
-                if (Theme.IsDark)
-                {
-                    float sheenH = Math.Min(rect.Height * 0.42f, Theme.Sf(68f));
-                    if (sheenH > 4f)
-                    {
-                        var sheenRect = new RectangleF(rect.X, rect.Y, rect.Width, sheenH);
-                        GraphicsState stSheen = g.Save();
-                        try
-                        {
-                            g.SetClip(path, CombineMode.Intersect);
-                            using (var lg = new LinearGradientBrush(
-                                new PointF(rect.X, rect.Y),
-                                new PointF(rect.X, rect.Y + sheenH),
-                                Color.FromArgb(active ? 20 : 10, active ? spotlightColor : Color.White),
-                                Color.FromArgb(0, Color.White)))
-                            {
-                                g.FillRectangle(lg, sheenRect);
-                            }
-                        }
-                        finally
-                        {
-                            g.Restore(stSheen);
-                        }
-                    }
-                }
+                Color sheen = Theme.IsDark ? Color.FromArgb(active ? 20 : 10, active ? spotlightColor : Color.White) : Color.Transparent;
+                DrawCardSurface(g, bounds, radius, fill, sheen);
 
                 // Springy pointer-following surface radial spotlight (#47560 + #26797)
                 float spotAlpha = 0f;
@@ -521,55 +605,84 @@ namespace PcActivityMonitor
             }
         }
 
+        public static void DrawCardLight(Graphics g, Rectangle bounds, PointerSpotlightTracker spot, Color color,
+            bool crosshairs, float cornerRadiusDip)
+        {
+            if (spot.Alpha <= .01f || bounds.Width < 4 || bounds.Height < 4) return;
+            float radius = Theme.Sf(180f);
+            var glow = new RectangleF(spot.X - radius, spot.Y - radius, radius * 2, radius * 2);
+            if (!glow.IntersectsWith(bounds)) return;
+            var rect = new RectangleF(bounds.X, bounds.Y, bounds.Width - 1f, bounds.Height - 1f);
+            using (var path = Theme.CreateRoundedRect(rect, Theme.Sf(cornerRadiusDip)))
+            {
+                DrawSurfaceSpotlightClipped(g, path, spot.X, spot.Y, radius, color, spot.Alpha);
+                DrawBorderSpotlight(g, path, spot.X, spot.Y, Theme.Sf(145f), color, spot.Alpha);
+            }
+            if (crosshairs && bounds.Contains((int)spot.X, (int)spot.Y))
+                DrawCornerCrosshairs(g, rect, Theme.Sf(3), Theme.LerpColor(Theme.Crosshair, color, spot.Alpha * .85f), spot.Alpha * .35f);
+        }
+
         public static void DrawSurfaceSpotlightClipped(Graphics g, GraphicsPath clipPath, float cx, float cy,
             float radius, Color color, float alpha)
         {
             if (alpha <= 0.01f || radius < 8f) return;
-            GraphicsState st = g.Save();
+            RectangleF card = clipPath.GetBounds();
+            int diameter = Math.Max(2, (int)Math.Round(radius * 2));
+            var rect = new Rectangle((int)Math.Round(cx - radius), (int)Math.Round(cy - radius), diameter, diameter);
+            if (!g.IsVisible(rect) || !card.IntersectsWith(rect)) return;
+            var tile = GetSpotTexture(color, Theme.IsDark ? 38 : 22, diameter);
+            GraphicsState state = g.Save();
             try
             {
-                g.SetClip(clipPath, CombineMode.Intersect);
-                var ell = new RectangleF(cx - radius, cy - radius, radius * 2f, radius * 2f);
-                using (var gp = new GraphicsPath())
+                // Skip region construction when the spot is inside the rounded corners.
+                float corner = Theme.Sf(16f);
+                bool nearCorner = (rect.Left < card.Left + corner || rect.Right > card.Right - corner)
+                    && (rect.Top < card.Top + corner || rect.Bottom > card.Bottom - corner);
+                if (nearCorner) g.SetClip(clipPath, CombineMode.Intersect);
+                else if (!card.Contains(rect)) g.SetClip(card, CombineMode.Intersect);
+                if (alpha >= .995f) g.DrawImageUnscaled(tile, rect.Location);
+                else
                 {
-                    gp.AddEllipse(ell);
-                    using (var pgb = new PathGradientBrush(gp))
+                    using (var attr = new System.Drawing.Imaging.ImageAttributes())
                     {
-                        pgb.CenterPoint = new PointF(cx, cy);
-                        int centerA = (int)Math.Round((Theme.IsDark ? 38f : 22f) * alpha);
-                        pgb.CenterColor = Color.FromArgb(Math.Max(0, Math.Min(255, centerA)), color);
-                        pgb.SurroundColors = new Color[] { Color.FromArgb(0, color) };
-                        g.FillEllipse(pgb, ell);
+                        var matrix = new System.Drawing.Imaging.ColorMatrix();
+                        matrix.Matrix33 = Math.Max(0f, Math.Min(1f, alpha));
+                        attr.SetColorMatrix(matrix);
+                        g.DrawImage(tile, rect, 0, 0, diameter, diameter, GraphicsUnit.Pixel, attr);
                     }
                 }
             }
-            finally
-            {
-                g.Restore(st);
-            }
+            finally { g.Restore(state); }
         }
 
         public static void DrawBorderSpotlight(Graphics g, GraphicsPath borderPath, float cx, float cy,
             float radius, Color color, float alpha)
         {
             if (alpha <= 0.01f || radius < 8f) return;
-            var ell = new RectangleF(cx - radius, cy - radius, radius * 2f, radius * 2f);
-            using (var gp = new GraphicsPath())
+            var rect = new RectangleF(cx - radius, cy - radius, radius * 2f, radius * 2f);
+            RectangleF bounds = borderPath.GetBounds();
+            if (!g.IsVisible(rect) || !bounds.IntersectsWith(rect)) return;
+            bounds.Inflate(-Theme.Sf(12f), -Theme.Sf(12f));
+            if (bounds.Contains(rect)) return;
+            // Border contains only a one-pixel stroke; restrict the GDI+ brush to
+            // the visible stretch so a full card-sized gradient is never rasterized.
+            GraphicsState state = g.Save();
+            try
             {
-                gp.AddEllipse(ell);
-                using (var pgb = new PathGradientBrush(gp))
+                g.SetClip(rect, CombineMode.Intersect);
+                using (var path = new GraphicsPath())
                 {
-                    pgb.CenterPoint = new PointF(cx, cy);
-                    int centerA = (int)Math.Round((Theme.IsDark ? 210f : 165f) * alpha);
-                    Color core = Theme.IsDark ? Theme.AccentBright : color;
-                    pgb.CenterColor = Color.FromArgb(Math.Max(0, Math.Min(255, centerA)), core);
-                    pgb.SurroundColors = new Color[] { Color.FromArgb(0, color) };
-                    using (var pen = new Pen(pgb, Theme.Sf(1.45f)))
+                    path.AddEllipse(rect);
+                    using (var gradient = new PathGradientBrush(path))
                     {
-                        g.DrawPath(pen, borderPath);
+                        Color core = Theme.IsDark ? Theme.AccentBright : color;
+                        gradient.CenterColor = Color.FromArgb(Math.Min(255, (int)Math.Round((Theme.IsDark ? 210f : 165f) * alpha)), core);
+                        gradient.SurroundColors = new Color[] { Color.FromArgb(0, color) };
+                        using (var pen = new Pen(gradient, Theme.Sf(1.45f))) g.DrawPath(pen, borderPath);
                     }
                 }
             }
+            finally { g.Restore(state); }
         }
 
         public static void DrawCornerCrosshairs(Graphics g, RectangleF rect, float armLen, Color color, float glowStrength)
