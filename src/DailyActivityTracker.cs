@@ -46,8 +46,7 @@ namespace PcActivityMonitor
             public DailyActivitySnapshot Data;
         }
 
-        public DailyActivityTracker() : this(Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "PcActivityMonitor")) { }
+        public DailyActivityTracker() : this(Program.GetAppDataDirectory()) { }
 
         internal DailyActivityTracker(string directory)
         {

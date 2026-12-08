@@ -17,8 +17,7 @@ namespace PcActivityMonitor
         private readonly List<string> queue = new List<string>();
         private readonly Timer waitForRelease = new Timer { Interval = 25 };
         private const string Marker = "Kora.InternalClipboardReplay";
-        private readonly string config = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "PcActivityMonitor", "clipboard-shortcuts.txt");
+        private readonly string config = Path.Combine(Program.GetAppDataDirectory(), "clipboard-shortcuts.txt");
         private readonly uint markerFormat;
         private IntPtr host, target, focusedControl;
         private uint targetPid;
@@ -48,8 +47,7 @@ namespace PcActivityMonitor
                     nextKey = (Keys)b;
                 }
             }
-            catch (IOException) { }
-            catch (UnauthorizedAccessException) { }
+            catch (Exception) { }
         }
 
         public string PanelShortcut { get { return Display(panelKey); } }

@@ -25,15 +25,13 @@ namespace PcActivityMonitor
         private State state = new State();
         public event EventHandler Changed;
 
-        public ProjectRules() : this(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "PcActivityMonitor", "project_rules.tsv")) { }
+        public ProjectRules() : this(Path.Combine(Program.GetAppDataDirectory(), "project_rules.tsv")) { }
 
         internal ProjectRules(string path)
         {
             file = path;
             try { state = Read(); }
-            catch (IOException) { }
-            catch (UnauthorizedAccessException) { }
+            catch (Exception) { }
         }
 
         public string[] Projects { get { return state.Names.Values.OrderBy(n => n, StringComparer.CurrentCultureIgnoreCase).ToArray(); } }

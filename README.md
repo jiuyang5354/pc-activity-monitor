@@ -6,7 +6,7 @@
 
 ### 方式一：免编译即开（推荐）
 
-前往 [GitHub Releases](https://github.com/jiuyang5354/pc-activity-monitor/releases) 下载最新 `Kora-v3.0.0-win-x64.zip`，解压后双击 `Kora.exe` 即可运行：
+前往 [GitHub Releases](https://github.com/jiuyang5354/pc-activity-monitor/releases) 下载最新 `Kora-v3.0.1-win-x64.zip`，解压后双击 `Kora.exe` 即可运行：
 
 - 保持 `Kora.exe`、`KoraLiquidGlassNative.dll` 与 `Shaders.hlsl` 位于同一目录，即可启用原生 GPU 实时桌面折射与液态融合动效；
 - 若仅单独拷贝 `Kora.exe` 运行，程序会自动无缝回退至内置 CPU 渲染层，所有监控功能均可正常使用。
@@ -22,10 +22,11 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\build.ps1
 - **主程序（必选，系统自带）**：直接调用 Windows 10 / 11 内置的 `.NET Framework 4.x` 编译器（`csc.exe`）生成 `build/Kora.exe`；
 - **原生液态玻璃引擎（可选增强）**：若本机已安装 Visual Studio Build Tools（勾选「使用 C++ 的桌面开发」工作负载），`build.ps1` 会自动调用 `native/KoraLiquidGlass/build_native.ps1` 编译 `KoraLiquidGlassNative.dll` 并同步 `Shaders.hlsl`；未安装 C++ 工具链时自动跳过原生编译且不阻塞主程序生成。
 
-运行自动化渲染一致性测试：
+运行自动化测试：
 
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-NativeTextBitmap.ps1
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-SpatialOverviewLayout.ps1
 ```
 
 ## 核心功能
@@ -83,8 +84,8 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-NativeTextB
 
 - `src/` — Kora C# 主程序源码（WinForms + Native Win32 / UIA3 / P/Invoke 桥接层）
 - `native/KoraLiquidGlass/` — 原生 C++17 / DirectX 11 / DirectComposition 液态玻璃与 `smin` 融合引擎（`KoraLiquidGlassNative.cpp`、`Shaders.hlsl`）
-- `assets/` — 应用多尺寸图标资源（`kora.ico`）
-- `tests/` — 自动化测试脚本（`Test-NativeTextBitmap.ps1`）
+- `assets/` — 应用多尺寸图标与 Windows 清单资源（`kora.ico`、`Kora.manifest`）
+- `tests/` — 自动化测试脚本（`Test-NativeTextBitmap.ps1`、`Test-SpatialOverviewLayout.ps1`）
 - `液态玻璃融合交互Demo_2026-12-01/` — WebGL2 液态玻璃光学与水滴融合参考原型
 
 ## 采样与局限说明

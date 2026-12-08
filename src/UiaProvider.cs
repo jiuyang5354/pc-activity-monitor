@@ -37,11 +37,18 @@ namespace PcActivityMonitor
         public bool TryHandleWmGetObject(ref Message m)
         {
             if (m.Msg != 0x003D) return false;
-            int objId = unchecked((int)m.LParam.ToInt64());
-            if (objId != AutomationInteropProvider.RootObjectId) return false;
-            if (_owner.IsDisposed || !_owner.IsHandleCreated) return false;
-            m.Result = AutomationInteropProvider.ReturnRawElementProvider(_owner.Handle, m.WParam, m.LParam, this);
-            return true;
+            try
+            {
+                int objId = unchecked((int)m.LParam.ToInt64());
+                if (objId != AutomationInteropProvider.RootObjectId) return false;
+                if (_owner.IsDisposed || !_owner.IsHandleCreated) return false;
+                m.Result = AutomationInteropProvider.ReturnRawElementProvider(_owner.Handle, m.WParam, m.LParam, this);
+                return true;
+            }
+            catch (Exception)
+            {
+                return false;
+            }
         }
 
         public ProviderOptions ProviderOptions

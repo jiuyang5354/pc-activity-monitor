@@ -311,12 +311,12 @@ namespace PcActivityMonitor
             _netDownHistArr = netDownArr ?? new double[0];
 
             _connectedPorts.Clear();
-            if (usb != null)
+            if (usb != null && usb.Ports != null)
             {
                 _totalPorts = usb.Ports.Count;
                 for (int i = 0; i < usb.Ports.Count; i++)
                 {
-                    if (usb.Ports[i].Connected) _connectedPorts.Add(usb.Ports[i]);
+                    if (usb.Ports[i] != null && usb.Ports[i].Connected) _connectedPorts.Add(usb.Ports[i]);
                 }
                 // Prioritize peripheral devices (storage, input, audio, camera, wireless) before generic hubs
                 _connectedPorts.Sort(delegate(UsbPort a, UsbPort b)
@@ -340,7 +340,7 @@ namespace PcActivityMonitor
 
             if (activity != null)
             {
-                _processCount = activity.Processes.Count;
+                _processCount = activity.Processes != null ? activity.Processes.Count : 0;
                 _tcpCount = activity.TcpCount;
                 _udpCount = activity.UdpCount;
                 _networkTables = activity.NetworkTables;
@@ -890,7 +890,7 @@ namespace PcActivityMonitor
 
             _slots.Clear();
             bool needMoreCard = _connectedPorts.Count > 8 || _totalPorts > 8;
-            int maxDeviceCards = needMoreCard ? 7 : Math.Min(8, _connectedPorts.Count);
+            int maxDeviceCards = Math.Min(needMoreCard ? 7 : 8, _connectedPorts.Count);
             int cardH = Theme.S(48);
 
             // Band 1: Spatial Map inside Architectural Lattice Frame
@@ -2549,6 +2549,11 @@ namespace PcActivityMonitor
 
                 int state = (hovered ? 1 : 0) | (focused ? 2 : 0) |
                     (slot.Port != null && slot.Port.Key == _selectedDeviceKey ? 4 : 0);
+                if (slotIndex < 0 || slotIndex >= _deviceFaces.Length)
+                {
+                    PaintDeviceFace(g, r, slot, hovered, focused);
+                    return;
+                }
                 if (_faceStates[slotIndex] != state)
                 {
                     _faceStates[slotIndex] = state;

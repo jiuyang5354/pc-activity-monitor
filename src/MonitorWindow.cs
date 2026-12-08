@@ -148,7 +148,7 @@ namespace PcActivityMonitor
         private MiniHudForm miniHud;
 
         // System tray controls
-        private readonly bool trayEnabled;
+        private bool trayEnabled;
         private NotifyIcon trayIcon;
         private ContextMenuStrip trayMenu;
         private ToolStripMenuItem trayHudMenuItem;
@@ -555,7 +555,17 @@ namespace PcActivityMonitor
 
             if (trayEnabled)
             {
-                InitializeTray();
+                try
+                {
+                    InitializeTray();
+                }
+                catch (Exception trayError)
+                {
+                    Program.LogException("InitializeTray", trayError);
+                    trayEnabled = false;
+                    suppressInitialShow = false;
+                    ShowInTaskbar = true;
+                }
             }
 
             try
@@ -608,20 +618,27 @@ namespace PcActivityMonitor
 
             Shown += async delegate
             {
-                NativeChrome.Apply(this, Theme.IsDark);
-                if (initialClipboardNotice != null)
+                try
                 {
-                    ShowToastNotification(initialClipboardNotice, IconKind.Clipboard, true);
-                    initialClipboardNotice = null;
+                    NativeChrome.Apply(this, Theme.IsDark);
+                    if (initialClipboardNotice != null)
+                    {
+                        ShowToastNotification(initialClipboardNotice, IconKind.Clipboard, true);
+                        initialClipboardNotice = null;
+                    }
+                    if (!_initialClipboardSeeded)
+                    {
+                        _initialClipboardSeeded = true;
+                        TryCaptureClipboardText(false);
+                    }
+                    if (!timer.Enabled) timer.Start();
+                    dailyTracker.Sample();
+                    await Tick();
                 }
-                if (!_initialClipboardSeeded)
+                catch (Exception shownError)
                 {
-                    _initialClipboardSeeded = true;
-                    TryCaptureClipboardText(false);
+                    Program.LogException("MonitorWindow.Shown", shownError);
                 }
-                if (!timer.Enabled) timer.Start();
-                dailyTracker.Sample();
-                await Tick();
             };
             FormClosing += delegate(object sender, FormClosingEventArgs e)
             {
@@ -1546,8 +1563,7 @@ namespace PcActivityMonitor
                     }
                 }
             }
-            catch (EntryPointNotFoundException) { }
-            catch (DllNotFoundException) { }
+            catch (Exception) { }
 
             EnsureWindowFitsWorkingArea(!hasExplicitInitialSize);
 
@@ -2327,15 +2343,23 @@ namespace PcActivityMonitor
                     if (mainVisible)
                     {
                         mainUiNeedsRefresh = false;
-                        RefreshRows(true);
-                        ShowStatus();
-                        if (pendingHotplugBeamKeys.Count > 0)
+                        try
                         {
-                            for (int i = 0; i < pendingHotplugBeamKeys.Count; i++)
+                            RefreshRows(true);
+                            ShowStatus();
+                            if (pendingHotplugBeamKeys.Count > 0)
                             {
-                                overviewView.TriggerHotplugBeam(pendingHotplugBeamKeys[i]);
+                                for (int i = 0; i < pendingHotplugBeamKeys.Count; i++)
+                                {
+                                    overviewView.TriggerHotplugBeam(pendingHotplugBeamKeys[i]);
+                                }
+                                pendingHotplugBeamKeys.Clear();
                             }
-                            pendingHotplugBeamKeys.Clear();
+                        }
+                        catch (Exception uiError)
+                        {
+                            Program.LogException("MonitorWindow.Tick.RefreshRows", uiError);
+                            activityError = "界面刷新异常（" + uiError.Message + "）";
                         }
                     }
                     else

@@ -39,20 +39,28 @@ namespace PcActivityMonitor
         public AnimationFrameClock(Action tick)
         {
             this.tick = tick;
-            CreateHandle(new CreateParams { Caption = "Kora animation clock", Parent = new IntPtr(-3) });
-            destination = Handle;
-            SafeWaitHandle handle = CreateWaitableTimerEx(IntPtr.Zero, null, 2, TimerAccess);
-            if (handle.IsInvalid)
+            try
             {
-                handle.Dispose();
-                handle = CreateWaitableTimerEx(IntPtr.Zero, null, 0, TimerAccess);
-                useLegacyResolution = true;
+                CreateHandle(new CreateParams { Caption = "Kora animation clock", Parent = new IntPtr(-3) });
+                destination = Handle;
+                SafeWaitHandle handle = CreateWaitableTimerEx(IntPtr.Zero, null, 2, TimerAccess);
+                if (handle.IsInvalid)
+                {
+                    handle.Dispose();
+                    handle = CreateWaitableTimerEx(IntPtr.Zero, null, 0, TimerAccess);
+                    useLegacyResolution = true;
+                }
+                if (handle.IsInvalid) { handle.Dispose(); return; }
+                timer = new TimerWaitHandle(handle);
+                quitting = new ManualResetEvent(false);
+                waiter = new Thread(WaitForFrame) { IsBackground = true, Name = "Kora frame clock" };
+                waiter.Start();
             }
-            if (handle.IsInvalid) { handle.Dispose(); return; }
-            timer = new TimerWaitHandle(handle);
-            quitting = new ManualResetEvent(false);
-            waiter = new Thread(WaitForFrame) { IsBackground = true, Name = "Kora frame clock" };
-            waiter.Start();
+            catch (Exception)
+            {
+                // Fall back cleanly to WinForms Timer on older Windows 10 builds or restricted desktops.
+                destination = IntPtr.Zero;
+            }
         }
 
         public void RequestFrame()
@@ -61,7 +69,11 @@ namespace PcActivityMonitor
             {
                 running = true;
                 deadline = Stopwatch.GetTimestamp();
-                if (useLegacyResolution) resolutionHeld = TimeBeginPeriod(1) == 0;
+                if (useLegacyResolution)
+                {
+                    try { resolutionHeld = TimeBeginPeriod(1) == 0; }
+                    catch (Exception) { resolutionHeld = false; }
+                }
                 Application.Idle += OnIdle;
             }
             else if (fallback == null && timer != null &&
@@ -137,7 +149,12 @@ namespace PcActivityMonitor
             Application.Idle -= OnIdle;
             if (timer != null) CancelWaitableTimer(timer.SafeWaitHandle);
             if (fallback != null) fallback.Stop();
-            if (resolutionHeld) { TimeEndPeriod(1); resolutionHeld = false; }
+            if (resolutionHeld)
+            {
+                try { TimeEndPeriod(1); }
+                catch (Exception) { }
+                resolutionHeld = false;
+            }
         }
 
         public void Dispose()

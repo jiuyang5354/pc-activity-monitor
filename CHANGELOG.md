@@ -2,6 +2,17 @@
 
 本文件记录本项目所有值得关注的改动，格式遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)。
 
+## [3.0.1] - 2026-12-08
+
+### 修复
+
+- **修复首页空间拓扑布局索引越界崩溃（`ArgumentOutOfRangeException`）**：修正 `SpatialOverviewView.ComputeLayoutPass` 在主板 USB 总端口数超过 8 个且已插入外设少于 7 个时，`maxDeviceCards` 未按 `_connectedPorts.Count` 截断导致首页首次刷新报错的问题，并补齐空集合与设备卡片槽位边界保护。
+- **修复 Windows 10 静默启动失败并完善崩溃可观测性**：
+  - 嵌入 Win32 应用清单（`assets/Kora.manifest`，声明 Windows 10/11 兼容性、`Common-Controls v6`、`asInvoker` 与 `PerMonitorV2`）以及 `[assembly: TargetFramework(".NETFramework,Version=v4.5")]`，避免 Windows 10 落入旧版兼容垫片及 `.NET 4.0` 异常退出模式；
+  - 新增全局启动与运行时异常捕获，写入完整诊断日志（`%LOCALAPPDATA%\PcActivityMonitor\crash.log`，回退至 `%TEMP%\Kora_crash.log`）并弹出明确中文报错提示，彻底消除无声闪退；
+  - 全面加固 Win10 启动链路：缺失/单字重字体安全回退（`Theme`）、应用图标回退（`BrandAsset`）、低版本 Win10 高精度计时器自动降级（`AnimationFrameClock`）、系统托盘受限自动降级（`MonitorWindow`）、`LocalApplicationData` 路径兜底、单实例 `Mutex` 权限兜底、`DateTimePicker` 日期回拨顺序修正、UIA `WM_GETOBJECT` 与原生液态玻璃 DLL 异常隔离。
+- **新增回归测试**：新增 `tests/Test-SpatialOverviewLayout.ps1`，覆盖 72 组多端口数 × 多已连设备数 × 多窗口宽度布局实绘组合，以及清单、目标框架与字体安全校验。
+
 ## [3.0.0] - 2026-12-07
 
 ### 新增

@@ -238,8 +238,10 @@ namespace PcActivityMonitor
                 try
                 {
                     today = currentDate;
-                    datePicker.MaxDate = currentDate;
-                    if (following) datePicker.Value = today;
+                    DateTime clamped = currentDate < datePicker.MinDate ? datePicker.MinDate : currentDate;
+                    if (datePicker.Value > clamped) datePicker.Value = clamped;
+                    datePicker.MaxDate = clamped;
+                    if (following) datePicker.Value = clamped;
                     pastWeek = null;
                 }
                 finally { changingDate = false; }

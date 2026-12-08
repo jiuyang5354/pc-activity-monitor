@@ -187,26 +187,33 @@ namespace PcActivityMonitor
 
         public static Icon CreateAppIcon()
         {
-            const int size = 32;
-            using (var bmp = new Bitmap(size, size, System.Drawing.Imaging.PixelFormat.Format32bppArgb))
+            try
             {
-                using (Graphics g = Graphics.FromImage(bmp))
+                const int size = 32;
+                using (var bmp = new Bitmap(size, size, System.Drawing.Imaging.PixelFormat.Format32bppArgb))
                 {
-                    g.Clear(Color.Transparent);
-                    DrawLogo(g, new RectangleF(0f, 0f, size, size), false);
-                }
-                IntPtr hIcon = bmp.GetHicon();
-                try
-                {
-                    using (Icon temp = Icon.FromHandle(hIcon))
+                    using (Graphics g = Graphics.FromImage(bmp))
                     {
-                        return (Icon)temp.Clone();
+                        g.Clear(Color.Transparent);
+                        DrawLogo(g, new RectangleF(0f, 0f, size, size), false);
+                    }
+                    IntPtr hIcon = bmp.GetHicon();
+                    try
+                    {
+                        using (Icon temp = Icon.FromHandle(hIcon))
+                        {
+                            return (Icon)temp.Clone();
+                        }
+                    }
+                    finally
+                    {
+                        DestroyIcon(hIcon);
                     }
                 }
-                finally
-                {
-                    DestroyIcon(hIcon);
-                }
+            }
+            catch (Exception)
+            {
+                return (Icon)SystemIcons.Application.Clone();
             }
         }
 

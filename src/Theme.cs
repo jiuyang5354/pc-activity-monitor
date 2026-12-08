@@ -111,7 +111,7 @@ namespace PcActivityMonitor
 
         // Typography
         public static float DpiScale { get; private set; }
-        public static readonly string UiFamily = "Microsoft YaHei UI";
+        public static readonly string UiFamily = ResolveUiFamily();
         public static readonly string MonoFamily = ResolveMonoFamily();
 
         public static Font FontDisplay { get; private set; }
@@ -150,8 +150,46 @@ namespace PcActivityMonitor
 
         private static Font MakeFont(string family, float ptSize, FontStyle style)
         {
-            float px = ptSize * (96f / 72f) * DpiScale;
-            return new Font(family, px, style, GraphicsUnit.Pixel);
+            float px = Math.Max(6f, ptSize * (96f / 72f) * DpiScale);
+            bool isMono = string.Equals(family, MonoFamily, StringComparison.OrdinalIgnoreCase);
+            string[] candidates = isMono
+                ? new string[] { family, "Consolas", "Courier New", "Segoe UI" }
+                : new string[] { family, "Microsoft YaHei", "Segoe UI", "SimSun" };
+
+            for (int i = 0; i < candidates.Length; i++)
+            {
+                string cand = candidates[i];
+                if (string.IsNullOrEmpty(cand)) continue;
+                Font created = TryCreateFont(cand, px, style);
+                if (created != null) return created;
+            }
+
+            try
+            {
+                FontFamily generic = isMono ? FontFamily.GenericMonospace : FontFamily.GenericSansSerif;
+                FontStyle safeStyle = generic.IsStyleAvailable(style) ? style : FontStyle.Regular;
+                return new Font(generic, px, safeStyle, GraphicsUnit.Pixel);
+            }
+            catch (Exception)
+            {
+                return new Font(SystemFonts.DefaultFont.FontFamily, px, FontStyle.Regular, GraphicsUnit.Pixel);
+            }
+        }
+
+        private static Font TryCreateFont(string familyName, float px, FontStyle style)
+        {
+            try
+            {
+                using (var ff = new FontFamily(familyName))
+                {
+                    if (ff.IsStyleAvailable(style))
+                        return new Font(ff, px, style, GraphicsUnit.Pixel);
+                    if (style != FontStyle.Regular && ff.IsStyleAvailable(FontStyle.Regular))
+                        return new Font(ff, px, FontStyle.Regular, GraphicsUnit.Pixel);
+                }
+            }
+            catch (Exception) { }
+            return null;
         }
 
         private static void RebuildFonts()
@@ -345,29 +383,47 @@ namespace PcActivityMonitor
             }
         }
 
+        private static string ResolveUiFamily()
+        {
+            return ResolveFirstInstalledFamily(new string[] { "Microsoft YaHei UI", "Microsoft YaHei", "Segoe UI" }, "Segoe UI");
+        }
+
         private static string ResolveMonoFamily()
         {
-            using (var fonts = new InstalledFontCollection())
+            return ResolveFirstInstalledFamily(new string[] { "Cascadia Mono", "Consolas", "Courier New" }, "Consolas");
+        }
+
+        private static string ResolveFirstInstalledFamily(string[] preferred, string fallback)
+        {
+            try
             {
-                FontFamily[] families = fonts.Families;
-                try
+                using (var fonts = new InstalledFontCollection())
                 {
-                    for (int i = 0; i < families.Length; i++)
+                    FontFamily[] families = fonts.Families;
+                    try
                     {
-                        if (families[i] != null &&
-                            string.Equals(families[i].Name, "Cascadia Mono", StringComparison.OrdinalIgnoreCase))
-                            return "Cascadia Mono";
+                        for (int p = 0; p < preferred.Length; p++)
+                        {
+                            string want = preferred[p];
+                            for (int i = 0; i < families.Length; i++)
+                            {
+                                if (families[i] != null &&
+                                    string.Equals(families[i].Name, want, StringComparison.OrdinalIgnoreCase))
+                                    return families[i].Name;
+                            }
+                        }
                     }
-                }
-                finally
-                {
-                    for (int i = 0; i < families.Length; i++)
+                    finally
                     {
-                        if (families[i] != null) families[i].Dispose();
+                        for (int i = 0; i < families.Length; i++)
+                        {
+                            if (families[i] != null) families[i].Dispose();
+                        }
                     }
                 }
             }
-            return "Consolas";
+            catch (Exception) { }
+            return fallback;
         }
 
         public static Color WithAlpha(Color color, int alpha)
@@ -1103,8 +1159,7 @@ namespace PcActivityMonitor
                 DwmSetWindowAttribute(hwnd, DWMWA_TEXT_COLOR, ref textColor, sizeof(int));
                 DwmSetWindowAttribute(hwnd, DWMWA_BORDER_COLOR, ref borderColor, sizeof(int));
             }
-            catch (DllNotFoundException) { }
-            catch (EntryPointNotFoundException) { }
+            catch (Exception) { }
         }
 
         private static int ToColorRef(Color color)

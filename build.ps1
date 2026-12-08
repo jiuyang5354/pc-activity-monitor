@@ -18,13 +18,18 @@ $output = Join-Path $PSScriptRoot 'build'
 New-Item -ItemType Directory -Path $output -Force | Out-Null
 $binary = Join-Path $output 'Kora.exe'
 $iconFile = Join-Path (Join-Path $PSScriptRoot 'assets') 'kora.ico'
+$manifestFile = Join-Path (Join-Path $PSScriptRoot 'assets') 'Kora.manifest'
 $sources = @(Get-ChildItem -LiteralPath (Join-Path $PSScriptRoot 'src') -Filter '*.cs' -File |
     Select-Object -ExpandProperty FullName)
 $iconArg = @()
 if (Test-Path -LiteralPath $iconFile -PathType Leaf) {
     $iconArg = @("/win32icon:$iconFile")
 }
-& $compiler /nologo /target:winexe /optimize+ /codepage:65001 @iconArg "/out:$binary" `
+$manifestArg = @()
+if (Test-Path -LiteralPath $manifestFile -PathType Leaf) {
+    $manifestArg = @("/win32manifest:$manifestFile")
+}
+& $compiler /nologo /target:winexe /optimize+ /codepage:65001 @iconArg @manifestArg "/out:$binary" `
     /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.Management.dll `
     "/reference:$uiaProvider" "/reference:$uiaTypes" "/reference:$windowsBase" @sources
 if ($LASTEXITCODE -ne 0) { throw "Build failed ($LASTEXITCODE)." }

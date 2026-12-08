@@ -66,10 +66,7 @@ namespace PcActivityMonitor
                 if (_available) SetPillMargins(margins);
                 return _available;
             }
-            catch (DllNotFoundException) { _nativeFaulted = true; return false; }
-            catch (EntryPointNotFoundException) { _nativeFaulted = true; return false; }
-            catch (BadImageFormatException) { _nativeFaulted = true; return false; }
-            catch (SEHException) { _nativeFaulted = true; return false; }
+            catch (Exception) { _nativeFaulted = true; return false; }
         }
 
         public void SetStageOrigin(int stageOriginX, int stageOriginY)
@@ -143,10 +140,7 @@ namespace PcActivityMonitor
                 if (_available) SetPillMargins(margins);
                 return _available;
             }
-            catch (DllNotFoundException) { _nativeFaulted = true; return false; }
-            catch (EntryPointNotFoundException) { _nativeFaulted = true; return false; }
-            catch (BadImageFormatException) { _nativeFaulted = true; return false; }
-            catch (SEHException) { _nativeFaulted = true; return false; }
+            catch (Exception) { _nativeFaulted = true; return false; }
         }
 
         public void SetBounds(Rectangle overlayBoundsPx, HudOverlayMargins margins, float cornerRadiusPx)
@@ -407,10 +401,7 @@ namespace PcActivityMonitor
         private void Guard(Action action)
         {
             try { action(); }
-            catch (DllNotFoundException) { DisableNative(); }
-            catch (EntryPointNotFoundException) { DisableNative(); }
-            catch (BadImageFormatException) { DisableNative(); }
-            catch (SEHException) { DisableNative(); }
+            catch (Exception) { DisableNative(); }
         }
 
         private void DisableNative()

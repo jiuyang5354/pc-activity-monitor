@@ -6,9 +6,13 @@ using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
+using System.Runtime.Versioning;
 using System.Text;
 using System.Threading;
+using System.Threading.Tasks;
 using System.Windows.Forms;
+
+[assembly: TargetFramework(".NETFramework,Version=v4.5", FrameworkDisplayName = ".NET Framework 4.5")]
 
 namespace PcActivityMonitor
 {
@@ -21,9 +25,114 @@ namespace PcActivityMonitor
 
     internal static class Program
     {
-        public const string AppVersion = "3.0.0";
+        public const string AppVersion = "3.0.1";
         private const string SingleInstanceMutexName = "Local\\KoraActivityMonitorSingleInstance";
-        internal static readonly int WakeExistingMessage = RegisterWindowMessage("KoraActivityMonitor_WakeExisting");
+        internal static readonly int WakeExistingMessage = RegisterWindowMessageSafe("KoraActivityMonitor_WakeExisting");
+        private static int _crashDialogShown;
+
+        internal static string GetAppDataDirectory()
+        {
+            try
+            {
+                string localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+                if (!string.IsNullOrEmpty(localAppData))
+                    return Path.Combine(localAppData, "PcActivityMonitor");
+            }
+            catch (Exception) { }
+
+            try
+            {
+                string tempDir = Path.GetTempPath();
+                if (!string.IsNullOrEmpty(tempDir))
+                    return Path.Combine(tempDir, "PcActivityMonitor");
+            }
+            catch (Exception) { }
+
+            return AppDomain.CurrentDomain.BaseDirectory ?? ".";
+        }
+
+        internal static string LogException(string stage, Exception error)
+        {
+            if (error == null) return null;
+            string payload = FormatCrashReport(stage, error);
+            string[] candidates = new string[]
+            {
+                SafeCombine(GetAppDataDirectory(), "crash.log"),
+                SafeCombine(SafeTempPath(), "Kora_crash.log"),
+                SafeCombine(AppDomain.CurrentDomain.BaseDirectory, "Kora_crash.log")
+            };
+            for (int i = 0; i < candidates.Length; i++)
+            {
+                string path = candidates[i];
+                if (string.IsNullOrEmpty(path)) continue;
+                try
+                {
+                    string dir = Path.GetDirectoryName(path);
+                    if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir)) Directory.CreateDirectory(dir);
+                    File.AppendAllText(path, payload, new UTF8Encoding(false));
+                    return path;
+                }
+                catch (Exception) { }
+            }
+            return null;
+        }
+
+        private static string SafeTempPath()
+        {
+            try { return Path.GetTempPath(); }
+            catch (Exception) { return null; }
+        }
+
+        private static string SafeCombine(string dir, string name)
+        {
+            if (string.IsNullOrEmpty(dir) || string.IsNullOrEmpty(name)) return null;
+            try { return Path.Combine(dir, name); }
+            catch (Exception) { return null; }
+        }
+
+        private static string FormatCrashReport(string stage, Exception error)
+        {
+            var sb = new StringBuilder(1024);
+            sb.AppendLine("============================================================");
+            sb.AppendLine("Time: " + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss.fff zzz", CultureInfo.InvariantCulture));
+            sb.AppendLine("App: Kora " + AppVersion + " | Stage: " + (stage ?? "Unknown"));
+            sb.AppendLine("OS: " + Environment.OSVersion.VersionString +
+                " | 64BitOS=" + Environment.Is64BitOperatingSystem +
+                " | 64BitProc=" + Environment.Is64BitProcess +
+                " | CLR=" + Environment.Version);
+            sb.AppendLine("Exception: " + error.ToString());
+            sb.AppendLine();
+            return sb.ToString();
+        }
+
+        private static void ShowFatalDialog(string stage, Exception error)
+        {
+            string logPath = LogException(stage, error);
+            if (Interlocked.Exchange(ref _crashDialogShown, 1) != 0) return;
+            try
+            {
+                string detail = error != null ? (error.GetType().Name + ": " + error.Message) : "未知错误";
+                var sb = new StringBuilder();
+                sb.AppendLine("Kora 启动或运行时遇到未处理异常，程序将退出。");
+                sb.AppendLine();
+                sb.AppendLine("阶段：" + (stage ?? "未知"));
+                sb.AppendLine("错误：" + detail);
+                if (!string.IsNullOrEmpty(logPath))
+                {
+                    sb.AppendLine();
+                    sb.AppendLine("详细崩溃日志已写入：");
+                    sb.AppendLine(logPath);
+                }
+                MessageBox.Show(sb.ToString(), "Kora 错误报告", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
+            catch (Exception) { }
+        }
+
+        private static int RegisterWindowMessageSafe(string name)
+        {
+            try { return RegisterWindowMessage(name); }
+            catch (Exception) { return 0; }
+        }
 
         [STAThread]
         private static int Main(string[] args)
@@ -132,9 +241,48 @@ namespace PcActivityMonitor
                 return RunHeadlessExport(exportJsonPath);
             }
 
-            bool createdNew;
-            using (var instanceMutex = new Mutex(true, SingleInstanceMutexName, out createdNew))
+            try
             {
+                Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
+            }
+            catch (Exception) { }
+
+            Application.ThreadException += delegate(object sender, ThreadExceptionEventArgs e)
+            {
+                LogException("UIThreadException", e.Exception);
+                ShowFatalDialog("界面线程", e.Exception);
+            };
+            AppDomain.CurrentDomain.UnhandledException += delegate(object sender, UnhandledExceptionEventArgs e)
+            {
+                Exception ex = e.ExceptionObject as Exception ?? new Exception(Convert.ToString(e.ExceptionObject));
+                LogException("AppDomainUnhandledException", ex);
+                if (e.IsTerminating) ShowFatalDialog("未处理异常", ex);
+            };
+            TaskScheduler.UnobservedTaskException += delegate(object sender, UnobservedTaskExceptionEventArgs e)
+            {
+                LogException("UnobservedTaskException", e.Exception);
+                e.SetObserved();
+            };
+
+            Mutex instanceMutex = null;
+            try
+            {
+                bool createdNew = true;
+                try
+                {
+                    instanceMutex = new Mutex(true, SingleInstanceMutexName, out createdNew);
+                }
+                catch (UnauthorizedAccessException)
+                {
+                    createdNew = true;
+                    instanceMutex = null;
+                }
+                catch (Exception)
+                {
+                    createdNew = true;
+                    instanceMutex = null;
+                }
+
                 if (!createdNew)
                 {
                     // Wake existing background/tray instance instead of spawning duplicate HUDs.
@@ -151,9 +299,22 @@ namespace PcActivityMonitor
 
                 if (startDark) Theme.ApplyMode(true);
                 Application.Run(new MonitorWindow(initialTab, initialSize, selectFirstDevice, disableTray, startInBackground));
-                GC.KeepAlive(instanceMutex);
+                if (instanceMutex != null) GC.KeepAlive(instanceMutex);
+                return 0;
             }
-            return 0;
+            catch (Exception error)
+            {
+                ShowFatalDialog("启动初始化", error);
+                return 1;
+            }
+            finally
+            {
+                if (instanceMutex != null)
+                {
+                    try { instanceMutex.Dispose(); }
+                    catch (Exception) { }
+                }
+            }
         }
 
         private static string BuildHelpText()
@@ -238,15 +399,13 @@ namespace PcActivityMonitor
             {
                 if (SetProcessDpiAwarenessContext((IntPtr)(-4))) return;
             }
-            catch (EntryPointNotFoundException) { }
-            catch (DllNotFoundException) { }
+            catch (Exception) { }
 
             try
             {
                 SetProcessDPIAware();
             }
-            catch (EntryPointNotFoundException) { }
-            catch (DllNotFoundException) { }
+            catch (Exception) { }
         }
 
         [DllImport("user32.dll")]
