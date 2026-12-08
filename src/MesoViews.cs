@@ -43,6 +43,7 @@ namespace PcActivityMonitor
         private readonly UiaHostRoot _uiaRoot;
 
         private SystemHardwareSnapshot _snapshot;
+        private HardwareSensorSnapshot _sensors;
         private double? _cpuPercent;
         private double? _memPercent;
         private ulong? _memUsedBytes;
@@ -152,13 +153,16 @@ namespace PcActivityMonitor
             ulong? memUsedBytes,
             ulong? memTotalBytes,
             int tcpCount,
-            int udpCount)
+            int udpCount,
+            HardwareSensorSnapshot sensors = null)
         {
             if (_powerCardBounds.Width > 0 && ReferenceEquals(_snapshot, hw) &&
+                ReferenceEquals(_sensors, sensors) &&
                 _cpuPercent == cpuPercent && _memPercent == memPercent &&
                 _memUsedBytes == memUsedBytes && _memTotalBytes == memTotalBytes &&
                 _tcpCount == tcpCount && _udpCount == udpCount) return;
             _snapshot = hw;
+            _sensors = sensors;
             _cpuPercent = cpuPercent;
             _memPercent = memPercent;
             _memUsedBytes = memUsedBytes;
@@ -697,6 +701,144 @@ namespace PcActivityMonitor
                 ValueColor = _snapshot != null ? Theme.TextPrimary : Theme.TextMuted,
                 DotColor = null
             });
+
+            // 6. Live Hardware Sensor Telemetry (CPU freq/temp/W, GPU temp/W/clock/VRAM/fan, Disk temp, Board fan)
+            if (_sensors != null)
+            {
+                if (_sensors.CpuFreqGhz.HasValue)
+                {
+                    _powerBadges.Add(new SplitBadgeItem
+                    {
+                        Label = "CPU 频率",
+                        Value = _sensors.CpuFreqGhz.Value.ToString("0.00", CultureInfo.InvariantCulture) + " GHz",
+                        ValueColor = Theme.TextPrimary,
+                        DotColor = Theme.Accent
+                    });
+                }
+                if (_sensors.CpuTempC.HasValue)
+                {
+                    double ct = _sensors.CpuTempC.Value;
+                    Color cc = ct >= 90.0 ? Theme.Red : (ct >= 80.0 ? Theme.Amber : Theme.Emerald);
+                    _powerBadges.Add(new SplitBadgeItem
+                    {
+                        Label = "CPU 温度",
+                        Value = ct.ToString("0", CultureInfo.InvariantCulture) + "°C",
+                        ValueColor = cc,
+                        DotColor = cc
+                    });
+                }
+                if (_sensors.CpuPowerWatts.HasValue)
+                {
+                    _powerBadges.Add(new SplitBadgeItem
+                    {
+                        Label = "CPU 功耗",
+                        Value = _sensors.CpuPowerWatts.Value.ToString("0.0", CultureInfo.InvariantCulture) + " W",
+                        ValueColor = Theme.TextPrimary,
+                        DotColor = null
+                    });
+                }
+                if (_sensors.GpuUsagePercent.HasValue)
+                {
+                    double gu = _sensors.GpuUsagePercent.Value;
+                    Color gc = gu >= 95.0 ? Theme.Red : (gu >= 85.0 ? Theme.Amber : Theme.Emerald);
+                    _powerBadges.Add(new SplitBadgeItem
+                    {
+                        Label = "GPU 负载",
+                        Value = gu.ToString("0", CultureInfo.InvariantCulture) + "%",
+                        ValueColor = gc,
+                        DotColor = gc
+                    });
+                }
+                if (_sensors.GpuTempC.HasValue)
+                {
+                    double gt = _sensors.GpuTempC.Value;
+                    Color gc = gt >= 88.0 ? Theme.Red : (gt >= 78.0 ? Theme.Amber : Theme.Emerald);
+                    _powerBadges.Add(new SplitBadgeItem
+                    {
+                        Label = "GPU 温度",
+                        Value = gt.ToString("0", CultureInfo.InvariantCulture) + "°C",
+                        ValueColor = gc,
+                        DotColor = gc
+                    });
+                }
+                if (_sensors.GpuPowerWatts.HasValue)
+                {
+                    _powerBadges.Add(new SplitBadgeItem
+                    {
+                        Label = "GPU 功耗",
+                        Value = _sensors.GpuPowerWatts.Value.ToString("0.0", CultureInfo.InvariantCulture) + " W",
+                        ValueColor = Theme.TextPrimary,
+                        DotColor = null
+                    });
+                }
+                if (_sensors.GpuCoreClockMhz.HasValue && _sensors.GpuCoreClockMhz.Value > 0)
+                {
+                    _powerBadges.Add(new SplitBadgeItem
+                    {
+                        Label = "GPU 频率",
+                        Value = _sensors.GpuCoreClockMhz.Value.ToString(CultureInfo.InvariantCulture) + " MHz",
+                        ValueColor = Theme.TextPrimary,
+                        DotColor = null
+                    });
+                }
+                if (_sensors.GpuVramUsedBytes.HasValue && _sensors.GpuVramTotalBytes.HasValue && _sensors.GpuVramTotalBytes.Value > 0)
+                {
+                    double usedGb = _sensors.GpuVramUsedBytes.Value / (1024.0 * 1024.0 * 1024.0);
+                    double totGb = _sensors.GpuVramTotalBytes.Value / (1024.0 * 1024.0 * 1024.0);
+                    double? vPct = _sensors.GpuVramPercent;
+                    Color vc = (vPct.HasValue && vPct.Value >= 95.0) ? Theme.Red
+                        : ((vPct.HasValue && vPct.Value >= 85.0) ? Theme.Amber : Theme.TextPrimary);
+                    _powerBadges.Add(new SplitBadgeItem
+                    {
+                        Label = "显存占用",
+                        Value = usedGb.ToString("0.1", CultureInfo.InvariantCulture) + "/" + totGb.ToString("0.1", CultureInfo.InvariantCulture) + " GB",
+                        ValueColor = vc,
+                        DotColor = (vPct.HasValue && vPct.Value >= 85.0) ? (Color?)vc : null
+                    });
+                }
+                if (_sensors.GpuFanPercent.HasValue)
+                {
+                    _powerBadges.Add(new SplitBadgeItem
+                    {
+                        Label = "GPU 风扇",
+                        Value = _sensors.GpuFanPercent.Value.ToString(CultureInfo.InvariantCulture) + "%",
+                        ValueColor = Theme.TextPrimary,
+                        DotColor = null
+                    });
+                }
+                if (_sensors.DiskTempC.HasValue)
+                {
+                    double dt = _sensors.DiskTempC.Value;
+                    Color dc = dt >= 70.0 ? Theme.Red : (dt >= 60.0 ? Theme.Amber : Theme.Emerald);
+                    _powerBadges.Add(new SplitBadgeItem
+                    {
+                        Label = "磁盘温度",
+                        Value = dt.ToString("0", CultureInfo.InvariantCulture) + "°C",
+                        ValueColor = dc,
+                        DotColor = dc
+                    });
+                }
+                if (_sensors.SystemFanRpm.HasValue && _sensors.SystemFanRpm.Value > 0)
+                {
+                    _powerBadges.Add(new SplitBadgeItem
+                    {
+                        Label = "主板风扇",
+                        Value = _sensors.SystemFanRpm.Value.ToString(CultureInfo.InvariantCulture) + " RPM",
+                        ValueColor = Theme.TextPrimary,
+                        DotColor = null
+                    });
+                }
+                if (!string.IsNullOrEmpty(_sensors.SourceSummary))
+                {
+                    _powerBadges.Add(new SplitBadgeItem
+                    {
+                        Label = "传感器源",
+                        Value = _sensors.SourceSummary,
+                        ValueColor = Theme.TextSecondary,
+                        DotColor = null
+                    });
+                }
+            }
         }
 
         private string GetPowerNarrative()
@@ -721,6 +863,10 @@ namespace PcActivityMonitor
                     mem += " (" + FormatBytes((long)_memUsedBytes.Value) + " / " + FormatBytes((long)_memTotalBytes.Value) + ")";
                 }
                 parts.Add(mem);
+            }
+            if (_sensors != null && !string.IsNullOrEmpty(_sensors.GpuName))
+            {
+                parts.Add(_sensors.GpuName);
             }
             if (_snapshot != null && !string.IsNullOrEmpty(_snapshot.PrimaryNetName))
             {
@@ -1609,14 +1755,9 @@ namespace PcActivityMonitor
         private long _lastBackdropTick;
         private long _lastOverlayUploadTick;
 
-        private double? _cpu;
-        private double? _mem;
-        private double _downBps;
-        private double _upBps;
-        private int? _batteryPct;
-        private bool _charging;
-        private int _connectedUsb;
-        private bool _paused;
+        private MonitorTelemetryFrame _telemetryFrame;
+        private HudDisplayConfig _displayConfig = HudDisplayConfig.CreateDefault();
+        private AlertPolicy _alertPolicy = AlertPolicy.CreateDefault();
         private string _awakeLabel = "";
 
         private Rectangle _closeRect;
@@ -1633,6 +1774,8 @@ namespace PcActivityMonitor
         public event EventHandler RestoreMainRequested;
         public event EventHandler HudClosedByUser;
         public event EventHandler ExitAppRequested;
+        public event EventHandler ConfigureMetricsRequested;
+        public event EventHandler SwitchToTaskbarBarRequested;
 
         public MiniHudForm()
         {
@@ -1804,6 +1947,22 @@ namespace PcActivityMonitor
             tweaksItem.Checked = (_tweaksForm != null && !_tweaksForm.IsDisposed && _tweaksForm.Visible);
             tweaksItem.Click += delegate { ToggleGlassTweaks(); };
             _hudMenu.Items.Add(tweaksItem);
+
+            var metricsCfgItem = new ToolStripMenuItem("自定义显示指标与预警...");
+            metricsCfgItem.Click += delegate
+            {
+                EventHandler cfg = ConfigureMetricsRequested;
+                if (cfg != null) cfg(this, EventArgs.Empty);
+            };
+            _hudMenu.Items.Add(metricsCfgItem);
+
+            var switchBarItem = new ToolStripMenuItem("切换为极简任务栏监控条");
+            switchBarItem.Click += delegate
+            {
+                EventHandler sw = SwitchToTaskbarBarRequested;
+                if (sw != null) sw(this, EventArgs.Empty);
+            };
+            _hudMenu.Items.Add(switchBarItem);
 
             var resetPosItem = new ToolStripMenuItem("重置悬浮岛到顶部居中");
             resetPosItem.Click += delegate { ResetPositionToTopCenter(); };
@@ -2183,24 +2342,24 @@ namespace PcActivityMonitor
             }
         }
 
-        public void UpdateTelemetry(
-            double? cpu,
-            double? mem,
-            double downBps,
-            double upBps,
-            int? batteryPct,
-            bool charging,
-            int connectedUsb,
-            bool paused)
+        public void SetDisplayOptions(HudDisplayConfig displayConfig, AlertPolicy alertPolicy)
         {
-            _cpu = cpu;
-            _mem = mem;
-            _downBps = downBps < 0.0 ? 0.0 : downBps;
-            _upBps = upBps < 0.0 ? 0.0 : upBps;
-            _batteryPct = batteryPct;
-            _charging = charging;
-            _connectedUsb = Math.Max(0, connectedUsb);
-            _paused = paused;
+            if (displayConfig != null) _displayConfig = displayConfig;
+            if (alertPolicy != null) _alertPolicy = alertPolicy;
+            RefreshReadout();
+        }
+
+        public void UpdateTelemetryFrame(MonitorTelemetryFrame frame)
+        {
+            _telemetryFrame = frame;
+            if (frame != null)
+            {
+                if (frame.CpuHistory != null) _cpuHistory = frame.CpuHistory;
+                if (!string.IsNullOrEmpty(frame.AwakeLabel) || _awakeLabel != (frame.AwakeLabel ?? ""))
+                {
+                    _awakeLabel = frame.AwakeLabel ?? "";
+                }
+            }
 
             SampleBackdropIfDue(320);
             if (_tweaksForm != null && !_tweaksForm.IsDisposed && _tweaksForm.Visible)
@@ -2454,8 +2613,7 @@ namespace PcActivityMonitor
                     HudReadout.Draw(g, frameSize, pillRect, _glass, !_glass.IsLightBackdrop,
                         highContrast, _expansionValue,
                         _spotlight.X, _spotlight.Y, _spotlight.Alpha,
-                        _cpu, _mem, _downBps, _upBps, _batteryPct, _charging, _connectedUsb, _paused, _awakeLabel,
-                        _cpuHistory,
+                        _telemetryFrame, _displayConfig, _alertPolicy,
                         _closeRect, _hoverClose || _mouseDownOnClose,
                         _tweaksRect, _hoverTweaks || _mouseDownOnTweaks, tweaksVisible);
                 }

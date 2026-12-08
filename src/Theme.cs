@@ -618,9 +618,11 @@ namespace PcActivityMonitor
                 name.Contains("storage") || name.Contains("mass") || name.Contains("u盘") || name.Contains("存储") ||
                 name.Contains("sandisk") || name.Contains("读卡器") || name.Contains("card reader"))
                 return IconKind.Storage;
-            if (name.Contains("audio") || name.Contains("headset") || name.Contains("mic") || name.Contains("speaker") ||
+            if (name.Contains("audio") || name.Contains("headset") || name.Contains("headphone") || name.Contains("airpods") ||
+                name.Contains("buds") || name.Contains("earbud") || name.Contains("wh-1000") || name.Contains("wf-1000") ||
+                name.Contains("bose") || name.Contains("mic") || name.Contains("speaker") ||
                 name.Contains("sound") || name.Contains("dac") || name.Contains("音频") || name.Contains("耳机") ||
-                name.Contains("声卡") || name.Contains("麦克风"))
+                name.Contains("音箱") || name.Contains("声卡") || name.Contains("麦克风"))
                 return IconKind.Audio;
             if (name.Contains("camera") || name.Contains("webcam") || name.Contains("video") || name.Contains("摄像头") ||
                 name.Contains("uvc"))
@@ -653,7 +655,14 @@ namespace PcActivityMonitor
 
         public static string ShortSpeed(UsbPort port)
         {
-            if (port == null || string.IsNullOrEmpty(port.Speed) || port.Speed == "—") return "—";
+            if (port == null) return "—";
+            if (port.IsBluetooth)
+            {
+                if (port.BatteryPercent.HasValue)
+                    return (port.IsCharging ? "⚡" : "") + port.BatteryPercent.Value + "%";
+                return "BT";
+            }
+            if (string.IsNullOrEmpty(port.Speed) || port.Speed == "—") return "—";
             string s = port.Speed;
             if (s.IndexOf("10 Gb", StringComparison.OrdinalIgnoreCase) >= 0 || s.IndexOf("SuperSpeedPlus", StringComparison.OrdinalIgnoreCase) >= 0) return "10G+";
             if (s.IndexOf("5 Gb", StringComparison.OrdinalIgnoreCase) >= 0 || s.IndexOf("SuperSpeed", StringComparison.OrdinalIgnoreCase) >= 0) return "5G";

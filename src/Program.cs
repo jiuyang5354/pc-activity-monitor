@@ -25,7 +25,7 @@ namespace PcActivityMonitor
 
     internal static class Program
     {
-        public const string AppVersion = "3.0.1";
+        public const string AppVersion = "3.1.0";
         private const string SingleInstanceMutexName = "Local\\KoraActivityMonitorSingleInstance";
         internal static readonly int WakeExistingMessage = RegisterWindowMessageSafe("KoraActivityMonitor_WakeExisting");
         private static int _crashDialogShown;
@@ -145,6 +145,7 @@ namespace PcActivityMonitor
             bool selectFirstDevice = false;
             bool disableTray = false;
             bool startInBackground = false;
+            bool justUpdated = false;
             bool showHelp = false;
             bool showVersion = false;
             bool exportRequested = false;
@@ -172,6 +173,10 @@ namespace PcActivityMonitor
                     else if (arg == "--background" || arg == "--hud-only" || arg == "--minimized")
                     {
                         startInBackground = true;
+                    }
+                    else if (arg == "--updated")
+                    {
+                        justUpdated = true;
                     }
                     else if (arg == "--export-json")
                     {
@@ -298,7 +303,7 @@ namespace PcActivityMonitor
                 Application.SetCompatibleTextRenderingDefault(false);
 
                 if (startDark) Theme.ApplyMode(true);
-                Application.Run(new MonitorWindow(initialTab, initialSize, selectFirstDevice, disableTray, startInBackground));
+                Application.Run(new MonitorWindow(initialTab, initialSize, selectFirstDevice, disableTray, startInBackground, justUpdated));
                 if (instanceMutex != null) GC.KeepAlive(instanceMutex);
                 return 0;
             }

@@ -1,0 +1,439 @@
+using System;
+using System.Collections.Generic;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Globalization;
+using System.IO;
+using System.Text;
+using System.Windows.Forms;
+
+namespace PcActivityMonitor
+{
+    internal sealed class MetricAlertRule
+    {
+        public MonitorMetricId MetricId;
+        public bool Enabled;
+        public double WarningThreshold;
+        public double CriticalThreshold;
+        public bool LowerIsWorse;
+
+        public MetricAlertRule Clone()
+        {
+            return new MetricAlertRule
+            {
+                MetricId = MetricId,
+                Enabled = Enabled,
+                WarningThreshold = WarningThreshold,
+                CriticalThreshold = CriticalThreshold,
+                LowerIsWorse = LowerIsWorse
+            };
+        }
+    }
+
+    internal sealed class AlertPolicy
+    {
+        public bool ColorHighlightEnabled = true;
+        public bool PopupEnabled = true;
+        public int CooldownSeconds = 60;
+        public int ConsecutiveSamplesRequired = 3;
+        public readonly Dictionary<MonitorMetricId, MetricAlertRule> Rules = new Dictionary<MonitorMetricId, MetricAlertRule>();
+
+        public static AlertPolicy CreateDefault()
+        {
+            var policy = new AlertPolicy();
+            MetricDefinition[] defs = MonitorMetricCatalog.GetAll();
+            for (int i = 0; i < defs.Length; i++)
+            {
+                MetricDefinition d = defs[i];
+                if (!d.Alertable) continue;
+                policy.Rules[d.Id] = new MetricAlertRule
+                {
+                    MetricId = d.Id,
+                    Enabled = true,
+                    WarningThreshold = d.DefaultWarning,
+                    CriticalThreshold = d.DefaultCritical,
+                    LowerIsWorse = d.LowerIsWorse
+                };
+            }
+            return policy;
+        }
+
+        public AlertPolicy Clone()
+        {
+            var copy = new AlertPolicy
+            {
+                ColorHighlightEnabled = ColorHighlightEnabled,
+                PopupEnabled = PopupEnabled,
+                CooldownSeconds = CooldownSeconds,
+                ConsecutiveSamplesRequired = ConsecutiveSamplesRequired
+            };
+            foreach (KeyValuePair<MonitorMetricId, MetricAlertRule> kv in Rules)
+            {
+                copy.Rules[kv.Key] = kv.Value.Clone();
+            }
+            return copy;
+        }
+
+        public MetricSeverity EvaluateSeverity(MonitorMetricId id, double? value)
+        {
+            if (!ColorHighlightEnabled || !value.HasValue || double.IsNaN(value.Value) || double.IsInfinity(value.Value))
+                return MetricSeverity.Normal;
+
+            MetricAlertRule rule;
+            if (!Rules.TryGetValue(id, out rule) || !rule.Enabled)
+                return MetricSeverity.Normal;
+
+            double v = value.Value;
+            if (rule.LowerIsWorse)
+            {
+                if (v <= rule.CriticalThreshold) return MetricSeverity.Critical;
+                if (v <= rule.WarningThreshold) return MetricSeverity.Warning;
+                return MetricSeverity.Normal;
+            }
+
+            if (v >= rule.CriticalThreshold) return MetricSeverity.Critical;
+            if (v >= rule.WarningThreshold) return MetricSeverity.Warning;
+            return MetricSeverity.Normal;
+        }
+
+        private static string GetPath()
+        {
+            return Path.Combine(Program.GetAppDataDirectory(), "alerts.ini");
+        }
+
+        public static AlertPolicy LoadFromDisk()
+        {
+            AlertPolicy policy = CreateDefault();
+            try
+            {
+                string path = GetPath();
+                if (!File.Exists(path)) return policy;
+                string[] lines = File.ReadAllLines(path, Encoding.UTF8);
+                for (int i = 0; i < lines.Length; i++)
+                {
+                    string line = lines[i];
+                    if (string.IsNullOrEmpty(line)) continue;
+                    int eq = line.IndexOf('=');
+                    if (eq <= 0) continue;
+                    string key = line.Substring(0, eq).Trim();
+                    string val = line.Substring(eq + 1).Trim();
+                    bool bVal;
+                    int iVal;
+                    if (key == "ColorHighlightEnabled" && bool.TryParse(val, out bVal)) policy.ColorHighlightEnabled = bVal;
+                    else if (key == "PopupEnabled" && bool.TryParse(val, out bVal)) policy.PopupEnabled = bVal;
+                    else if (key == "CooldownSeconds" && int.TryParse(val, NumberStyles.Integer, CultureInfo.InvariantCulture, out iVal))
+                        policy.CooldownSeconds = Math.Max(10, Math.Min(3600, iVal));
+                    else if (key == "ConsecutiveSamplesRequired" && int.TryParse(val, NumberStyles.Integer, CultureInfo.InvariantCulture, out iVal))
+                        policy.ConsecutiveSamplesRequired = Math.Max(1, Math.Min(10, iVal));
+                    else if (key.StartsWith("Rule.", StringComparison.Ordinal))
+                    {
+                        string idName = key.Substring(5);
+                        MonitorMetricId mid;
+                        MetricAlertRule rule;
+                        if (MonitorMetricCatalog.TryParseId(idName, out mid) && policy.Rules.TryGetValue(mid, out rule))
+                        {
+                            string[] parts = val.Split(',');
+                            double w, c;
+                            bool en;
+                            if (parts.Length >= 3 &&
+                                bool.TryParse(parts[0].Trim(), out en) &&
+                                double.TryParse(parts[1].Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out w) &&
+                                double.TryParse(parts[2].Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out c))
+                            {
+                                rule.Enabled = en;
+                                rule.WarningThreshold = w;
+                                rule.CriticalThreshold = c;
+                            }
+                        }
+                    }
+                }
+            }
+            catch (Exception) { }
+            return policy;
+        }
+
+        public void SaveToDisk()
+        {
+            try
+            {
+                string path = GetPath();
+                string dir = Path.GetDirectoryName(path);
+                if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir)) Directory.CreateDirectory(dir);
+                var sb = new StringBuilder();
+                sb.AppendLine("ColorHighlightEnabled=" + ColorHighlightEnabled.ToString(CultureInfo.InvariantCulture));
+                sb.AppendLine("PopupEnabled=" + PopupEnabled.ToString(CultureInfo.InvariantCulture));
+                sb.AppendLine("CooldownSeconds=" + CooldownSeconds.ToString(CultureInfo.InvariantCulture));
+                sb.AppendLine("ConsecutiveSamplesRequired=" + ConsecutiveSamplesRequired.ToString(CultureInfo.InvariantCulture));
+                foreach (KeyValuePair<MonitorMetricId, MetricAlertRule> kv in Rules)
+                {
+                    MetricAlertRule r = kv.Value;
+                    sb.Append("Rule.").Append(kv.Key.ToString()).Append('=')
+                      .Append(r.Enabled.ToString(CultureInfo.InvariantCulture)).Append(',')
+                      .Append(r.WarningThreshold.ToString("0.##", CultureInfo.InvariantCulture)).Append(',')
+                      .Append(r.CriticalThreshold.ToString("0.##", CultureInfo.InvariantCulture)).AppendLine();
+                }
+                File.WriteAllText(path, sb.ToString(), new UTF8Encoding(false));
+            }
+            catch (Exception) { }
+        }
+    }
+
+    internal sealed class AlertNotification
+    {
+        public MonitorMetricId MetricId;
+        public string Title;
+        public string Detail;
+        public string CurrentText;
+        public string ThresholdText;
+        public DateTime TriggeredAtUtc;
+    }
+
+    internal sealed class AlertEngine
+    {
+        private readonly Dictionary<MonitorMetricId, int> _criticalStreak = new Dictionary<MonitorMetricId, int>();
+        private readonly Dictionary<MonitorMetricId, DateTime> _lastPopupUtc = new Dictionary<MonitorMetricId, DateTime>();
+        public bool SessionPopupsMuted { get; set; }
+
+        public void ResetStreaks()
+        {
+            _criticalStreak.Clear();
+        }
+
+        public List<AlertNotification> Evaluate(MonitorTelemetryFrame frame, AlertPolicy policy, DateTime nowUtc)
+        {
+            var notifications = new List<AlertNotification>();
+            if (frame == null || policy == null) return notifications;
+
+            foreach (KeyValuePair<MonitorMetricId, MetricAlertRule> kv in policy.Rules)
+            {
+                MonitorMetricId id = kv.Key;
+                MetricAlertRule rule = kv.Value;
+                if (!rule.Enabled)
+                {
+                    _criticalStreak[id] = 0;
+                    continue;
+                }
+
+                // Evaluate severity directly against threshold (even if ColorHighlightEnabled is off)
+                double? raw = MonitorMetricCatalog.ExtractNumericValue(id, frame);
+                bool suppressBattery = (id == MonitorMetricId.Battery && (frame.BatteryCharging || !frame.HasBattery));
+                BluetoothPeripheralInfo lowBt = (id == MonitorMetricId.BtPrimaryBattery && frame.Bluetooth != null)
+                    ? frame.Bluetooth.GetLowestBatteryDevice()
+                    : null;
+                if (id == MonitorMetricId.BtPrimaryBattery && (lowBt == null || lowBt.IsCharging))
+                {
+                    suppressBattery = true;
+                }
+                bool isCritical = false;
+                if (!suppressBattery && raw.HasValue && !double.IsNaN(raw.Value) && !double.IsInfinity(raw.Value))
+                {
+                    isCritical = rule.LowerIsWorse
+                        ? (raw.Value <= rule.CriticalThreshold)
+                        : (raw.Value >= rule.CriticalThreshold);
+                }
+
+                if (!isCritical)
+                {
+                    _criticalStreak[id] = 0;
+                    continue;
+                }
+
+                int streak;
+                _criticalStreak.TryGetValue(id, out streak);
+                streak++;
+                _criticalStreak[id] = streak;
+
+                if (!policy.PopupEnabled || SessionPopupsMuted) continue;
+                if (streak < Math.Max(1, policy.ConsecutiveSamplesRequired)) continue;
+
+                DateTime lastUtc;
+                if (_lastPopupUtc.TryGetValue(id, out lastUtc) &&
+                    (nowUtc - lastUtc).TotalSeconds < Math.Max(10, policy.CooldownSeconds))
+                {
+                    continue;
+                }
+
+                _lastPopupUtc[id] = nowUtc;
+                MetricDefinition def = MonitorMetricCatalog.GetDefinition(id);
+                string curText = MonitorMetricCatalog.FormatValue(id, raw, false);
+                string threshText = MonitorMetricCatalog.FormatValue(id, rule.CriticalThreshold, false);
+                string comparator = rule.LowerIsWorse ? "低于" : "达到";
+                string subjectName = (id == MonitorMetricId.BtPrimaryBattery && lowBt != null && !string.IsNullOrEmpty(lowBt.Name))
+                    ? ("蓝牙设备「" + lowBt.Name + "」电量")
+                    : def.DisplayName;
+                notifications.Add(new AlertNotification
+                {
+                    MetricId = id,
+                    Title = def.DisplayName + " 严重预警",
+                    Detail = subjectName + " 当前为 " + curText + "，已" + comparator + "严重阈值 " + threshText + "。",
+                    CurrentText = curText,
+                    ThresholdText = threshText,
+                    TriggeredAtUtc = nowUtc
+                });
+            }
+
+            return notifications;
+        }
+    }
+
+    /// <summary>
+    /// Non-stealing critical hardware alert toast/popup anchored cleanly above the taskbar.
+    /// Allows users to dismiss, mute for this session, or permanently disable critical popups.
+    /// </summary>
+    internal sealed class CriticalAlertPopupForm : Form
+    {
+        private readonly Label _titleLabel = new Label();
+        private readonly Label _detailLabel = new Label();
+        private readonly Button _dismissBtn = new Button();
+        private readonly Button _muteSessionBtn = new Button();
+        private readonly Button _disableAllBtn = new Button();
+        private readonly Timer _autoCloseTimer = new Timer { Interval = 12000 };
+
+        public event EventHandler MuteSessionRequested;
+        public event EventHandler DisableAllPopupsRequested;
+
+        protected override bool ShowWithoutActivation { get { return true; } }
+
+        protected override CreateParams CreateParams
+        {
+            get
+            {
+                CreateParams cp = base.CreateParams;
+                cp.ExStyle |= 0x00000080 | 0x08000000; // WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE
+                return cp;
+            }
+        }
+
+        public CriticalAlertPopupForm()
+        {
+            FormBorderStyle = FormBorderStyle.None;
+            ShowInTaskbar = false;
+            TopMost = true;
+            StartPosition = FormStartPosition.Manual;
+            AutoScaleMode = AutoScaleMode.None;
+            DoubleBuffered = true;
+            Size = Theme.SSize(348, 128);
+
+            _titleLabel.AutoSize = false;
+            _titleLabel.TextAlign = ContentAlignment.MiddleLeft;
+            _detailLabel.AutoSize = false;
+            _detailLabel.TextAlign = ContentAlignment.TopLeft;
+
+            StyleBtn(_dismissBtn, "知道了");
+            StyleBtn(_muteSessionBtn, "本次静默");
+            StyleBtn(_disableAllBtn, "关闭预警弹窗");
+
+            _dismissBtn.Click += delegate { Hide(); };
+            _muteSessionBtn.Click += delegate
+            {
+                Hide();
+                if (MuteSessionRequested != null) MuteSessionRequested(this, EventArgs.Empty);
+            };
+            _disableAllBtn.Click += delegate
+            {
+                Hide();
+                if (DisableAllPopupsRequested != null) DisableAllPopupsRequested(this, EventArgs.Empty);
+            };
+
+            Controls.Add(_titleLabel);
+            Controls.Add(_detailLabel);
+            Controls.Add(_dismissBtn);
+            Controls.Add(_muteSessionBtn);
+            Controls.Add(_disableAllBtn);
+
+            _autoCloseTimer.Tick += delegate
+            {
+                _autoCloseTimer.Stop();
+                if (!IsDisposed && Visible) Hide();
+            };
+
+            ApplyThemeAndLayout();
+        }
+
+        private static void StyleBtn(Button b, string text)
+        {
+            b.Text = text;
+            b.FlatStyle = FlatStyle.Flat;
+            b.Cursor = Cursors.Hand;
+            b.TabStop = false;
+        }
+
+        private void ApplyThemeAndLayout()
+        {
+            Size = Theme.SSize(348, 128);
+            BackColor = Theme.CardSurface;
+            ForeColor = Theme.TextPrimary;
+
+            int pad = Theme.S(14);
+            _titleLabel.Font = Theme.FontSection;
+            _titleLabel.ForeColor = Theme.Red;
+            _titleLabel.BackColor = Color.Transparent;
+            _titleLabel.Bounds = new Rectangle(pad, Theme.S(12), Width - pad * 2, Theme.S(22));
+
+            _detailLabel.Font = Theme.FontBody;
+            _detailLabel.ForeColor = Theme.TextPrimary;
+            _detailLabel.BackColor = Color.Transparent;
+            _detailLabel.Bounds = new Rectangle(pad, Theme.S(38), Width - pad * 2, Theme.S(42));
+
+            int btnY = Height - Theme.S(38);
+            int btnH = Theme.S(26);
+            int gap = Theme.S(6);
+            int wDisable = Theme.S(102);
+            int wMute = Theme.S(76);
+            int wOk = Theme.S(68);
+
+            _dismissBtn.Bounds = new Rectangle(Width - pad - wOk, btnY, wOk, btnH);
+            _muteSessionBtn.Bounds = new Rectangle(_dismissBtn.Left - gap - wMute, btnY, wMute, btnH);
+            _disableAllBtn.Bounds = new Rectangle(_muteSessionBtn.Left - gap - wDisable, btnY, wDisable, btnH);
+
+            Button[] all = { _dismissBtn, _muteSessionBtn, _disableAllBtn };
+            for (int i = 0; i < all.Length; i++)
+            {
+                all[i].Font = Theme.FontSmall;
+                all[i].BackColor = i == 0 ? Theme.RedFill : Theme.Well;
+                all[i].ForeColor = i == 0 ? Theme.Red : Theme.TextSecondary;
+                all[i].FlatAppearance.BorderSize = 1;
+                all[i].FlatAppearance.BorderColor = i == 0 ? Theme.RedBorder : Theme.Hairline;
+            }
+        }
+
+        public void ShowNotification(AlertNotification note)
+        {
+            if (note == null || IsDisposed) return;
+            ApplyThemeAndLayout();
+            _titleLabel.Text = "▲ " + note.Title;
+            _detailLabel.Text = note.Detail;
+
+            Rectangle wa = Screen.PrimaryScreen != null ? Screen.PrimaryScreen.WorkingArea : new Rectangle(0, 0, 1280, 720);
+            int margin = Theme.S(14);
+            Location = new Point(wa.Right - Width - margin, wa.Bottom - Height - margin);
+            if (!Visible) Show();
+            Invalidate();
+            _autoCloseTimer.Stop();
+            _autoCloseTimer.Start();
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            base.OnPaint(e);
+            using (var border = new Pen(Theme.RedBorder, 1f))
+            {
+                e.Graphics.DrawRectangle(border, 0, 0, Width - 1, Height - 1);
+            }
+            using (var bar = new SolidBrush(Theme.Red))
+            {
+                e.Graphics.FillRectangle(bar, 0, 0, Width, Theme.S(3));
+            }
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                _autoCloseTimer.Stop();
+                _autoCloseTimer.Dispose();
+            }
+            base.Dispose(disposing);
+        }
+    }
+}

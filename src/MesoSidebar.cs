@@ -70,12 +70,24 @@ namespace PcActivityMonitor
         private bool _compactMode;
         private bool _hoveredToggle;
         private bool _pressedToggle;
+        private bool _hoveredUpdateBadge;
+        private bool _pressedUpdateBadge;
+        private string _availableUpdateVersion;
         private string _lastTipText;
 
         public event EventHandler<int> PageSelected;
         public event EventHandler<string> DeviceSelected;
         public event EventHandler PcSelected;
         public event EventHandler ToggleCompactRequested;
+        public event EventHandler UpdateBadgeClicked;
+
+        public void SetAvailableUpdateVersion(string version)
+        {
+            string next = string.IsNullOrEmpty(version) ? null : version.Trim();
+            if (_availableUpdateVersion == next) return;
+            _availableUpdateVersion = next;
+            Invalidate(new Rectangle(0, 0, Width, BrandHeight()));
+        }
 
         public MesoSidebar()
         {
@@ -744,6 +756,23 @@ namespace PcActivityMonitor
         private int DevicesHeaderY() { return NavStartY() + NavBlockHeight() + (_compactMode ? Theme.S(10) : Theme.S(14)); }
         private int FooterHeight() { return _compactMode ? Theme.S(64) : Theme.S(42); }
 
+        private Rectangle VersionBadgeRect()
+        {
+            if (_compactMode) return Rectangle.Empty;
+            int brandH = BrandHeight();
+            string label = !string.IsNullOrEmpty(_availableUpdateVersion)
+                ? ("↑ v" + _availableUpdateVersion)
+                : ("v" + Program.AppVersion);
+            int textW = TextRenderer.MeasureText(label, Theme.FontMonoMicro, new Size(int.MaxValue, int.MaxValue),
+                TextFormatFlags.NoPadding | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix).Width;
+            int w = Math.Max(Theme.S(42), textW + Theme.S(12));
+            int h = Theme.S(18);
+            int rightPad = Theme.S(10);
+            int x = Math.Max(Theme.S(102), Width - rightPad - w);
+            int y = (brandH - Theme.S(33)) / 2;
+            return new Rectangle(x, y, Math.Min(w, Math.Max(Theme.S(36), Width - x - rightPad)), h);
+        }
+
         private Rectangle ToggleButtonRect()
         {
             int btnW = Theme.S(26);
@@ -1166,6 +1195,12 @@ namespace PcActivityMonitor
                 Invalidate(StatusBarRect());
                 return;
             }
+            if (VersionBadgeRect().Contains(e.Location))
+            {
+                _pressedUpdateBadge = true;
+                Invalidate(new Rectangle(0, 0, Width, BrandHeight()));
+                return;
+            }
 
             Rectangle vp = DeviceListViewport();
             Rectangle track = _scroll.GetTrackBounds(vp);
@@ -1239,15 +1274,22 @@ namespace PcActivityMonitor
             bool nextPc = PcRowRect().Contains(e.Location);
             int nextDev = (_scroll.IsScrollable && track.Contains(e.Location)) ? -1 : HitDeviceIndex(e.Location);
             bool nextToggle = ToggleButtonRect().Contains(e.Location);
+            bool nextBadge = VersionBadgeRect().Contains(e.Location);
 
             bool navChanged = nextNav != _hoveredNav || nextPc != _hoveredPc;
             bool devChanged = nextDev != _hoveredDev;
             bool toggleChanged = nextToggle != _hoveredToggle;
+            bool badgeChanged = nextBadge != _hoveredUpdateBadge;
 
             if (_pressedToggle && !nextToggle)
             {
                 _pressedToggle = false;
                 toggleChanged = true;
+            }
+            if (_pressedUpdateBadge && !nextBadge)
+            {
+                _pressedUpdateBadge = false;
+                badgeChanged = true;
             }
             if (_pressedNav >= 0 && nextNav != _pressedNav)
             {
@@ -1286,9 +1328,20 @@ namespace PcActivityMonitor
                 _hoveredToggle = nextToggle;
                 Invalidate(StatusBarRect());
             }
+            if (badgeChanged)
+            {
+                _hoveredUpdateBadge = nextBadge;
+                Invalidate(new Rectangle(0, 0, Width, BrandHeight()));
+            }
 
             // Contextual tooltip in CompactMode (and for the collapse/expand button in both modes)
-            if (nextToggle)
+            if (nextBadge)
+            {
+                UpdateTip(!string.IsNullOrEmpty(_availableUpdateVersion)
+                    ? ("发现新版本 v" + _availableUpdateVersion + " — 点击查看公告并自动更新")
+                    : ("Kora v" + Program.AppVersion + " — 点击查看更新公告或检查更新"));
+            }
+            else if (nextToggle)
             {
                 UpdateTip(_compactMode ? "展开侧边栏 (Ctrl+B)" : "收起侧边栏 (Ctrl+B)");
             }
@@ -1329,9 +1382,9 @@ namespace PcActivityMonitor
                 UpdateTip(null);
             }
 
-            if (navChanged || devChanged || toggleChanged)
+            if (navChanged || devChanged || toggleChanged || badgeChanged)
             {
-                Cursor = (nextNav >= 0 || nextPc || nextDev >= 0 || nextToggle) ? Cursors.Hand : Cursors.Default;
+                Cursor = (nextNav >= 0 || nextPc || nextDev >= 0 || nextToggle || nextBadge) ? Cursors.Hand : Cursors.Default;
                 if (HasActiveMotion()) AnimationScheduler.Wake();
             }
             base.OnMouseMove(e);
@@ -1339,6 +1392,15 @@ namespace PcActivityMonitor
 
         protected override void OnMouseUp(MouseEventArgs e)
         {
+            if (_pressedUpdateBadge)
+            {
+                _pressedUpdateBadge = false;
+                Invalidate(new Rectangle(0, 0, Width, BrandHeight()));
+                if (e.Button == MouseButtons.Left && VersionBadgeRect().Contains(e.Location))
+                {
+                    if (UpdateBadgeClicked != null) UpdateBadgeClicked(this, EventArgs.Empty);
+                }
+            }
             if (_pressedToggle)
             {
                 _pressedToggle = false;
@@ -1378,7 +1440,14 @@ namespace PcActivityMonitor
             bool navChanged = _hoveredNav != -1 || _hoveredPc || _pressedNav >= 0 || _pressedPc;
             bool devChanged = _hoveredDev != -1 || _pressedDev >= 0;
             bool toggleChanged = _hoveredToggle || _pressedToggle;
+            bool badgeChanged = _hoveredUpdateBadge || _pressedUpdateBadge;
 
+            if (badgeChanged)
+            {
+                _hoveredUpdateBadge = false;
+                _pressedUpdateBadge = false;
+                Invalidate(new Rectangle(0, 0, Width, BrandHeight()));
+            }
             if (toggleChanged)
             {
                 _hoveredToggle = false;
@@ -1494,16 +1563,40 @@ namespace PcActivityMonitor
                     int padX = Theme.S(14);
                     BrandAsset.DrawLogo(g, new RectangleF(padX, markY, markS, markS), Theme.IsDark);
 
+                    Rectangle badgeRect = VersionBadgeRect();
                     int tx = padX + Theme.S(39);
-                    int tw = Math.Max(Theme.S(40), Width - tx - Theme.S(12));
+                    int tw = Math.Max(Theme.S(40), (badgeRect.IsEmpty ? (Width - Theme.S(12)) : (badgeRect.Left - Theme.S(6))) - tx);
+                    int subW = Math.Max(Theme.S(40), Width - tx - Theme.S(12));
                     int topTextY = (brandH - Theme.S(33)) / 2;
                     TextRenderer.DrawText(g, BrandAsset.AppName, Theme.FontSection,
                         new Rectangle(tx, topTextY, tw, Theme.S(18)),
                         Theme.TextPrimary,
                         TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix | TextFormatFlags.PreserveGraphicsClipping);
 
+                    if (!badgeRect.IsEmpty)
+                    {
+                        bool hasUpd = !string.IsNullOrEmpty(_availableUpdateVersion);
+                        string badgeLabel = hasUpd ? ("↑ v" + _availableUpdateVersion) : ("v" + Program.AppVersion);
+                        Color bFill = hasUpd
+                            ? (_hoveredUpdateBadge ? Theme.Accent : Theme.AccentFill)
+                            : (_hoveredUpdateBadge ? Theme.RaisedHover : Theme.Well);
+                        Color bBorder = hasUpd ? Theme.AccentBorder : Theme.Hairline;
+                        Color bInk = hasUpd
+                            ? (_hoveredUpdateBadge ? Color.White : Theme.Accent)
+                            : (_hoveredUpdateBadge ? Theme.TextPrimary : Theme.TextMuted);
+                        using (GraphicsPath bp = Theme.CreateRoundedRect(badgeRect, Theme.Sf(5f)))
+                        using (var bb = new SolidBrush(bFill))
+                        using (var bpen = new Pen(bBorder, 1f))
+                        {
+                            g.FillPath(bb, bp);
+                            g.DrawPath(bpen, bp);
+                        }
+                        TextRenderer.DrawText(g, badgeLabel, Theme.FontMonoMicro, badgeRect, bInk,
+                            TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix | TextFormatFlags.PreserveGraphicsClipping);
+                    }
+
                     TextRenderer.DrawText(g, BrandAsset.AppSubtitle, Theme.FontMicro,
-                        new Rectangle(tx, topTextY + Theme.S(18), tw, Theme.S(15)),
+                        new Rectangle(tx, topTextY + Theme.S(18), subW, Theme.S(15)),
                         Theme.TextMuted,
                         TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix | TextFormatFlags.PreserveGraphicsClipping);
                 }
@@ -1886,15 +1979,26 @@ namespace PcActivityMonitor
                             dIconInk, Theme.Sf(1.35f));
 
                         string spd = DeviceClassifier.ShortSpeed(port);
-                        Color spdInk = hasWarning ? Theme.Amber : Theme.TextMuted;
-                        int spdW = Theme.S(34);
+                        Color spdInk;
+                        if (port.IsBluetooth && port.BatteryPercent.HasValue)
+                        {
+                            int btPct = port.BatteryPercent.Value;
+                            spdInk = port.IsCharging
+                                ? Theme.Emerald
+                                : (btPct <= 10 ? Theme.Red : (btPct <= 20 ? Theme.Amber : Theme.Emerald));
+                        }
+                        else
+                        {
+                            spdInk = hasWarning ? Theme.Amber : Theme.TextMuted;
+                        }
+                        int spdW = port.IsBluetooth ? Theme.S(42) : Theme.S(34);
                         TextRenderer.DrawText(g, spd, Theme.FontMonoMicro,
                             new Rectangle(dRect.Right - spdW - Theme.S(6), dRect.Y, spdW, devRowH),
                             spdInk,
                             TextFormatFlags.Right | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix | TextFormatFlags.PreserveGraphicsClipping);
 
-                        TextRenderer.DrawText(g, port.Device ?? "USB 设备", selected ? Theme.FontBodyMedium : Theme.FontBody,
-                            new Rectangle(dRect.X + Theme.S(26), dRect.Y, Math.Max(Theme.S(36), dRect.Width - Theme.S(68)), devRowH),
+                        TextRenderer.DrawText(g, port.Device ?? (port.IsBluetooth ? "蓝牙外设" : "USB 设备"), selected ? Theme.FontBodyMedium : Theme.FontBody,
+                            new Rectangle(dRect.X + Theme.S(26), dRect.Y, Math.Max(Theme.S(36), dRect.Width - Theme.S(34) - spdW), devRowH),
                             (selected || hasWarning || hovered) ? Theme.TextPrimary : Theme.TextSecondary,
                             TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix | TextFormatFlags.PreserveGraphicsClipping);
                     }

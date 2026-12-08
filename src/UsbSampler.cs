@@ -24,10 +24,15 @@ namespace PcActivityMonitor
         public int CompanionPortNumber { get; set; }
         public bool HasWarning { get; set; }
         public string DiagnosticHint { get; set; }
+        public bool IsBluetooth { get; set; }
+        public int? BatteryPercent { get; set; }
+        public bool IsCharging { get; set; }
+        public string ConnectionType { get; set; }
         public string ShortPortTag
         {
             get
             {
+                if (IsBluetooth) return string.IsNullOrEmpty(ConnectionType) ? "蓝牙" : ConnectionType;
                 return HubIndex > 0
                     ? ("Hub #" + HubIndex + " / 端口 " + Number)
                     : (Number > 0 ? "端口 " + Number : "");

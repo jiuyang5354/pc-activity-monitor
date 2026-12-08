@@ -32,13 +32,17 @@ namespace PcActivityMonitor
         public static void Draw(Graphics g, Size canvasSize, Rectangle pillBounds, HudLiquidGlassRenderer glass,
             bool darkBackdrop, bool highContrast, double progress,
             float pointerX, float pointerY, float pointerAlpha,
-            double? cpu, double? memory, double downBps, double upBps, int? battery, bool charging, int usb,
-            bool paused, string awakeLabel, IList<double> cpuHistory,
+            MonitorTelemetryFrame frame, HudDisplayConfig displayConfig, AlertPolicy alertPolicy,
             Rectangle closeRect, bool hoverClose,
             Rectangle tweaksRect, bool hoverTweaks, bool tweaksOpen)
         {
             if (pillBounds.Width <= 0 || pillBounds.Height <= 0) return;
+            HudDisplayConfig cfg = displayConfig ?? HudDisplayConfig.CreateDefault();
             float p = (float)Math.Max(0, Math.Min(1, progress));
+            bool paused = frame != null && frame.Paused;
+            string awakeLabel = frame != null ? (frame.AwakeLabel ?? "") : "";
+            IList<double> cpuHistory = frame != null ? frame.CpuHistory : null;
+            double? cpu = frame != null ? frame.CpuPercent : (double?)null;
 
             g.SmoothingMode = SmoothingMode.AntiAlias;
             g.CompositingMode = CompositingMode.SourceOver;
@@ -68,6 +72,10 @@ namespace PcActivityMonitor
                 ? Color.Empty
                 : (darkBackdrop ? Color.FromArgb(152, 3, 7, 14) : Color.FromArgb(108, 255, 255, 255));
 
+            MetricReading hero = MonitorMetricCatalog.Evaluate(cfg.HudHeroMetric, frame, alertPolicy);
+            Color heroInk = highContrast ? ink : MonitorMetricCatalog.PickSeverityColor(hero.Severity, ink, darkBackdrop);
+            Color traceInk = highContrast ? ink : MonitorMetricCatalog.PickSeverityColor(hero.Severity, teal, darkBackdrop);
+
             GraphicsState state = g.Save();
             try
             {
@@ -85,28 +93,28 @@ namespace PcActivityMonitor
                     format.Trimming = StringTrimming.EllipsisCharacter;
 
                     float labelY = 6f + 2f * p;
-                    Label(g, "CPU", Theme.FontMicro, muted, halo, 18, labelY, 35, 14, format);
+                    Label(g, hero.ShortLabel, Theme.FontMicro, muted, halo, 18, labelY, 44, 14, format);
                     float numberY = 17f + 4f * p;
-                    string percentage = Percent(cpu);
+                    string heroText = hero.CompactValueText;
                     if (p <= 0f || p >= 1f)
-                        Label(g, percentage, p <= 0f ? Theme.FontMonoDisk : Theme.FontMonoHero,
-                            ink, halo, 17, numberY, 70, 22 + 7 * p, format);
+                        Label(g, heroText, p <= 0f ? Theme.FontMonoDisk : Theme.FontMonoHero,
+                            heroInk, halo, 17, numberY, 72, 22 + 7 * p, format);
                     else
                     {
                         float fontSize = Theme.FontMonoDisk.Size + (Theme.FontMonoHero.Size - Theme.FontMonoDisk.Size) * p;
-                        Label(g, percentage, GetMorphHeroFont(fontSize), ink, halo, 17, numberY, 70, 22 + 7 * p, format);
+                        Label(g, heroText, GetMorphHeroFont(fontSize), heroInk, halo, 17, numberY, 72, 22 + 7 * p, format);
                     }
                     if (paused)
                     {
                         using (var brush = new SolidBrush(pauseInk))
                         {
-                            g.FillRectangle(brush, Rect(42, labelY + 4, 2, 6));
-                            g.FillRectangle(brush, Rect(46, labelY + 4, 2, 6));
+                            g.FillRectangle(brush, Rect(48, labelY + 4, 2, 6));
+                            g.FillRectangle(brush, Rect(52, labelY + 4, 2, 6));
                         }
                         Label(g, "已暂停", Theme.FontMicro, Fade(pauseInk, Reveal(p, .5f, .9f)),
-                            Fade(halo, Reveal(p, .5f, .9f)), 52, labelY, 42, 14, format);
+                            Fade(halo, Reveal(p, .5f, .9f)), 58, labelY, 42, 14, format);
                     }
-                    DrawTrace(g, Rect(80 + p * 4, 13 + p * 12, 74 + p * 18, 20 + p * 2), teal, halo, darkBackdrop, highContrast, cpuHistory, cpu);
+                    DrawTrace(g, Rect(82 + p * 4, 13 + p * 12, 72 + p * 18, 20 + p * 2), traceInk, halo, darkBackdrop, highContrast, cpuHistory, cpu);
 
                     bool awake = !string.IsNullOrEmpty(awakeLabel);
                     if (awake && p < .45f)
@@ -130,18 +138,28 @@ namespace PcActivityMonitor
                         Color detailLabel = Fade(muted, details);
                         Color detailHalo = Fade(halo, details);
                         float drift = 5 * (1 - p);
-                        Label(g, "内存", Theme.FontMicro, detailLabel, detailHalo, 184, 8 + drift, 62, 14, format);
-                        Label(g, Percent(memory), Theme.FontMonoDisk, detailInk, detailHalo, 183, 23 + drift, 66, 26, format);
+
+                        MetricReading sec = MonitorMetricCatalog.Evaluate(cfg.HudSecondaryMetric, frame, alertPolicy);
+                        Color secColor = highContrast ? detailInk : Fade(MonitorMetricCatalog.PickSeverityColor(sec.Severity, ink, darkBackdrop), details);
+                        Label(g, sec.Label, Theme.FontMicro, detailLabel, detailHalo, 184, 8 + drift, 66, 14, format);
+                        Label(g, sec.CompactValueText, Theme.FontMonoDisk, secColor, detailHalo, 183, 23 + drift, 68, 26, format);
                         if (awake)
                         {
-                            Label(g, "唤醒", Theme.FontMicro, detailLabel, detailHalo, 250, 8 + drift, 36, 14, format);
-                            Label(g, awakeLabel, Theme.FontBodyMedium, detailInk, detailHalo, 250, 23 + drift, 66, 26, format);
+                            Label(g, "唤醒", Theme.FontMicro, detailLabel, detailHalo, 252, 8 + drift, 36, 14, format);
+                            Label(g, awakeLabel, Theme.FontBodyMedium, detailInk, detailHalo, 252, 23 + drift, 64, 26, format);
                         }
-                        Metric(g, "下载", Rate(downBps), 18, 86, drift, detailLabel, detailInk, detailHalo, format);
-                        Metric(g, "上传", Rate(upBps), 105, 81, drift, detailLabel, detailInk, detailHalo, format);
-                        Metric(g, "USB", usb.ToString(CultureInfo.InvariantCulture), 189, 68, drift, detailLabel, detailInk, detailHalo, format);
-                        Metric(g, charging && battery.HasValue ? "电量 | 充电" : "电量",
-                            Percent(battery), 263, 76, drift, detailLabel, detailInk, detailHalo, format);
+
+                        int[] slotX = new int[] { 18, 104, 188, 264 };
+                        int[] slotW = new int[] { 84, 80, 72, 74 };
+                        for (int i = 0; i < 4; i++)
+                        {
+                            MonitorMetricId mid = (cfg.HudDetailMetrics != null && i < cfg.HudDetailMetrics.Length)
+                                ? cfg.HudDetailMetrics[i]
+                                : MonitorMetricId.NetDown;
+                            MetricReading rd = MonitorMetricCatalog.Evaluate(mid, frame, alertPolicy);
+                            Color mColor = highContrast ? detailInk : Fade(MonitorMetricCatalog.PickSeverityColor(rd.Severity, ink, darkBackdrop), details);
+                            Metric(g, rd.Label, rd.ValueText, slotX[i], slotW[i], drift, detailLabel, mColor, detailHalo, format);
+                        }
                     }
                     if (!tweaksRect.IsEmpty && p > .85f)
                     {

@@ -6,7 +6,7 @@
 
 ### 方式一：免编译即开（推荐）
 
-前往 [GitHub Releases](https://github.com/jiuyang5354/pc-activity-monitor/releases) 下载最新 `Kora-v3.0.1-win-x64.zip`，解压后双击 `Kora.exe` 即可运行：
+前往 [GitHub Releases](https://github.com/jiuyang5354/pc-activity-monitor/releases) 下载最新 `Kora-v3.1.0-win-x64.zip`，解压后双击 `Kora.exe` 即可运行：
 
 - 保持 `Kora.exe`、`KoraLiquidGlassNative.dll` 与 `Shaders.hlsl` 位于同一目录，即可启用原生 GPU 实时桌面折射与液态融合动效；
 - 若仅单独拷贝 `Kora.exe` 运行，程序会自动无缝回退至内置 CPU 渲染层，所有监控功能均可正常使用。
@@ -27,15 +27,21 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\build.ps1
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-NativeTextBitmap.ps1
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-SpatialOverviewLayout.ps1
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-SensorsAndAlerts.ps1
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-TaskbarBarLayout.ps1
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-AutoUpdater.ps1
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-BluetoothAndHomeUpgrade.ps1
 ```
 
 ## 核心功能
 
 | 模块 | 说明 |
 | --- | --- |
-| 原生液态玻璃悬浮岛与 Dock（v3.0） | 按 `Ctrl+H` 呼出桌面迷你悬浮岛（Mini HUD）与伴生 Dock。基于 **DXGI Desktop Duplication + DirectX 11 + DirectComposition** 硬件合成器时钟（VSync 原生高刷锁相，静止时零 GPU 重绘），实现 Snell 边缘折射、RGB 色散、17-tap 磨砂、异步 HDR/SDR 背景亮度探针自适应极性、二阶弹簧拖拽、水滴滑块与靠近 Dock 时的 `smin` 有机液态融合，支持光学预设切换与参数微调（Tweaks）。 |
-| 首页（Meso 空间硬件总览） | 以本机工作站为中心展示已连接 USB 外设连线拓扑（标注 `Hub #N / 端口 M`、协商速率与 Type-C 标识），集成实时网络上下行吞吐、CPU 柱状图、磁盘读写双曲线、CPU / 内存 / USB 环形仪表、活跃进程与最近活动，支持右侧滑出详情抽屉与窄屏自适应布局。 |
-| 硬件与电源（This PC 视图） | 集中呈现电池健康度、充放电实时功率与自然语言电源状态解读、全部分区与可移动存储卷容量（支持一键在资源管理器中打开）、已连接显示器分辨率与刷新率，以及物理网卡实时吞吐与运行时间。 |
+| 桌面监控：任务栏监控条 & 液态玻璃悬浮岛（v3.1） | 支持「**仅任务栏监控条（低侵入沉浸模式）**」「**仅液态玻璃悬浮岛**」「**双开**」与「**关闭**」四种模式。任务栏条自动贴附 Win10/11 托盘左侧、自适应深浅任务栏主题、全屏自动隐藏并支持 `Shift+拖动` 微调；迷你悬浮岛（`Ctrl+H`）基于 **DXGI + DX11 + DirectComposition** 实现 Snell 折射、RGB 色散、17-tap 磨砂与 Dock `smin` 有机融合。两者均支持自由配置显示指标槽位（CPU/GPU/频率/温度/功耗/显存/内存/网速/硬盘温度/本机及蓝牙外设电量）。 |
+| 首页（核心硬件 × 外设拓扑双核心） | 顶部 4 格硬件 KPI 实时监测 **CPU（频率/温度）**、**GPU（负载/温度/功耗/显存）**、**内存** 与 **网络吞吐**，超阈值自动变色；下方空间拓扑以本机工作站为中心同时汇聚 **USB 有线外设**（`Hub #N / 端口 M`、协商速率与 Type-C）与 **蓝牙无线外设**（零驱动读取原生电量胶囊与充电状态），并集成 CPU/磁盘曲线、环形仪表、活跃进程与最近活动，支持右侧详情抽屉。 |
+| 零驱动硬件传感器与阈值预警 | 纯用户态读取 CPU 实时频率、NVIDIA GPU 温度/功耗/频率/显存/风扇（动态 `nvml.dll`）、磁盘温度与蓝牙外设电量，并支持自动零驱动桥接 `HWiNFO` 共享内存；自定义各指标预警/严重阈值，超预警自动变色（琥珀/红），连续 3 次超严重阈值弹出可关闭/静音的预警卡片。 |
+| 自动更新与更新公告 | 启动后台静默检查 GitHub Releases 新版本，支持查看完整更新公告、SHA-256 校验安全下载并自动解压替换重启；点击侧栏版本号徽章可随时回看更新公告或手动检查更新。 |
+| 硬件与电源（This PC 视图） | 集中呈现电池健康度、充放电实时功率与自然语言电源状态解读、CPU/GPU/磁盘/风扇实时传感器徽章、全部分区与可移动存储卷容量（支持一键在资源管理器中打开）、已连接显示器分辨率与刷新率，以及物理网卡实时吞吐与运行时间。 |
 | USB 拓扑与取证诊断 | 枚举 USB 集线器与端口状态，识别 USB 协议版本（`bcdUSB`）、制造商与真实产品名称（消歧通用 `USB Composite Device`），支持 Type-C 接口与伴生端口识别；自动检测 **USB 3.x 降速至 480M/12M** 与 **2.4GHz 无线接收器与 SuperSpeed (5G/10G+) 共用集线器干扰** 并给出中文排障建议；内置本地外设连接记忆（`%LOCALAPPDATA%\PcActivityMonitor\device_profiles.tsv`），在详情面板展示历史连接次数、累计在线时长与历史最高速率。 |
 | 后台进程与实时遥测 | 实时采集整机 CPU、内存、物理磁盘读写吞吐、用户态 GPU 占用（可用时）与电池电量/充电状态；列出进程 CPU、工作集内存、I/O 读写速率、程序映像路径及 TCP / UDP 活跃端点，支持实时搜索、表头排序及详情面板一键「打开所在目录」。 |
 | 剪贴板历史（纯内存隐私模式） | 通过原生 `WM_CLIPBOARDUPDATE` 监听文本复制事件，自动分类为链接 / 路径 / 代码 / 文本，支持按分类筛选、关键词搜索、暂停记录、重新复制、置顶与删除。所有内容仅驻留本地内存，不落盘，退出应用自动清空。 |
@@ -85,7 +91,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-SpatialOver
 - `src/` — Kora C# 主程序源码（WinForms + Native Win32 / UIA3 / P/Invoke 桥接层）
 - `native/KoraLiquidGlass/` — 原生 C++17 / DirectX 11 / DirectComposition 液态玻璃与 `smin` 融合引擎（`KoraLiquidGlassNative.cpp`、`Shaders.hlsl`）
 - `assets/` — 应用多尺寸图标与 Windows 清单资源（`kora.ico`、`Kora.manifest`）
-- `tests/` — 自动化测试脚本（`Test-NativeTextBitmap.ps1`、`Test-SpatialOverviewLayout.ps1`）
+- `tests/` — 自动化测试脚本（`Test-NativeTextBitmap.ps1`、`Test-SpatialOverviewLayout.ps1`、`Test-SensorsAndAlerts.ps1`、`Test-TaskbarBarLayout.ps1`、`Test-AutoUpdater.ps1`、`Test-BluetoothAndHomeUpgrade.ps1`）
 - `液态玻璃融合交互Demo_2026-12-01/` — WebGL2 液态玻璃光学与水滴融合参考原型
 
 ## 采样与局限说明

@@ -108,17 +108,28 @@ namespace PcActivityMonitor
         private string _pcStatsLine2 = "";
 
         private double[] _cpuHistArr = new double[0];
+        private double[] _gpuHistArr = new double[0];
         private double[] _memHistArr = new double[0];
         private double[] _netDownHistArr = new double[0];
 
+        private HardwareSensorSnapshot _sensors;
+        private AlertPolicy _alertPolicy;
         private int _totalPorts;
+        private int _connectedUsbCount;
+        private int _connectedBtCount;
         private int _processCount;
         private int _tcpCount;
         private int _udpCount;
         private int _networkTables;
         private double? _cpuPercent;
+        private double? _cpuFreqGhz;
+        private double? _cpuTempC;
         private double? _memPercent;
         private double? _gpuPercent;
+        private double? _gpuTempC;
+        private double? _gpuPowerW;
+        private double? _gpuVramPct;
+        private double? _diskTempC;
         private double _netDownBps;
         private double _netUpBps;
         private int? _batteryPercent;
@@ -302,23 +313,57 @@ namespace PcActivityMonitor
             double netDownBps = 0.0,
             double netUpBps = 0.0,
             double[] memArr = null,
-            double[] netDownArr = null)
+            double[] netDownArr = null,
+            HardwareSensorSnapshot sensors = null,
+            BluetoothSnapshot bluetooth = null,
+            AlertPolicy alertPolicy = null,
+            double[] gpuArr = null)
         {
             _netDownBps = (netDownBps > 0.0 && !double.IsNaN(netDownBps) && !double.IsInfinity(netDownBps)) ? netDownBps : 0.0;
             _netUpBps = (netUpBps > 0.0 && !double.IsNaN(netUpBps) && !double.IsInfinity(netUpBps)) ? netUpBps : 0.0;
             _cpuHistArr = cpuArr ?? new double[0];
+            _gpuHistArr = gpuArr ?? new double[0];
             _memHistArr = memArr ?? new double[0];
             _netDownHistArr = netDownArr ?? new double[0];
+            _sensors = sensors;
+            _alertPolicy = alertPolicy;
 
             _connectedPorts.Clear();
+            _connectedUsbCount = 0;
+            _connectedBtCount = 0;
             if (usb != null && usb.Ports != null)
             {
                 _totalPorts = usb.Ports.Count;
                 for (int i = 0; i < usb.Ports.Count; i++)
                 {
-                    if (usb.Ports[i] != null && usb.Ports[i].Connected) _connectedPorts.Add(usb.Ports[i]);
+                    if (usb.Ports[i] != null && usb.Ports[i].Connected)
+                    {
+                        _connectedPorts.Add(usb.Ports[i]);
+                        _connectedUsbCount++;
+                    }
                 }
-                // Prioritize peripheral devices (storage, input, audio, camera, wireless) before generic hubs
+            }
+            else
+            {
+                _totalPorts = 0;
+            }
+
+            if (bluetooth != null && bluetooth.Devices != null)
+            {
+                for (int i = 0; i < bluetooth.Devices.Count; i++)
+                {
+                    BluetoothPeripheralInfo bt = bluetooth.Devices[i];
+                    if (bt != null && bt.IsConnected)
+                    {
+                        _connectedPorts.Add(bt.ToDisplayPort());
+                        _connectedBtCount++;
+                    }
+                }
+            }
+
+            // Prioritize wireless battery peripherals & user devices before generic hubs
+            if (_connectedPorts.Count > 1)
+            {
                 _connectedPorts.Sort(delegate(UsbPort a, UsbPort b)
                 {
                     int rankA = DevicePriority(a);
@@ -327,10 +372,6 @@ namespace PcActivityMonitor
                     if (cmp != 0) return cmp;
                     return string.Compare(a.Device, b.Device, StringComparison.CurrentCultureIgnoreCase);
                 });
-            }
-            else
-            {
-                _totalPorts = 0;
             }
 
             double[] safeCpuArr = cpuArr ?? new double[0];
@@ -410,9 +451,20 @@ namespace PcActivityMonitor
                 for (int i = 0; i < limit; i++) _recentEvents.Add(recentEvents[i]);
             }
 
+            _cpuFreqGhz = _sensors != null ? _sensors.CpuFreqGhz : (double?)null;
+            _cpuTempC = _sensors != null ? _sensors.CpuTempC : (double?)null;
+            _gpuTempC = _sensors != null ? _sensors.GpuTempC : (double?)null;
+            _gpuPowerW = _sensors != null ? _sensors.GpuPowerWatts : (double?)null;
+            _gpuVramPct = _sensors != null ? _sensors.GpuVramPercent : (double?)null;
+            _diskTempC = _sensors != null ? _sensors.DiskTempC : (double?)null;
+            if (_sensors != null && _sensors.GpuUsagePercent.HasValue)
+            {
+                _gpuPercent = _sensors.GpuUsagePercent;
+            }
+
             float targetCpu = _cpuPercent.HasValue ? (float)Math.Max(0.0, Math.Min(1.0, _cpuPercent.Value / 100.0)) : 0f;
             float targetMem = _memPercent.HasValue ? (float)Math.Max(0.0, Math.Min(1.0, _memPercent.Value / 100.0)) : 0f;
-            float targetUsb = _totalPorts > 0 ? Math.Max(0f, Math.Min(1f, _connectedPorts.Count / (float)_totalPorts)) : 0f;
+            float targetUsb = _totalPorts > 0 ? Math.Max(0f, Math.Min(1f, _connectedUsbCount / (float)_totalPorts)) : (_connectedPorts.Count > 0 ? 1f : 0f);
 
             bool ringsNeedWake = Math.Abs(_cpuRing.Target - targetCpu) > 0.001f
                 || Math.Abs(_memRing.Target - targetMem) > 0.001f
@@ -422,9 +474,12 @@ namespace PcActivityMonitor
             _memRing.Target = targetMem;
             _usbRing.Target = targetUsb;
 
+            string gpuMainVal = _gpuPercent.HasValue
+                ? FormatPercent(_gpuPercent)
+                : (_gpuTempC.HasValue ? (_gpuTempC.Value.ToString("0") + "°C") : "—");
             _kpiRollers[0].SetValue(FormatPercent(_cpuPercent), 0);
-            _kpiRollers[1].SetValue(FormatPercent(_memPercent), 0);
-            _kpiRollers[2].SetValue(_connectedPorts.Count.ToString() + " / " + _totalPorts.ToString(), 0);
+            _kpiRollers[1].SetValue(gpuMainVal, 0);
+            _kpiRollers[2].SetValue(FormatPercent(_memPercent), 0);
             _kpiRollers[3].SetValue("↓ " + FormatShortRate(_netDownBps), 0);
 
             if (ringsNeedWake)
@@ -534,8 +589,12 @@ namespace PcActivityMonitor
 
         private static int DevicePriority(UsbPort port)
         {
+            if (port != null && port.IsBluetooth)
+            {
+                return port.BatteryPercent.HasValue ? 0 : 2;
+            }
             IconKind kind = DeviceClassifier.Classify(port);
-            if (kind == IconKind.Storage) return 0;
+            if (kind == IconKind.Storage) return 1;
             if (kind == IconKind.Mouse || kind == IconKind.Keyboard) return 1;
             if (kind == IconKind.Audio || kind == IconKind.Camera) return 2;
             if (kind == IconKind.Wireless) return 3;
@@ -738,16 +797,39 @@ namespace PcActivityMonitor
 
         private void BuildWorkstationCaptionLines(int maxCaptionW, out string line1, out string line2)
         {
-            string baseStats = "CPU " + FormatPercent(_cpuPercent) + " | 内存 " + FormatPercent(_memPercent);
-            string gpuPart = _gpuPercent.HasValue ? (" | GPU " + FormatPercent(_gpuPercent)) : "";
+            string cpuPart = _cpuFreqGhz.HasValue
+                ? ("CPU " + _cpuFreqGhz.Value.ToString("0.0") + "G" + (_cpuTempC.HasValue ? (" " + _cpuTempC.Value.ToString("0") + "°C") : ""))
+                : ("CPU " + FormatPercent(_cpuPercent));
+            string gpuPart = "";
+            if (_gpuTempC.HasValue || _gpuPowerW.HasValue)
+            {
+                gpuPart = "GPU "
+                    + (_gpuTempC.HasValue ? (_gpuTempC.Value.ToString("0") + "°C") : FormatPercent(_gpuPercent))
+                    + (_gpuPowerW.HasValue ? (" " + _gpuPowerW.Value.ToString("0") + "W") : "");
+            }
+            else if (_gpuPercent.HasValue)
+            {
+                gpuPart = "GPU " + FormatPercent(_gpuPercent);
+            }
+            string diskPart = _diskTempC.HasValue ? ("SSD " + _diskTempC.Value.ToString("0") + "°C") : "";
             string batPart = (_hasBattery && _batteryPercent.HasValue)
-                ? (" | 电量 " + _batteryPercent.Value + "%")
+                ? ("电量 " + _batteryPercent.Value + "%" + (_batteryCharging ? " ⚡" : ""))
                 : "";
+            string memPart = "内存 " + FormatPercent(_memPercent);
 
             int safeW = Math.Max(Theme.S(120), maxCaptionW);
             TextFormatFlags measureFlags = TextFormatFlags.NoPadding | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix;
 
-            string full = baseStats + gpuPart + batPart;
+            string primary = string.IsNullOrEmpty(gpuPart) ? (cpuPart + " | " + memPart) : (cpuPart + " | " + gpuPart);
+            string secondary = "";
+            if (!string.IsNullOrEmpty(diskPart) && !string.IsNullOrEmpty(batPart))
+                secondary = diskPart + " | " + batPart;
+            else if (!string.IsNullOrEmpty(diskPart))
+                secondary = diskPart;
+            else if (!string.IsNullOrEmpty(batPart))
+                secondary = batPart;
+
+            string full = string.IsNullOrEmpty(secondary) ? primary : (primary + " | " + secondary);
             if (TextRenderer.MeasureText(full, Theme.FontMonoMicro, new Size(int.MaxValue, int.MaxValue), measureFlags).Width <= safeW)
             {
                 line1 = full;
@@ -755,38 +837,23 @@ namespace PcActivityMonitor
                 return;
             }
 
-            string withGpu = baseStats + gpuPart;
-            if (!string.IsNullOrEmpty(gpuPart) &&
-                TextRenderer.MeasureText(withGpu, Theme.FontMonoMicro, new Size(int.MaxValue, int.MaxValue), measureFlags).Width <= safeW)
+            if (TextRenderer.MeasureText(primary, Theme.FontMonoMicro, new Size(int.MaxValue, int.MaxValue), measureFlags).Width <= safeW)
             {
-                line1 = withGpu;
-                if (!string.IsNullOrEmpty(batPart))
+                line1 = primary;
+                if (!string.IsNullOrEmpty(secondary) &&
+                    TextRenderer.MeasureText(secondary, Theme.FontMonoMicro, new Size(int.MaxValue, int.MaxValue), measureFlags).Width <= safeW)
                 {
-                    string batOnly = "电量 " + _batteryPercent.Value + "%" + (_batteryCharging ? " (充电)" : "");
-                    line2 = TextRenderer.MeasureText(batOnly, Theme.FontMonoMicro, new Size(int.MaxValue, int.MaxValue), measureFlags).Width <= safeW
-                        ? batOnly
-                        : ("电量 " + _batteryPercent.Value + "%");
+                    line2 = secondary;
                 }
                 else
                 {
-                    line2 = "";
+                    line2 = !string.IsNullOrEmpty(batPart) ? batPart : diskPart;
                 }
                 return;
             }
 
-            line1 = baseStats;
-            string extra = "";
-            if (_gpuPercent.HasValue) extra = "GPU " + FormatPercent(_gpuPercent);
-            if (_hasBattery && _batteryPercent.HasValue)
-            {
-                string bat = "电量 " + _batteryPercent.Value + "%";
-                string combined = string.IsNullOrEmpty(extra) ? bat : (extra + " | " + bat);
-                if (TextRenderer.MeasureText(combined, Theme.FontMonoMicro, new Size(int.MaxValue, int.MaxValue), measureFlags).Width <= safeW)
-                    extra = combined;
-                else if (string.IsNullOrEmpty(extra))
-                    extra = bat;
-            }
-            line2 = extra;
+            line1 = cpuPart;
+            line2 = !string.IsNullOrEmpty(gpuPart) ? gpuPart : (!string.IsNullOrEmpty(batPart) ? batPart : memPart);
         }
 
         private void LayoutStage()
@@ -1546,8 +1613,7 @@ namespace PcActivityMonitor
                     _pulses.Spawn(e.X, e.Y, Math.Max(_kpiCells[i].Width, _kpiCells[i].Height) * 0.72f, Theme.Accent, 0.50f);
                     _gridBeam.TriggerBurst(0.95f);
                     if (i == 0 && OpenProcessesRequested != null) OpenProcessesRequested(this, EventArgs.Empty);
-                    else if ((i == 1 || i == 3) && OpenHardwareRequested != null) OpenHardwareRequested(this, EventArgs.Empty);
-                    else if (i == 2 && OpenUsbRequested != null) OpenUsbRequested(this, EventArgs.Empty);
+                    else if ((i == 1 || i == 2 || i == 3) && OpenHardwareRequested != null) OpenHardwareRequested(this, EventArgs.Empty);
                     return;
                 }
             }
@@ -2003,11 +2069,39 @@ namespace PcActivityMonitor
             return cell;
         }
 
+        private MetricSeverity KpiSeverity(int i)
+        {
+            if (_alertPolicy == null || !_alertPolicy.ColorHighlightEnabled) return MetricSeverity.Normal;
+            if (i == 0)
+            {
+                MetricSeverity s1 = _alertPolicy.EvaluateSeverity(MonitorMetricId.CpuUsage, _cpuPercent);
+                MetricSeverity s2 = _alertPolicy.EvaluateSeverity(MonitorMetricId.CpuTemp, _cpuTempC);
+                return s1 >= s2 ? s1 : s2;
+            }
+            if (i == 1)
+            {
+                MetricSeverity s1 = _alertPolicy.EvaluateSeverity(MonitorMetricId.GpuTemp, _gpuTempC);
+                MetricSeverity s2 = _alertPolicy.EvaluateSeverity(MonitorMetricId.GpuUsage, _gpuPercent);
+                MetricSeverity s3 = _alertPolicy.EvaluateSeverity(MonitorMetricId.GpuVram, _gpuVramPct);
+                MetricSeverity m = s1 >= s2 ? s1 : s2;
+                return m >= s3 ? m : s3;
+            }
+            if (i == 2)
+            {
+                return _alertPolicy.EvaluateSeverity(MonitorMetricId.MemUsage, _memPercent);
+            }
+            return MetricSeverity.Normal;
+        }
+
         private Color KpiAccent(int i)
         {
+            MetricSeverity sev = KpiSeverity(i);
+            if (sev == MetricSeverity.Critical) return Theme.Red;
+            if (sev == MetricSeverity.Warning) return Theme.Amber;
             if (i == 0 && _cpuPercent.HasValue) return Theme.PickThresholdColor(_cpuPercent.Value);
-            if (i == 1 && _memPercent.HasValue) return Theme.PickThresholdColor(_memPercent.Value);
-            return i == 2 ? Theme.Emerald : Theme.Accent;
+            if (i == 1) return _gpuPercent.HasValue ? Theme.PickThresholdColor(_gpuPercent.Value) : Theme.Emerald;
+            if (i == 2 && _memPercent.HasValue) return Theme.PickThresholdColor(_memPercent.Value);
+            return Theme.Accent;
         }
 
         private void DrawKpiStrip(Graphics g)
@@ -2052,7 +2146,10 @@ namespace PcActivityMonitor
                 var valRect = new RectangleF(cell.X + padX, valTop, valW, valH);
                 string rollText = string.IsNullOrEmpty(_kpiRollers[i].CurrentText) ? "—" : _kpiRollers[i].CurrentText;
                 Font kpiFont = Theme.PickFittedMonoHeadlineFont(g, rollText, valRect.Width, true);
-                _kpiRollers[i].Draw(g, valRect, kpiFont, Theme.TextPrimary, ContentAlignment.MiddleLeft);
+                MetricSeverity cellSev = KpiSeverity(i);
+                Color valInk = cellSev == MetricSeverity.Critical ? Theme.Red
+                    : (cellSev == MetricSeverity.Warning ? Theme.Amber : Theme.TextPrimary);
+                _kpiRollers[i].Draw(g, valRect, kpiFont, valInk, ContentAlignment.MiddleLeft);
 
                 if (showSpark)
                 {
@@ -2063,11 +2160,19 @@ namespace PcActivityMonitor
                     }
                     else if (i == 1)
                     {
-                        LatticeChrome.DrawMicroSpikeSparkline(g, sparkRect, _memHistArr, 100.0, KpiAccent(1), (pulsePhase + 0.25f) % 1f);
+                        if (_gpuHistArr != null && _gpuHistArr.Length >= 2)
+                        {
+                            LatticeChrome.DrawMicroSpikeSparkline(g, sparkRect, _gpuHistArr, 100.0, KpiAccent(1), (pulsePhase + 0.18f) % 1f);
+                        }
+                        else
+                        {
+                            int gpuPctInt = (int)Math.Round(_gpuPercent ?? (_gpuTempC ?? 0.0));
+                            DrawSegmentedUsbBar(g, sparkRect, Math.Max(0, Math.Min(100, gpuPctInt)), 100, KpiAccent(1), (pulsePhase + 0.18f) % 1f);
+                        }
                     }
                     else if (i == 2)
                     {
-                        DrawSegmentedUsbBar(g, sparkRect, _connectedPorts.Count, Math.Max(1, _totalPorts), KpiAccent(2), pulsePhase);
+                        LatticeChrome.DrawMicroSpikeSparkline(g, sparkRect, _memHistArr, 100.0, KpiAccent(2), (pulsePhase + 0.35f) % 1f);
                     }
                     else
                     {
@@ -2127,21 +2232,41 @@ namespace PcActivityMonitor
                 }
             }
 
-            // Compute subtle trend delta texts
-            string cpuTag = ComputeTrendTag(_cpuHistArr, "%");
+            // Hardware-first KPI tags with real-time frequency / thermal / power telemetry
+            string cpuTag;
+            if (_cpuFreqGhz.HasValue && _cpuTempC.HasValue)
+                cpuTag = _cpuFreqGhz.Value.ToString("0.0") + "G · " + _cpuTempC.Value.ToString("0") + "°C";
+            else if (_cpuFreqGhz.HasValue)
+                cpuTag = _cpuFreqGhz.Value.ToString("0.00") + " GHz";
+            else if (_cpuTempC.HasValue)
+                cpuTag = _cpuTempC.Value.ToString("0") + "°C";
+            else
+                cpuTag = ComputeTrendTag(_cpuHistArr, "%");
+
+            string gpuTag;
+            if (_gpuTempC.HasValue && _gpuPowerW.HasValue)
+                gpuTag = _gpuTempC.Value.ToString("0") + "°C · " + _gpuPowerW.Value.ToString("0") + "W";
+            else if (_gpuTempC.HasValue)
+                gpuTag = _gpuTempC.Value.ToString("0") + "°C";
+            else if (_gpuVramPct.HasValue)
+                gpuTag = "VRAM " + _gpuVramPct.Value.ToString("0") + "%";
+            else if (_gpuPowerW.HasValue)
+                gpuTag = _gpuPowerW.Value.ToString("0") + "W";
+            else
+                gpuTag = "实时采样";
+
             string memTag = string.IsNullOrEmpty(_memSummary) ? "物理内存" : _memSummary;
-            string usbTag = _connectedPorts.Count > 0 ? "实时在线" : "待接入";
             string netTag = "↑ " + FormatShortRate(_netUpBps);
 
-            string[] titles = new string[] { "CPU 负载", "内存占用", "在线设备", "网络吞吐" };
-            IconKind[] icons = new IconKind[] { IconKind.Cpu, IconKind.Memory, IconKind.Usb, IconKind.Network };
-            string[] tags = new string[] { cpuTag, memTag, usbTag, netTag };
+            string[] titles = new string[] { "CPU 负载", "GPU 状态", "内存占用", "网络吞吐" };
+            IconKind[] icons = new IconKind[] { IconKind.Cpu, IconKind.Display, IconKind.Memory, IconKind.Network };
+            string[] tags = new string[] { cpuTag, gpuTag, memTag, netTag };
             Color[] accents = new Color[]
             {
-                _cpuPercent.HasValue ? Theme.PickThresholdColor(_cpuPercent.Value) : Theme.Accent,
-                _memPercent.HasValue ? Theme.PickThresholdColor(_memPercent.Value) : Theme.Accent,
-                Theme.Emerald,
-                Theme.Accent
+                KpiAccent(0),
+                KpiAccent(1),
+                KpiAccent(2),
+                KpiAccent(3)
             };
 
             for (int i = 0; i < 4; i++)
@@ -2149,6 +2274,7 @@ namespace PcActivityMonitor
                 Rectangle cell = LocalCell(i, box);
                 if (cell.Width < 36 || cell.Height < 24) continue;
                 bool hovered = _hoveredKpi == i;
+                MetricSeverity sev = KpiSeverity(i);
 
                 if (hovered)
                 {
@@ -2156,7 +2282,17 @@ namespace PcActivityMonitor
                     {
                         g.FillRectangle(hb, cell.X + 1, cell.Y + 1, Math.Max(1, cell.Width - 2), Math.Max(1, cell.Height - 2));
                     }
-                    // Crisp top cobalt accent bar on hovered KPI cell
+                }
+                else if (sev != MetricSeverity.Normal)
+                {
+                    Color tint = sev == MetricSeverity.Critical ? Theme.Red : Theme.Amber;
+                    using (var ab = new SolidBrush(Theme.WithAlpha(tint, Theme.IsDark ? 24 : 18)))
+                    {
+                        g.FillRectangle(ab, cell.X + 1, cell.Y + 1, Math.Max(1, cell.Width - 2), Math.Max(1, cell.Height - 2));
+                    }
+                }
+                if (hovered || sev != MetricSeverity.Normal)
+                {
                     using (var topPen = new Pen(accents[i], Theme.Sf(1.8f)))
                     {
                         g.DrawLine(topPen, cell.X + Theme.S(6), cell.Y + 1, cell.Right - Theme.S(6), cell.Y + 1);
@@ -2167,7 +2303,7 @@ namespace PcActivityMonitor
                 int topY = cell.Y + Theme.S(9);
                 float iconS = Theme.Sf(12.5f);
                 Icons.Draw(g, icons[i], new RectangleF(cell.X + padX, topY + Theme.Sf(1.5f), iconS, iconS),
-                    hovered ? accents[i] : Theme.TextMuted, Theme.Sf(1.35f));
+                    (hovered || sev != MetricSeverity.Normal) ? accents[i] : Theme.TextMuted, Theme.Sf(1.35f));
 
                 int tagMaxW = Math.Max(Theme.S(36), cell.Width / 2 - padX);
                 TextRenderer.DrawText(g, titles[i], Theme.FontSmall,
@@ -2175,8 +2311,10 @@ namespace PcActivityMonitor
                     Theme.TextSecondary,
                     TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix | TextFormatFlags.PreserveGraphicsClipping);
 
-                Color tagColor = (i == 0 && cpuTag.StartsWith("↑")) ? Theme.Amber
-                    : ((i == 0 && cpuTag.StartsWith("↓")) || i == 2 ? Theme.Emerald : Theme.TextMuted);
+                Color tagColor = sev == MetricSeverity.Critical ? Theme.Red
+                    : (sev == MetricSeverity.Warning ? Theme.Amber
+                    : ((i == 0 && cpuTag.StartsWith("↑")) ? Theme.Amber
+                    : ((i == 0 && cpuTag.StartsWith("↓")) ? Theme.Emerald : Theme.TextMuted)));
                 TextRenderer.DrawText(g, tags[i], Theme.FontMonoMicro,
                     new Rectangle(cell.Right - padX - tagMaxW, topY, tagMaxW, Theme.S(16)),
                     tagColor,
@@ -2228,11 +2366,14 @@ namespace PcActivityMonitor
         {
             if (areaW < Theme.S(80)) return;
 
-            string[] labels = new string[] { "已连设备", "端口", "活跃进程", "网络" };
+            string devVal = _connectedBtCount > 0
+                ? (_connectedUsbCount + " USB + " + _connectedBtCount + " 蓝牙")
+                : _connectedPorts.Count.ToString();
+            string[] labels = new string[] { "外设在线", "USB 端口", "活跃进程", "网络" };
             string netVal = "↓" + FormatShortRate(_netDownBps) + " ↑" + FormatShortRate(_netUpBps);
             string[] values = new string[]
             {
-                _connectedPorts.Count.ToString(),
+                devVal,
                 _totalPorts.ToString(),
                 _processCount.ToString(),
                 netVal
@@ -2619,19 +2760,23 @@ namespace PcActivityMonitor
 
             UsbPort port = slot.Port;
             bool selected = port != null && port.Key == _selectedDeviceKey;
-            bool isWarn = slot.IsSlow || (port != null && port.HasWarning);
+            bool isBt = port != null && port.IsBluetooth;
+            bool btHasBattery = isBt && port.BatteryPercent.HasValue;
+            bool isCrit = btHasBattery && port.BatteryPercent.Value <= 10 && !port.IsCharging;
+            bool isWarn = isCrit || slot.IsSlow || (port != null && port.HasWarning);
             bool hasHint = slot.HasDiagnostic || (port != null && !string.IsNullOrEmpty(port.DiagnosticHint));
+            Color warnAccent = isCrit ? Theme.Red : Theme.Amber;
 
             Color fill = selected ? Theme.SelectedRow : Theme.CardSurface;
             Color border = (selected || focused) ? Theme.Accent
-                : (isWarn ? (hovered ? Theme.Amber : Theme.AmberBorder) : (hovered ? Theme.HairlineStrong : Theme.Hairline));
-            LatticeChrome.DrawLatticeCard(g, r, fill, border, null, isWarn ? Theme.Amber : Theme.Accent,
+                : (isCrit ? Theme.Red : (isWarn ? (hovered ? Theme.Amber : Theme.AmberBorder) : (hovered ? Theme.HairlineStrong : Theme.Hairline)));
+            LatticeChrome.DrawLatticeCard(g, r, fill, border, null, isWarn ? warnAccent : Theme.Accent,
                 selected || focused, selected || hovered || focused, 4f);
 
             int thumbS = Theme.S(34);
             int thumbPad = (r.Height - thumbS) / 2;
             var thumbRect = new Rectangle(r.X + thumbPad, r.Y + thumbPad, thumbS, thumbS);
-            Color thumbBg = selected ? Theme.CardSurface : (isWarn ? Theme.AmberFill : Theme.Well);
+            Color thumbBg = selected ? Theme.CardSurface : (isCrit ? Theme.WithAlpha(Theme.Red, Theme.IsDark ? 42 : 28) : (isWarn ? Theme.AmberFill : Theme.Well));
             using (GraphicsPath tp = Theme.CreateRoundedRect(thumbRect, Theme.Sf(6f)))
             using (var tb = new SolidBrush(thumbBg))
             {
@@ -2639,22 +2784,58 @@ namespace PcActivityMonitor
             }
 
             IconKind icon = DeviceClassifier.Classify(port);
-            Color iconInk = selected ? Theme.Accent : (isWarn ? Theme.Amber : Theme.TextPrimary);
+            Color iconInk = selected ? Theme.Accent : (isWarn ? warnAccent : (isBt ? Theme.Accent : Theme.TextPrimary));
             float iconS = Theme.Sf(16f);
             Icons.Draw(g, icon, new RectangleF(thumbRect.X + (thumbS - iconS) * 0.5f, thumbRect.Y + (thumbS - iconS) * 0.5f, iconS, iconS),
                 iconInk, Theme.Sf(1.45f));
 
             int textX = thumbRect.Right + Theme.S(10);
-            int rightReserve = hasHint ? Theme.S(22) : Theme.S(10);
+            int rightReserve = btHasBattery ? Theme.S(50) : (hasHint ? Theme.S(22) : Theme.S(10));
             int titleW = Math.Max(Theme.S(36), r.Right - textX - rightReserve);
-            int subW = Math.Max(Theme.S(36), r.Right - textX - Theme.S(10));
+            int subW = Math.Max(Theme.S(36), r.Right - textX - (btHasBattery ? Theme.S(50) : Theme.S(10)));
 
-            TextRenderer.DrawText(g, (port != null && !string.IsNullOrEmpty(port.Device)) ? port.Device : "USB 设备", Theme.FontBodyMedium,
+            TextRenderer.DrawText(g, (port != null && !string.IsNullOrEmpty(port.Device)) ? port.Device : (isBt ? "蓝牙外设" : "USB 设备"), Theme.FontBodyMedium,
                 new Rectangle(textX, r.Y + Theme.S(7), titleW, Theme.S(18)),
                 Theme.TextPrimary,
                 TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix | TextFormatFlags.PreserveGraphicsClipping);
 
-            if (hasHint)
+            if (btHasBattery)
+            {
+                int pct = Math.Max(0, Math.Min(100, port.BatteryPercent.Value));
+                Color batColor = port.IsCharging
+                    ? Theme.Emerald
+                    : (pct <= 10 ? Theme.Red : (pct <= 20 ? Theme.Amber : Theme.Emerald));
+                string batLabel = (port.IsCharging ? "⚡" : "") + pct.ToString() + "%";
+                TextRenderer.DrawText(g, batLabel, Theme.FontMonoMicro,
+                    new Rectangle(r.Right - Theme.S(48), r.Y + Theme.S(7), Theme.S(40), Theme.S(16)),
+                    batColor,
+                    TextFormatFlags.Right | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix | TextFormatFlags.PreserveGraphicsClipping);
+
+                // Crisp mini battery capsule + fill bar aligned beneath the percentage
+                float capW = Theme.Sf(24f);
+                float capH = Theme.Sf(9f);
+                float nubW = Theme.Sf(2f);
+                float capX = r.Right - Theme.Sf(8f) - nubW - capW;
+                float capY = r.Y + Theme.Sf(28f);
+                var bodyRect = new RectangleF(capX, capY, capW, capH);
+                using (var borderPen = new Pen(Theme.WithAlpha(batColor, Theme.IsDark ? 190 : 175), 1f))
+                using (GraphicsPath bp = Theme.CreateRoundedRect(bodyRect, Theme.Sf(2f)))
+                {
+                    g.DrawPath(borderPen, bp);
+                }
+                using (var nubBrush = new SolidBrush(Theme.WithAlpha(batColor, Theme.IsDark ? 190 : 175)))
+                {
+                    g.FillRectangle(nubBrush, capX + capW + 0.5f, capY + capH * 0.25f, nubW, capH * 0.5f);
+                }
+                float innerPad = Theme.Sf(1.6f);
+                float fillMaxW = Math.Max(1f, capW - innerPad * 2f);
+                float fillW = Math.Max(Theme.Sf(2f), fillMaxW * (pct / 100f));
+                using (var fillBrush = new SolidBrush(batColor))
+                {
+                    g.FillRectangle(fillBrush, capX + innerPad, capY + innerPad, fillW, Math.Max(1f, capH - innerPad * 2f));
+                }
+            }
+            else if (hasHint)
             {
                 float alertS = Theme.Sf(11f);
                 var alertBox = new RectangleF(r.Right - Theme.S(18), r.Y + Theme.S(9), alertS, alertS);
@@ -2663,7 +2844,9 @@ namespace PcActivityMonitor
 
             string sub = FormatDeviceSubtitle(port);
             string spd = DeviceClassifier.ShortSpeed(port);
-            Color subInk = isWarn ? Theme.Amber : (spd == "5G" || spd == "10G+" ? Theme.Emerald : Theme.TextMuted);
+            Color subInk = isCrit ? Theme.Red
+                : (isWarn ? Theme.Amber
+                : ((isBt && port.IsCharging) || spd == "5G" || spd == "10G+" ? Theme.Emerald : Theme.TextMuted));
             TextRenderer.DrawText(g, sub, Theme.FontMonoMicro,
                 new Rectangle(textX, r.Y + Theme.S(26), subW, Theme.S(15)),
                 subInk,
@@ -2673,6 +2856,18 @@ namespace PcActivityMonitor
         private static string FormatDeviceSubtitle(UsbPort port)
         {
             if (port == null) return "—";
+            if (port.IsBluetooth)
+            {
+                string conn = string.IsNullOrEmpty(port.ConnectionType) ? "蓝牙" : port.ConnectionType;
+                if (port.BatteryPercent.HasValue)
+                {
+                    if (port.IsCharging) return conn + " | 充电中";
+                    if (port.BatteryPercent.Value <= 10) return conn + " | 电量危急";
+                    if (port.BatteryPercent.Value <= 20) return conn + " | 电量偏低";
+                    return conn + " | 无线已连接";
+                }
+                return conn + " | 已连接";
+            }
             string spd = DeviceClassifier.ShortSpeed(port);
             string speedPart = (spd == "—") ? (port.Status ?? "—") : spd;
             string portTag = !string.IsNullOrEmpty(port.ShortPortTag)
@@ -2692,7 +2887,16 @@ namespace PcActivityMonitor
             UsbPort port = slot.Port;
             if (port == null) return "USB 设备";
 
-            string dev = string.IsNullOrEmpty(port.Device) ? "USB 设备" : port.Device;
+            string dev = string.IsNullOrEmpty(port.Device) ? (port.IsBluetooth ? "蓝牙外设" : "USB 设备") : port.Device;
+            if (port.IsBluetooth)
+            {
+                string btDesc = dev + " " + (string.IsNullOrEmpty(port.ConnectionType) ? "蓝牙" : port.ConnectionType);
+                if (port.BatteryPercent.HasValue)
+                {
+                    btDesc += " 电量 " + port.BatteryPercent.Value + "%" + (port.IsCharging ? " 充电中" : "");
+                }
+                return btDesc;
+            }
             string spd = DeviceClassifier.ShortSpeed(port);
             string tag = !string.IsNullOrEmpty(port.ShortPortTag)
                 ? port.ShortPortTag

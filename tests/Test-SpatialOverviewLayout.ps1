@@ -97,7 +97,8 @@ try {
                 $act, $usb, $procs, $evs,
                 $cpuArr, $readArr, $writeArr, $timeArr,
                 [double]1048576.0, [double]262144.0,
-                [double[]]@(41.0, 42.0), [double[]]@(524288.0, 1048576.0)
+                [double[]]@(41.0, 42.0), [double[]]@(524288.0, 1048576.0),
+                $null, $null, $null, $null
             )) | Out-Null
 
             $slots = $slotsField.GetValue($view)

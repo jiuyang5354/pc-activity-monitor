@@ -31,6 +31,7 @@ if (Test-Path -LiteralPath $manifestFile -PathType Leaf) {
 }
 & $compiler /nologo /target:winexe /optimize+ /codepage:65001 @iconArg @manifestArg "/out:$binary" `
     /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.Management.dll `
+    /reference:System.IO.Compression.FileSystem.dll `
     "/reference:$uiaProvider" "/reference:$uiaTypes" "/reference:$windowsBase" @sources
 if ($LASTEXITCODE -ne 0) { throw "Build failed ($LASTEXITCODE)." }
 $legacyExe = Join-Path $output 'PcActivityMonitor.exe'

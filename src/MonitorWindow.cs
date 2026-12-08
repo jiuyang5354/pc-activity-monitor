@@ -62,8 +62,18 @@ namespace PcActivityMonitor
 
         // Meso telemetry & local stores
         private readonly SystemHardwareSampler hardwareSampler = new SystemHardwareSampler();
+        private readonly HardwareSensorSampler sensorSampler = new HardwareSensorSampler();
         private readonly DeviceProfileStore deviceProfiles = new DeviceProfileStore();
         private readonly ClipboardHistoryStore clipboardStore = new ClipboardHistoryStore();
+        private readonly AlertEngine alertEngine = new AlertEngine();
+        private HudDisplayConfig hudDisplayConfig;
+        private AlertPolicy alertPolicy;
+        private UpdatePreferences updatePrefs;
+        private ReleaseInfo cachedLatestRelease;
+        private bool cachedHasUpdate;
+        private bool checkingUpdates;
+        private readonly bool launchedJustUpdated;
+        private readonly Timer updateCheckTimer = new Timer { Interval = 4000 };
         private readonly GlobalClipboardController globalClipboard;
         private string initialClipboardNotice;
         private readonly KeepAwake keepAwake = new KeepAwake();
@@ -79,7 +89,7 @@ namespace PcActivityMonitor
         private readonly SegmentedTabControl themeTabs = new SegmentedTabControl();
         private readonly ActionButtonControl hudButton = new ActionButtonControl
         {
-            Text = "悬浮岛",
+            Text = "桌面监控",
             Icon = IconKind.Hud,
             ShortcutHint = "Ctrl+H",
             Variant = ActionButtonControl.ButtonVariant.Secondary
@@ -144,14 +154,20 @@ namespace PcActivityMonitor
         private readonly DrawerSlideAnimator drawerAnimator;
         private readonly List<string> pendingHotplugBeamKeys = new List<string>();
 
-        // Mini HUD floating pill (lazy-created)
+        // Mini HUD floating pill & Taskbar Monitor Bar (lazy-created)
         private MiniHudForm miniHud;
+        private TaskbarMonitorBar taskbarBar;
+        private CriticalAlertPopupForm alertPopup;
+        private ContextMenuStrip hudButtonMenu;
 
         // System tray controls
         private bool trayEnabled;
         private NotifyIcon trayIcon;
         private ContextMenuStrip trayMenu;
         private ToolStripMenuItem trayHudMenuItem;
+        private ToolStripMenuItem trayTaskbarMenuItem;
+        private ToolStripMenuItem trayCheckUpdateItem;
+        private ToolStripMenuItem trayAutoUpdateItem;
         private ToolStripMenuItem trayPauseMenuItem;
         private ToolStripMenuItem trayAwakeItem;
         private ToolStripMenuItem trayCloseToBgMenuItem;
@@ -170,6 +186,7 @@ namespace PcActivityMonitor
 
         // Telemetry history ring buffers
         private readonly List<double> cpuHistory = new List<double>();
+        private readonly List<double> gpuHistory = new List<double>();
         private readonly List<double> memHistory = new List<double>();
         private readonly List<double> diskReadHistory = new List<double>();
         private readonly List<double> diskWriteHistory = new List<double>();
@@ -182,6 +199,8 @@ namespace PcActivityMonitor
         private ActivitySampler sampler = new ActivitySampler();
         private ActivitySnapshot activity;
         private SystemHardwareSnapshot hardware;
+        private HardwareSensorSnapshot sensors;
+        private BluetoothSnapshot bluetooth;
         private UsbSnapshot usb;
         private List<UsbPort> shownPorts = new List<UsbPort>();
         private List<ProcessSample> shownProcesses = new List<ProcessSample>();
@@ -211,7 +230,7 @@ namespace PcActivityMonitor
         private bool _initialClipboardSeeded;
         private bool sortDescending = true, updatingRows, running, paused, usbDirty = true, userSelectedProcess, selectFirstDeviceOnLoad;
         private bool pendingForceRefresh, pendingAutoUsbRescan, eventsDirty, eventLogLoadFailed;
-        private DateTime nextUsbScan, usbDebounceDueUtc = DateTime.MinValue;
+        private DateTime nextUsbScan, nextBtScan, usbDebounceDueUtc = DateTime.MinValue;
         private DateTime nextProfileSaveUtc = DateTime.UtcNow.AddSeconds(30);
         private Icon appIcon;
 
@@ -230,12 +249,21 @@ namespace PcActivityMonitor
         }
 
         public MonitorWindow(int initialTab, Size? initialSize, bool selectFirstDevice, bool disableTray, bool startInBackground)
+            : this(initialTab, initialSize, selectFirstDevice, disableTray, startInBackground, false)
+        {
+        }
+
+        public MonitorWindow(int initialTab, Size? initialSize, bool selectFirstDevice, bool disableTray, bool startInBackground, bool justUpdated)
         {
             selectFirstDeviceOnLoad = selectFirstDevice;
+            launchedJustUpdated = justUpdated;
             dailyView = new DailyActivityView(new ProjectRules(), dailyTracker);
             globalClipboard = new GlobalClipboardController(clipboardStore, NotifyClipboard);
             keepAwake.Changed += UpdateAwakeStatus;
             trayEnabled = !disableTray;
+            hudDisplayConfig = HudDisplayConfig.LoadFromDisk();
+            alertPolicy = AlertPolicy.LoadFromDisk();
+            updatePrefs = UpdatePreferences.LoadFromDisk();
             LoadBackgroundPrefs();
             if (startInBackground && trayEnabled)
             {
@@ -322,13 +350,13 @@ namespace PcActivityMonitor
             };
             hudButton.Click += delegate
             {
-                ToggleMiniHud();
+                ToggleDesktopMonitor();
             };
             hudButton.MouseUp += delegate(object s, MouseEventArgs me)
             {
                 if (me.Button == MouseButtons.Right)
                 {
-                    OpenMiniHudGlassTweaks();
+                    ShowDesktopMonitorMenu(hudButton.PointToScreen(new Point(0, hudButton.Height)));
                 }
             };
             exportButton.Click += delegate
@@ -378,6 +406,13 @@ namespace PcActivityMonitor
             sidebar.ToggleCompactRequested += delegate
             {
                 ToggleSidebarCompact();
+            };
+            sidebar.UpdateBadgeClicked += delegate
+            {
+                if (cachedHasUpdate && cachedLatestRelease != null)
+                    ShowUpdateDialog(cachedLatestRelease, true);
+                else
+                    ShowAnnouncementDialog();
             };
 
             overviewView.DeviceClicked += delegate(object sender, UsbPort port)
@@ -615,6 +650,11 @@ namespace PcActivityMonitor
                 eventSaveTimer.Stop();
                 SaveEventLogIfNeeded();
             };
+            updateCheckTimer.Tick += async delegate
+            {
+                updateCheckTimer.Stop();
+                await RunUpdateCheckAsync(false);
+            };
 
             Shown += async delegate
             {
@@ -633,7 +673,25 @@ namespace PcActivityMonitor
                     }
                     if (!timer.Enabled) timer.Start();
                     dailyTracker.Sample();
+                    if (trayEnabled && hudDisplayConfig != null && hudDisplayConfig.Mode != DesktopWidgetMode.Off)
+                    {
+                        ApplyDesktopWidgetMode(hudDisplayConfig.Mode, false, false);
+                    }
                     await Tick();
+                    if (trayEnabled && !IsDisposed)
+                    {
+                        if (launchedJustUpdated || !string.Equals(updatePrefs.LastSeenAnnouncementVersion, Program.AppVersion, StringComparison.OrdinalIgnoreCase))
+                        {
+                            BeginInvoke((Action)delegate
+                            {
+                                if (!IsDisposed) ShowAnnouncementDialog();
+                            });
+                        }
+                        if (updatePrefs.AutoCheckEnabled && !updateCheckTimer.Enabled)
+                        {
+                            updateCheckTimer.Start();
+                        }
+                    }
                 }
                 catch (Exception shownError)
                 {
@@ -659,11 +717,24 @@ namespace PcActivityMonitor
                 timer.Stop();
                 deviceChangeTimer.Stop();
                 eventSaveTimer.Stop();
+                updateCheckTimer.Stop();
                 if (drawerAnimator != null)
                 {
                     drawerAnimator.SnapClosed();
                 }
                 DisposeMiniHud();
+                DisposeTaskbarBar();
+                if (alertPopup != null)
+                {
+                    try { alertPopup.Dispose(); } catch (Exception) { }
+                    alertPopup = null;
+                }
+                if (hudButtonMenu != null)
+                {
+                    try { hudButtonMenu.Dispose(); } catch (Exception) { }
+                    hudButtonMenu = null;
+                }
+                try { sensorSampler.Dispose(); } catch (Exception) { }
                 if (trayIcon != null)
                 {
                     trayIcon.Visible = false;
@@ -796,9 +867,16 @@ namespace PcActivityMonitor
             var showItem = new ToolStripMenuItem("显示主窗口");
             showItem.Click += delegate { RestoreFromTray(); };
 
-            trayHudMenuItem = new ToolStripMenuItem("显示 / 隐藏迷你悬浮岛");
+            trayHudMenuItem = new ToolStripMenuItem("液态玻璃悬浮岛");
             trayHudMenuItem.Checked = false;
-            trayHudMenuItem.Click += delegate { ToggleMiniHud(); };
+            trayHudMenuItem.Click += delegate { ToggleFloatingIslandDirectly(); };
+
+            trayTaskbarMenuItem = new ToolStripMenuItem("极简任务栏监控条");
+            trayTaskbarMenuItem.Checked = false;
+            trayTaskbarMenuItem.Click += delegate { ToggleTaskbarBarDirectly(); };
+
+            var trayDesktopConfigItem = new ToolStripMenuItem("显示指标与预警设置...");
+            trayDesktopConfigItem.Click += delegate { OpenDesktopMonitorConfig(); };
 
             var trayHudTweaksItem = new ToolStripMenuItem("悬浮岛液态玻璃预设与微调...");
             trayHudTweaksItem.Click += delegate { OpenMiniHudGlassTweaks(); };
@@ -847,11 +925,28 @@ namespace PcActivityMonitor
                 }
             };
 
+            var trayAnnouncementItem = new ToolStripMenuItem("查看更新公告...");
+            trayAnnouncementItem.Click += delegate { RestoreFromTray(); ShowAnnouncementDialog(); };
+
+            trayCheckUpdateItem = new ToolStripMenuItem("检查更新 (v" + Program.AppVersion + ")...");
+            trayCheckUpdateItem.Click += async delegate { RestoreFromTray(); await RunUpdateCheckAsync(true); };
+
+            trayAutoUpdateItem = new ToolStripMenuItem("启动时自动检查更新");
+            trayAutoUpdateItem.CheckOnClick = true;
+            trayAutoUpdateItem.Checked = updatePrefs.AutoCheckEnabled;
+            trayAutoUpdateItem.CheckedChanged += delegate
+            {
+                updatePrefs.AutoCheckEnabled = trayAutoUpdateItem.Checked;
+                updatePrefs.SaveToDisk();
+            };
+
             var exitItem = new ToolStripMenuItem("退出 Kora");
             exitItem.Click += delegate { ExitApplication(); };
 
             trayMenu.Items.Add(showItem);
             trayMenu.Items.Add(trayHudMenuItem);
+            trayMenu.Items.Add(trayTaskbarMenuItem);
+            trayMenu.Items.Add(trayDesktopConfigItem);
             trayMenu.Items.Add(trayHudTweaksItem);
             trayAwakeItem = new ToolStripMenuItem("保持唤醒");
             trayAwakeItem.DropDownItems.Add("30 分钟", null, delegate { StartKeepAwake(TimeSpan.FromMinutes(30)); });
@@ -874,6 +969,10 @@ namespace PcActivityMonitor
             trayMenu.Items.Add(trayCloseToBgMenuItem);
             trayMenu.Items.Add(trayMinimizeMenuItem);
             trayMenu.Items.Add(trayAutoStartBgMenuItem);
+            trayMenu.Items.Add(new ToolStripSeparator());
+            trayMenu.Items.Add(trayAnnouncementItem);
+            trayMenu.Items.Add(trayCheckUpdateItem);
+            trayMenu.Items.Add(trayAutoUpdateItem);
             trayMenu.Items.Add(new ToolStripSeparator());
             trayMenu.Items.Add(exitItem);
 
@@ -959,7 +1058,10 @@ namespace PcActivityMonitor
             mainUiNeedsRefresh = true;
             if (ensureHudVisible)
             {
-                EnsureMiniHudVisible(false);
+                DesktopWidgetMode target = hudDisplayConfig.Mode != DesktopWidgetMode.Off
+                    ? hudDisplayConfig.Mode
+                    : (hudDisplayConfig.PreferredMode != DesktopWidgetMode.Off ? hudDisplayConfig.PreferredMode : DesktopWidgetMode.FloatingIsland);
+                ApplyDesktopWidgetMode(target, false, false);
             }
             if (!shownBackgroundHint && trayEnabled)
             {
@@ -1095,43 +1197,323 @@ namespace PcActivityMonitor
             if (IsDisposed) return;
             if (miniHud != null && !miniHud.IsDisposed && miniHud.Visible)
             {
-                SyncHudToggleState(true);
+                SyncDesktopWidgetToggleStates();
                 return;
             }
             if (miniHud == null || miniHud.IsDisposed)
             {
                 miniHud = new MiniHudForm();
+                miniHud.SetDisplayOptions(hudDisplayConfig, alertPolicy);
                 miniHud.SetAwakeLabel(keepAwake.Label);
                 miniHud.RestoreMainRequested += delegate { RestoreFromTray(); };
-                miniHud.HudClosedByUser += delegate { SyncHudToggleState(false); };
+                miniHud.HudClosedByUser += delegate
+                {
+                    if (hudDisplayConfig.Mode == DesktopWidgetMode.Both)
+                        ApplyDesktopWidgetMode(DesktopWidgetMode.TaskbarBar, true, false);
+                    else
+                        ApplyDesktopWidgetMode(DesktopWidgetMode.Off, true, false);
+                };
+                miniHud.ConfigureMetricsRequested += delegate { OpenDesktopMonitorConfig(); };
+                miniHud.SwitchToTaskbarBarRequested += delegate { ApplyDesktopWidgetMode(DesktopWidgetMode.TaskbarBar, true, true); };
                 miniHud.ExitAppRequested += delegate { ExitApplication(); };
             }
-            UpdateMiniHudTelemetry();
+            else
+            {
+                miniHud.SetDisplayOptions(hudDisplayConfig, alertPolicy);
+            }
+            UpdateDesktopWidgetsTelemetry();
             miniHud.EnsureOnScreen(this);
             miniHud.Show();
-            SyncHudToggleState(true);
-            if (showToast) ShowToastNotification("已开启迷你悬浮岛 (Ctrl+H)", IconKind.Hud, false);
+            SyncDesktopWidgetToggleStates();
+            if (showToast) ShowToastNotification("已开启液态玻璃悬浮岛 (Ctrl+H)", IconKind.Hud, false);
+        }
+
+        private void EnsureTaskbarBarVisible(bool showToast)
+        {
+            if (IsDisposed) return;
+            if (taskbarBar == null || taskbarBar.IsDisposed)
+            {
+                taskbarBar = new TaskbarMonitorBar(hudDisplayConfig, alertPolicy);
+                taskbarBar.RestoreMainRequested += delegate { RestoreFromTray(); };
+                taskbarBar.OpenConfigRequested += delegate { OpenDesktopMonitorConfig(); };
+                taskbarBar.SwitchToFloatingIslandRequested += delegate { ApplyDesktopWidgetMode(DesktopWidgetMode.FloatingIsland, true, true); };
+                taskbarBar.CloseBarRequested += delegate
+                {
+                    if (hudDisplayConfig.Mode == DesktopWidgetMode.Both)
+                        ApplyDesktopWidgetMode(DesktopWidgetMode.FloatingIsland, true, false);
+                    else
+                        ApplyDesktopWidgetMode(DesktopWidgetMode.Off, true, false);
+                };
+                taskbarBar.ExitAppRequested += delegate { ExitApplication(); };
+                taskbarBar.OffsetChanged += delegate(int offsetX)
+                {
+                    hudDisplayConfig.TaskbarOffsetX = offsetX;
+                    hudDisplayConfig.SaveToDisk();
+                };
+                taskbarBar.LayoutStyleChanged += delegate(bool twoLine)
+                {
+                    hudDisplayConfig.TaskbarTwoLine = twoLine;
+                    hudDisplayConfig.SaveToDisk();
+                    taskbarBar.UpdateConfig(hudDisplayConfig, alertPolicy);
+                };
+            }
+            else
+            {
+                taskbarBar.UpdateConfig(hudDisplayConfig, alertPolicy);
+            }
+            UpdateDesktopWidgetsTelemetry();
+            taskbarBar.ShowBar();
+            SyncDesktopWidgetToggleStates();
+            if (showToast) ShowToastNotification("已开启极简任务栏监控条（右键可自定义指标）", IconKind.Hud, false);
+        }
+
+        private void ApplyDesktopWidgetMode(DesktopWidgetMode nextMode, bool persist, bool showToast)
+        {
+            if (IsDisposed) return;
+            hudDisplayConfig.Mode = nextMode;
+            if (nextMode != DesktopWidgetMode.Off)
+                hudDisplayConfig.PreferredMode = nextMode;
+            if (persist) hudDisplayConfig.SaveToDisk();
+
+            if (hudDisplayConfig.WantsFloatingIsland)
+            {
+                EnsureMiniHudVisible(false);
+            }
+            else if (miniHud != null && !miniHud.IsDisposed && miniHud.Visible)
+            {
+                miniHud.Hide();
+            }
+
+            if (hudDisplayConfig.WantsTaskbarBar)
+            {
+                EnsureTaskbarBarVisible(false);
+            }
+            else if (taskbarBar != null && !taskbarBar.IsDisposed)
+            {
+                taskbarBar.HideBar();
+            }
+
+            SyncDesktopWidgetToggleStates();
+            if (showToast)
+            {
+                string msg;
+                switch (nextMode)
+                {
+                    case DesktopWidgetMode.FloatingIsland: msg = "已切换为液态玻璃悬浮岛"; break;
+                    case DesktopWidgetMode.TaskbarBar: msg = "已切换为极简任务栏监控条"; break;
+                    case DesktopWidgetMode.Both: msg = "已同时开启悬浮岛与任务栏监控条"; break;
+                    default: msg = "已关闭桌面监控组件"; break;
+                }
+                ShowToastNotification(msg, IconKind.Hud, false);
+            }
+        }
+
+        private void ToggleDesktopMonitor()
+        {
+            if (IsDisposed) return;
+            bool anyActive = IsFloatingIslandActive() || IsTaskbarBarActive();
+            if (anyActive)
+            {
+                ApplyDesktopWidgetMode(DesktopWidgetMode.Off, true, true);
+            }
+            else
+            {
+                DesktopWidgetMode target = hudDisplayConfig.PreferredMode == DesktopWidgetMode.Off
+                    ? DesktopWidgetMode.FloatingIsland
+                    : hudDisplayConfig.PreferredMode;
+                ApplyDesktopWidgetMode(target, true, true);
+            }
+        }
+
+        private void ToggleFloatingIslandDirectly()
+        {
+            bool islandOn = IsFloatingIslandActive();
+            bool barOn = IsTaskbarBarActive();
+            DesktopWidgetMode next = islandOn
+                ? (barOn ? DesktopWidgetMode.TaskbarBar : DesktopWidgetMode.Off)
+                : (barOn ? DesktopWidgetMode.Both : DesktopWidgetMode.FloatingIsland);
+            ApplyDesktopWidgetMode(next, true, true);
+        }
+
+        private void ToggleTaskbarBarDirectly()
+        {
+            bool islandOn = IsFloatingIslandActive();
+            bool barOn = IsTaskbarBarActive();
+            DesktopWidgetMode next = barOn
+                ? (islandOn ? DesktopWidgetMode.FloatingIsland : DesktopWidgetMode.Off)
+                : (islandOn ? DesktopWidgetMode.Both : DesktopWidgetMode.TaskbarBar);
+            ApplyDesktopWidgetMode(next, true, true);
         }
 
         private void ToggleMiniHud()
         {
+            ToggleDesktopMonitor();
+        }
+
+        private void ShowDesktopMonitorMenu(Point screenPoint)
+        {
+            if (hudButtonMenu != null) { hudButtonMenu.Dispose(); hudButtonMenu = null; }
+            hudButtonMenu = new ContextMenuStrip();
+
+            var islandItem = new ToolStripMenuItem("仅液态玻璃悬浮岛");
+            islandItem.Checked = hudDisplayConfig.Mode == DesktopWidgetMode.FloatingIsland;
+            islandItem.Click += delegate { ApplyDesktopWidgetMode(DesktopWidgetMode.FloatingIsland, true, true); };
+            hudButtonMenu.Items.Add(islandItem);
+
+            var barItem = new ToolStripMenuItem("仅极简任务栏监控条（低侵入）");
+            barItem.Checked = hudDisplayConfig.Mode == DesktopWidgetMode.TaskbarBar;
+            barItem.Click += delegate { ApplyDesktopWidgetMode(DesktopWidgetMode.TaskbarBar, true, true); };
+            hudButtonMenu.Items.Add(barItem);
+
+            var bothItem = new ToolStripMenuItem("同时开启悬浮岛 + 任务栏条");
+            bothItem.Checked = hudDisplayConfig.Mode == DesktopWidgetMode.Both;
+            bothItem.Click += delegate { ApplyDesktopWidgetMode(DesktopWidgetMode.Both, true, true); };
+            hudButtonMenu.Items.Add(bothItem);
+
+            var offItem = new ToolStripMenuItem("关闭桌面监控");
+            offItem.Checked = hudDisplayConfig.Mode == DesktopWidgetMode.Off;
+            offItem.Click += delegate { ApplyDesktopWidgetMode(DesktopWidgetMode.Off, true, true); };
+            hudButtonMenu.Items.Add(offItem);
+
+            hudButtonMenu.Items.Add(new ToolStripSeparator());
+
+            var cfgItem = new ToolStripMenuItem("自定义显示指标与预警阈值...");
+            cfgItem.Click += delegate { OpenDesktopMonitorConfig(); };
+            hudButtonMenu.Items.Add(cfgItem);
+
+            var glassItem = new ToolStripMenuItem("液态玻璃光学预设与微调...");
+            glassItem.Click += delegate { OpenMiniHudGlassTweaks(); };
+            hudButtonMenu.Items.Add(glassItem);
+
+            hudButtonMenu.Items.Add(new ToolStripSeparator());
+            var annItem = new ToolStripMenuItem("查看更新公告...");
+            annItem.Click += delegate { ShowAnnouncementDialog(); };
+            hudButtonMenu.Items.Add(annItem);
+
+            var updItem = new ToolStripMenuItem("检查更新...");
+            updItem.Click += async delegate { await RunUpdateCheckAsync(true); };
+            hudButtonMenu.Items.Add(updItem);
+
+            hudButtonMenu.Show(screenPoint);
+        }
+
+        private void ShowAnnouncementDialog()
+        {
             if (IsDisposed) return;
-            if (miniHud != null && !miniHud.IsDisposed && miniHud.Visible)
+            ReleaseInfo info = (cachedLatestRelease != null && !cachedHasUpdate && !string.IsNullOrEmpty(cachedLatestRelease.Body))
+                ? cachedLatestRelease
+                : AutoUpdater.GetLocalCurrentAnnouncement();
+            ShowUpdateDialog(info, false);
+        }
+
+        private void ShowUpdateDialog(ReleaseInfo release, bool isUpdateAvailable)
+        {
+            if (IsDisposed) return;
+            using (var dlg = new UpdateDialog(release, isUpdateAvailable, updatePrefs, ExitApplication))
             {
-                miniHud.Hide();
-                SyncHudToggleState(false);
-                ShowToastNotification("已隐藏迷你悬浮岛", IconKind.Hud, false);
-                return;
+                IWin32Window owner = (Visible && WindowState != FormWindowState.Minimized) ? (IWin32Window)this : null;
+                dlg.ShowDialog(owner);
+                if (trayAutoUpdateItem != null && !trayAutoUpdateItem.IsDisposed)
+                {
+                    trayAutoUpdateItem.Checked = updatePrefs.AutoCheckEnabled;
+                }
             }
-            EnsureMiniHudVisible(true);
+        }
+
+        private async Task RunUpdateCheckAsync(bool userInitiated)
+        {
+            if (IsDisposed || checkingUpdates) return;
+            checkingUpdates = true;
+            try
+            {
+                if (userInitiated)
+                    ShowToastNotification("正在检查 GitHub 最新版本…", IconKind.Refresh, false);
+
+                UpdateCheckResult res = await AutoUpdater.CheckLatestAsync();
+                if (IsDisposed) return;
+
+                if (!res.Success)
+                {
+                    if (userInitiated)
+                        ShowToastNotification(res.ErrorMessage, IconKind.Alert, true);
+                    return;
+                }
+
+                cachedLatestRelease = res.LatestRelease;
+                cachedHasUpdate = res.HasUpdate;
+
+                if (res.HasUpdate && res.LatestRelease != null)
+                {
+                    sidebar.SetAvailableUpdateVersion(res.LatestRelease.Version);
+                    if (trayCheckUpdateItem != null && !trayCheckUpdateItem.IsDisposed)
+                    {
+                        trayCheckUpdateItem.Text = "发现新版本 v" + res.LatestRelease.Version + " (点击更新)...";
+                    }
+
+                    bool skipped = !userInitiated &&
+                        string.Equals(updatePrefs.SkippedVersion, res.LatestRelease.Version, StringComparison.OrdinalIgnoreCase);
+                    if (skipped) return;
+
+                    if (userInitiated || (Visible && WindowState != FormWindowState.Minimized))
+                    {
+                        ShowUpdateDialog(res.LatestRelease, true);
+                    }
+                    else
+                    {
+                        TryShowBalloonTip(
+                            "发现新版本 Kora v" + res.LatestRelease.Version,
+                            "点击托盘「发现新版本」查看更新公告并一键自动更新。",
+                            ToolTipIcon.Info);
+                    }
+                }
+                else if (userInitiated)
+                {
+                    ShowToastNotification("当前已是最新版本 (v" + Program.AppVersion + ")", IconKind.Check, false);
+                }
+            }
+            catch (Exception error)
+            {
+                Program.LogException("RunUpdateCheckAsync", error);
+                if (userInitiated)
+                    ShowToastNotification("检查更新异常：" + error.Message, IconKind.Alert, true);
+            }
+            finally
+            {
+                checkingUpdates = false;
+            }
+        }
+
+        private void OpenDesktopMonitorConfig()
+        {
+            if (IsDisposed) return;
+            using (var dlg = new DesktopMonitorConfigDialog(hudDisplayConfig, alertPolicy, sensors))
+            {
+                IWin32Window owner = (Visible && WindowState != FormWindowState.Minimized) ? (IWin32Window)this : null;
+                if (dlg.ShowDialog(owner) == DialogResult.OK)
+                {
+                    hudDisplayConfig = dlg.ResultDisplayConfig.Clone();
+                    alertPolicy = dlg.ResultAlertPolicy.Clone();
+                    hudDisplayConfig.SaveToDisk();
+                    alertPolicy.SaveToDisk();
+                    alertEngine.ResetStreaks();
+                    if (miniHud != null && !miniHud.IsDisposed)
+                        miniHud.SetDisplayOptions(hudDisplayConfig, alertPolicy);
+                    if (taskbarBar != null && !taskbarBar.IsDisposed)
+                        taskbarBar.UpdateConfig(hudDisplayConfig, alertPolicy);
+                    ApplyDesktopWidgetMode(hudDisplayConfig.Mode, false, false);
+                    UpdateDesktopWidgetsTelemetry();
+                    ShowToastNotification("已保存桌面监控与预警设置", IconKind.Check, false);
+                }
+            }
         }
 
         private void OpenMiniHudGlassTweaks()
         {
             if (IsDisposed) return;
-            if (miniHud == null || miniHud.IsDisposed || !miniHud.Visible)
+            if (!IsFloatingIslandActive())
             {
-                ToggleMiniHud();
+                DesktopWidgetMode next = IsTaskbarBarActive() ? DesktopWidgetMode.Both : DesktopWidgetMode.FloatingIsland;
+                ApplyDesktopWidgetMode(next, true, false);
             }
             if (miniHud != null && !miniHud.IsDisposed && miniHud.Visible)
             {
@@ -1139,51 +1521,121 @@ namespace PcActivityMonitor
             }
         }
 
-        private void SyncHudToggleState(bool visible)
+        private bool IsFloatingIslandActive()
         {
+            return miniHud != null && !miniHud.IsDisposed && miniHud.Visible;
+        }
+
+        private bool IsTaskbarBarActive()
+        {
+            return taskbarBar != null && !taskbarBar.IsDisposed && hudDisplayConfig.WantsTaskbarBar;
+        }
+
+        private void SyncDesktopWidgetToggleStates()
+        {
+            bool islandOn = IsFloatingIslandActive();
+            bool barOn = IsTaskbarBarActive();
             if (hudButton != null && !hudButton.IsDisposed)
             {
-                hudButton.ActiveToggle = visible;
+                hudButton.ActiveToggle = islandOn || barOn;
             }
             if (trayHudMenuItem != null && !trayHudMenuItem.IsDisposed)
             {
-                trayHudMenuItem.Checked = visible;
+                trayHudMenuItem.Checked = islandOn;
+            }
+            if (trayTaskbarMenuItem != null && !trayTaskbarMenuItem.IsDisposed)
+            {
+                trayTaskbarMenuItem.Checked = barOn;
+            }
+        }
+
+        private MonitorTelemetryFrame BuildTelemetryFrame()
+        {
+            int connectedUsb = 0;
+            int totalUsb = 0;
+            if (usb != null && usb.Ports != null)
+            {
+                totalUsb = usb.Ports.Count;
+                for (int i = 0; i < usb.Ports.Count; i++)
+                {
+                    if (usb.Ports[i] != null && usb.Ports[i].Connected) connectedUsb++;
+                }
+            }
+            return new MonitorTelemetryFrame
+            {
+                Activity = activity,
+                Hardware = hardware,
+                Sensors = sensors,
+                Bluetooth = bluetooth,
+                ConnectedUsb = connectedUsb,
+                TotalUsb = totalUsb,
+                Paused = paused,
+                AwakeLabel = keepAwake.Label,
+                CpuHistory = cpuHistory
+            };
+        }
+
+        private void UpdateDesktopWidgetsTelemetry()
+        {
+            MonitorTelemetryFrame frame = BuildTelemetryFrame();
+            if (miniHud != null && !miniHud.IsDisposed)
+            {
+                miniHud.SetCpuHistory(cpuHistory);
+                miniHud.UpdateTelemetryFrame(frame);
+            }
+            if (taskbarBar != null && !taskbarBar.IsDisposed && hudDisplayConfig.WantsTaskbarBar)
+            {
+                taskbarBar.UpdateTelemetry(frame);
             }
         }
 
         private void UpdateMiniHudTelemetry()
         {
-            if (miniHud == null || miniHud.IsDisposed) return;
+            UpdateDesktopWidgetsTelemetry();
+        }
 
-            double? cpu = activity != null ? activity.Cpu : (double?)null;
-            double? mem = activity != null ? activity.Memory : (double?)null;
-            double downBps = hardware != null ? hardware.TotalDownloadBps : 0.0;
-            double upBps = hardware != null ? hardware.TotalUploadBps : 0.0;
+        private void EvaluateHardwareAlerts()
+        {
+            if (IsDisposed || paused || alertPolicy == null) return;
+            MonitorTelemetryFrame frame = BuildTelemetryFrame();
+            List<AlertNotification> notes = alertEngine.Evaluate(frame, alertPolicy, DateTime.UtcNow);
+            if (notes.Count == 0) return;
 
-            int? batteryPct = null;
-            bool charging = false;
-            if (hardware != null && hardware.Power != null && hardware.Power.HasBattery)
+            AlertNotification first = notes[0];
+            if (alertPopup == null || alertPopup.IsDisposed)
             {
-                batteryPct = hardware.Power.Percent;
-                charging = hardware.Power.IsCharging;
-            }
-            else if (activity != null && activity.HasBattery)
-            {
-                batteryPct = activity.BatteryPercent;
-                charging = activity.BatteryCharging;
-            }
-
-            int connectedUsb = 0;
-            if (usb != null && usb.Ports != null)
-            {
-                for (int i = 0; i < usb.Ports.Count; i++)
+                alertPopup = new CriticalAlertPopupForm();
+                alertPopup.MuteSessionRequested += delegate
                 {
-                    if (usb.Ports[i].Connected) connectedUsb++;
-                }
+                    alertEngine.SessionPopupsMuted = true;
+                    ShowToastNotification("本次运行已暂停硬件严重预警弹窗", IconKind.Alert, false);
+                };
+                alertPopup.DisableAllPopupsRequested += delegate
+                {
+                    alertPolicy.PopupEnabled = false;
+                    alertPolicy.SaveToDisk();
+                    ShowToastNotification("已永久关闭硬件严重预警弹窗（可在设置中重新开启）", IconKind.Check, false);
+                };
             }
+            alertPopup.ShowNotification(first);
+        }
 
-            miniHud.SetCpuHistory(cpuHistory);
-            miniHud.UpdateTelemetry(cpu, mem, downBps, upBps, batteryPct, charging, connectedUsb, paused);
+        private void DisposeTaskbarBar()
+        {
+            if (taskbarBar != null)
+            {
+                try
+                {
+                    if (!taskbarBar.IsDisposed)
+                    {
+                        taskbarBar.HideBar();
+                        taskbarBar.Close();
+                        taskbarBar.Dispose();
+                    }
+                }
+                catch (Exception) { }
+                taskbarBar = null;
+            }
         }
 
         private void DisposeMiniHud()
@@ -2279,10 +2731,14 @@ namespace PcActivityMonitor
             ActivitySampler activeSampler = sampler;
             running = true;
             bool scanUsb = force || usbDirty || DateTime.UtcNow >= nextUsbScan;
+            bool scanBt = force || scanUsb || DateTime.UtcNow >= nextBtScan;
             if (scanUsb) usbDirty = false;
             Task<ActivitySnapshot> activityJob = Task.Run(() => activeSampler.Capture());
             Task<SystemHardwareSnapshot> hwJob = Task.Run(() => hardwareSampler.Capture());
+            double? prevGpuFallback = activity != null ? activity.GpuPercent : (double?)null;
+            Task<HardwareSensorSnapshot> sensorJob = Task.Run(() => sensorSampler.Capture(prevGpuFallback));
             Task<UsbSnapshot> usbJob = scanUsb ? Task.Run(() => UsbSampler.Capture()) : null;
+            Task<BluetoothSnapshot> btJob = scanBt ? Task.Run(() => BluetoothBatterySampler.Capture()) : null;
             try
             {
                 try
@@ -2308,6 +2764,37 @@ namespace PcActivityMonitor
                     }
                 }
                 catch (Exception) { }
+
+                try
+                {
+                    HardwareSensorSnapshot sensorSample = await sensorJob;
+                    if (!IsDisposed && sampleRevision == revision)
+                    {
+                        sensors = sensorSample;
+                        double? gpuSampleVal = (sensors != null && sensors.GpuUsagePercent.HasValue)
+                            ? sensors.GpuUsagePercent
+                            : (activity != null ? activity.GpuPercent : (double?)null);
+                        if (gpuSampleVal.HasValue)
+                        {
+                            AppendHistory(gpuHistory, gpuSampleVal.Value);
+                        }
+                    }
+                }
+                catch (Exception) { }
+
+                if (btJob != null)
+                {
+                    try
+                    {
+                        BluetoothSnapshot btSample = await btJob;
+                        if (!IsDisposed && sampleRevision == revision && btSample != null)
+                        {
+                            bluetooth = btSample;
+                        }
+                    }
+                    catch (Exception) { }
+                    nextBtScan = DateTime.UtcNow.AddSeconds(10);
+                }
 
                 if (usbJob != null)
                 {
@@ -2368,10 +2855,12 @@ namespace PcActivityMonitor
                         pendingHotplugBeamKeys.Clear();
                     }
 
-                    if (miniHud != null && !miniHud.IsDisposed && miniHud.Visible)
+                    if ((miniHud != null && !miniHud.IsDisposed && miniHud.Visible) ||
+                        (taskbarBar != null && !taskbarBar.IsDisposed && hudDisplayConfig.WantsTaskbarBar))
                     {
-                        UpdateMiniHudTelemetry();
+                        UpdateDesktopWidgetsTelemetry();
                     }
+                    EvaluateHardwareAlerts();
                 }
             }
             finally
@@ -2649,6 +3138,17 @@ namespace PcActivityMonitor
                     }
                 }
             }
+            if (bluetooth != null && bluetooth.Devices != null)
+            {
+                for (int i = 0; i < bluetooth.Devices.Count; i++)
+                {
+                    BluetoothPeripheralInfo bt = bluetooth.Devices[i];
+                    if (bt != null && bt.IsConnected)
+                    {
+                        connectedPorts.Add(bt.ToDisplayPort());
+                    }
+                }
+            }
 
             int procCount = activity != null && activity.Processes != null ? activity.Processes.Count : 0;
             double? cpuPct = activity != null ? activity.Cpu : (double?)null;
@@ -2708,7 +3208,7 @@ namespace PcActivityMonitor
             ulong? memTotal = activity != null ? activity.MemoryTotalBytes : (ulong?)null;
             int tcp = activity != null ? activity.TcpCount : 0;
             int udp = activity != null ? activity.UdpCount : 0;
-            hardwareView.UpdateSnapshot(hardware, cpuPct, memPct, memUsed, memTotal, tcp, udp);
+            hardwareView.UpdateSnapshot(hardware, cpuPct, memPct, memUsed, memTotal, tcp, udp, sensors);
         }
 
         private void SwitchPage(int value)
@@ -2856,7 +3356,11 @@ namespace PcActivityMonitor
                         netDown,
                         netUp,
                         memHistory.ToArray(),
-                        netDownHistory.ToArray());
+                        netDownHistory.ToArray(),
+                        sensors,
+                        bluetooth,
+                        alertPolicy,
+                        gpuHistory.ToArray());
                 }
                 else if (page == PageHardware)
                 {
@@ -3028,11 +3532,23 @@ namespace PcActivityMonitor
 
         private UsbPort FindUsbPort(string key)
         {
-            if (usb == null || string.IsNullOrEmpty(key)) return null;
-            for (int i = 0; i < usb.Ports.Count; i++)
+            if (string.IsNullOrEmpty(key)) return null;
+            if (usb != null && usb.Ports != null)
             {
-                if (string.Equals(usb.Ports[i].Key, key, StringComparison.OrdinalIgnoreCase))
-                    return usb.Ports[i];
+                for (int i = 0; i < usb.Ports.Count; i++)
+                {
+                    if (string.Equals(usb.Ports[i].Key, key, StringComparison.OrdinalIgnoreCase))
+                        return usb.Ports[i];
+                }
+            }
+            if (bluetooth != null && bluetooth.Devices != null)
+            {
+                for (int i = 0; i < bluetooth.Devices.Count; i++)
+                {
+                    BluetoothPeripheralInfo bt = bluetooth.Devices[i];
+                    if (bt != null && string.Equals(bt.Key, key, StringComparison.OrdinalIgnoreCase))
+                        return bt.ToDisplayPort();
+                }
             }
             return null;
         }
@@ -3491,6 +4007,69 @@ namespace PcActivityMonitor
 
         private void FillUsbInspector(InspectorModel model, UsbPort port)
         {
+            if (port != null && port.IsBluetooth)
+            {
+                bool hasBat = port.BatteryPercent.HasValue;
+                int batPct = hasBat ? Math.Max(0, Math.Min(100, port.BatteryPercent.Value)) : -1;
+                bool isCrit = hasBat && batPct <= 10 && !port.IsCharging;
+                bool isLow = hasBat && batPct <= 20 && !port.IsCharging;
+
+                model.HeaderIcon = DeviceClassifier.Classify(port);
+                model.HeaderTitle = string.IsNullOrEmpty(port.Device) ? "蓝牙外设" : port.Device;
+                model.HeaderSubtitle = string.IsNullOrEmpty(port.ConnectionType) ? "蓝牙无线外设" : port.ConnectionType;
+                model.BadgeText = hasBat
+                    ? ((port.IsCharging ? "⚡ 充电 " : "电量 ") + batPct.ToString(CultureInfo.InvariantCulture) + "%")
+                    : (port.Connected ? "已连接" : "未连接");
+
+                if (!string.IsNullOrEmpty(port.DiagnosticHint))
+                {
+                    model.AlertText = port.DiagnosticHint;
+                }
+
+                Color btTone = isCrit ? Theme.Red : (isLow ? Theme.Amber : Theme.Emerald);
+                model.BadgeInk = btTone;
+                model.BadgeFill = Theme.WithAlpha(btTone, 26);
+                model.BadgeBorder = Theme.WithAlpha(btTone, 70);
+
+                model.Specs.Add(new InspectorPair
+                {
+                    Label = "连接协议",
+                    Value = string.IsNullOrEmpty(port.ConnectionType) ? "蓝牙" : port.ConnectionType,
+                    IsMono = false,
+                    ValueColor = Theme.Accent
+                });
+                model.Specs.Add(new InspectorPair
+                {
+                    Label = "实时电量",
+                    Value = hasBat ? (batPct.ToString(CultureInfo.InvariantCulture) + "%") : "设备未上报电量",
+                    IsMono = hasBat,
+                    ValueColor = hasBat ? btTone : Theme.TextMuted
+                });
+                model.Specs.Add(new InspectorPair
+                {
+                    Label = "充电状态",
+                    Value = port.IsCharging ? "正在充电 ⚡" : (hasBat ? "电池供电中" : "—"),
+                    IsMono = false,
+                    ValueColor = port.IsCharging ? Theme.Emerald : Color.Empty
+                });
+                model.Specs.Add(new InspectorPair
+                {
+                    Label = "在线状态",
+                    Value = port.Connected ? "已连接" : "未连接",
+                    IsMono = false,
+                    ValueColor = port.Connected ? Theme.Emerald : Theme.TextMuted
+                });
+                model.Specs.Add(new InspectorPair
+                {
+                    Label = "数据来源",
+                    Value = "Windows 原生 PnP 电量属性 (零驱动)",
+                    IsMono = false
+                });
+                model.Blocks.Add(new InspectorCopyBlock { Label = "蓝牙容器 ID", Content = string.IsNullOrEmpty(port.HardwareId) ? "—" : port.HardwareId, IsMono = true });
+                model.Blocks.Add(new InspectorCopyBlock { Label = "设备实例 ID", Content = string.IsNullOrEmpty(port.InstanceId) ? "—" : port.InstanceId, IsMono = true });
+                return;
+            }
+
             bool warn = port.HasWarning || DeviceClassifier.IsSlowOrFault(port);
             model.HeaderIcon = DeviceClassifier.Classify(port);
             model.HeaderTitle = port.Device ?? "空闲端口";
@@ -3670,6 +4249,7 @@ namespace PcActivityMonitor
                 dailyTracker.Dispose();
                 deviceChangeTimer.Dispose();
                 eventSaveTimer.Dispose();
+                updateCheckTimer.Dispose();
 
                 if (trayIcon != null)
                 {
