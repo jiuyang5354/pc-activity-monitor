@@ -23,6 +23,8 @@ namespace PcActivityMonitor
         private const int WS_EX_LAYERED = 0x00080000;
         private const int WS_EX_TOOLWINDOW = 0x00000080;
         private const int WS_EX_NOACTIVATE = 0x08000000;
+        private const int WS_EX_TRANSPARENT = 0x00000020;
+        private const int GWL_EXSTYLE = -20;
         private const int WM_DPICHANGED = 0x02E0;
         private const int WM_SETTINGCHANGE = 0x001A;
 
@@ -38,6 +40,7 @@ namespace PcActivityMonitor
 
         private bool _userVisible;
         private bool _suppressedByFullscreen;
+        private bool _suppressedByAutoHide;
         private bool _taskbarIsLight;
         private bool _hovered;
         private bool _dragging;
@@ -69,6 +72,8 @@ namespace PcActivityMonitor
             {
                 CreateParams cp = base.CreateParams;
                 cp.ExStyle |= WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
+                if (_config != null && _config.WidgetClickThrough)
+                    cp.ExStyle |= WS_EX_TRANSPARENT;
                 return cp;
             }
         }
@@ -103,10 +108,20 @@ namespace PcActivityMonitor
         {
             if (config != null) _config = config;
             if (alertPolicy != null) _alertPolicy = alertPolicy;
+            ApplyClickThroughStyle();
             if (_userVisible && !IsDisposed)
             {
                 RepositionAndRender(true);
             }
+        }
+
+        private void ApplyClickThroughStyle()
+        {
+            if (!IsHandleCreated || IsDisposed) return;
+            int ex = GetWindowLong(Handle, GWL_EXSTYLE);
+            bool want = _config != null && _config.WidgetClickThrough;
+            int next = want ? (ex | WS_EX_TRANSPARENT) : (ex & ~WS_EX_TRANSPARENT);
+            if (next != ex) SetWindowLong(Handle, GWL_EXSTYLE, next);
         }
 
         public void UpdateTelemetry(MonitorTelemetryFrame frame)
@@ -114,7 +129,7 @@ namespace PcActivityMonitor
             _frame = frame;
             if (!_userVisible || IsDisposed) return;
             UpdateHoverTooltip();
-            if (!_suppressedByFullscreen)
+            if (!_suppressedByFullscreen && !_suppressedByAutoHide)
             {
                 RepositionAndRender(false);
             }
@@ -126,14 +141,17 @@ namespace PcActivityMonitor
             _userVisible = true;
             _taskbarIsLight = ReadSystemTaskbarIsLight();
             _suppressedByFullscreen = _config.TaskbarAutoHideFullscreen && IsFullscreenActive();
+            _suppressedByAutoHide = IsTaskbarCurrentlyAutoHidden();
+            _watchdog.Interval = IsTaskbarAutoHideEnabled() ? 250 : 550;
             if (!_watchdog.Enabled) _watchdog.Start();
-            if (_suppressedByFullscreen)
+            if (_suppressedByFullscreen || _suppressedByAutoHide)
             {
                 if (Visible) Hide();
                 return;
             }
             RepositionAndRender(true);
             if (!Visible) Show();
+            ApplyClickThroughStyle();
             ReassertTopmost();
         }
 
@@ -141,6 +159,7 @@ namespace PcActivityMonitor
         {
             _userVisible = false;
             _suppressedByFullscreen = false;
+            _suppressedByAutoHide = false;
             _watchdog.Stop();
             if (!IsDisposed && Visible) Hide();
         }
@@ -149,24 +168,28 @@ namespace PcActivityMonitor
         {
             if (IsDisposed || !_userVisible) return;
 
+            bool autoHideMode = IsTaskbarAutoHideEnabled();
+            int targetInterval = autoHideMode ? 250 : 550;
+            if (_watchdog.Interval != targetInterval) _watchdog.Interval = targetInterval;
+
             bool nextLight = ReadSystemTaskbarIsLight();
             bool themeFlipped = nextLight != _taskbarIsLight;
             _taskbarIsLight = nextLight;
 
-            bool wantHide = _config.TaskbarAutoHideFullscreen && IsFullscreenActive();
-            if (wantHide)
+            bool wantHideFull = _config.TaskbarAutoHideFullscreen && IsFullscreenActive();
+            bool wantHideAuto = autoHideMode && IsTaskbarCurrentlyAutoHidden();
+            if (wantHideFull || wantHideAuto)
             {
-                if (!_suppressedByFullscreen)
-                {
-                    _suppressedByFullscreen = true;
-                    if (Visible) Hide();
-                }
+                _suppressedByFullscreen = wantHideFull;
+                _suppressedByAutoHide = wantHideAuto;
+                if (Visible) Hide();
                 return;
             }
 
-            if (_suppressedByFullscreen)
+            if (_suppressedByFullscreen || _suppressedByAutoHide)
             {
                 _suppressedByFullscreen = false;
+                _suppressedByAutoHide = false;
                 RepositionAndRender(true);
                 if (!Visible) Show();
                 ReassertTopmost();
@@ -259,20 +282,23 @@ namespace PcActivityMonitor
             if (count <= 0) count = 4;
 
             int h = Math.Max(Theme.S(26), Math.Min(taskbarHeight - Theme.S(4), Theme.S(38)));
-            int padX = Theme.S(8);
-            int colGap = Theme.S(10);
+            float fontScale = (_config != null ? _config.FontScalePercent : 100) / 100f;
+            float densityMult = (_config != null && _config.Density == WidgetDensity.Compact) ? 0.88f
+                : ((_config != null && _config.Density == WidgetDensity.Relaxed) ? 1.14f : 1.0f);
+            int padX = (int)Math.Round(Theme.S(8) * densityMult);
+            int colGap = (int)Math.Round(Theme.S(10) * densityMult);
 
             if (_config.TaskbarTwoLine && count >= 2)
             {
                 int cols = (count + 1) / 2;
-                int colW = Theme.S(80);
+                int colW = (int)Math.Round(Theme.S(80) * fontScale * densityMult);
                 int w = padX * 2 + cols * colW + Math.Max(0, cols - 1) * colGap;
                 return new Size(w, h);
             }
             else
             {
-                int itemW = Theme.S(76);
-                int w = padX * 2 + count * itemW + Math.Max(0, count - 1) * Theme.S(8);
+                int itemW = (int)Math.Round(Theme.S(76) * fontScale * densityMult);
+                int w = padX * 2 + count * itemW + Math.Max(0, count - 1) * (int)Math.Round(Theme.S(8) * densityMult);
                 return new Size(w, h);
             }
         }
@@ -480,7 +506,8 @@ namespace PcActivityMonitor
         protected override void OnMouseDown(MouseEventArgs e)
         {
             base.OnMouseDown(e);
-            if (e.Button == MouseButtons.Left && (Control.ModifierKeys & Keys.Shift) != 0)
+            if (e.Button == MouseButtons.Left && (Control.ModifierKeys & Keys.Shift) != 0 &&
+                (_config == null || !_config.WidgetLockPosition))
             {
                 _dragging = true;
                 _dragStartScreen = Cursor.Position;
@@ -524,7 +551,7 @@ namespace PcActivityMonitor
         private void ShowBarMenu(Point screenPt)
         {
             if (_menu != null) { _menu.Dispose(); _menu = null; }
-            _menu = new ContextMenuStrip();
+            _menu = new KoraContextMenuStrip();
 
             var cfgItem = new ToolStripMenuItem("自定义显示指标与预警...");
             cfgItem.Click += delegate { if (OpenConfigRequested != null) OpenConfigRequested(this, EventArgs.Empty); };
@@ -580,6 +607,11 @@ namespace PcActivityMonitor
         }
 
         // ----------------------------------------------------------- OS Taskbar & Fullscreen Detection
+        internal static bool IsFullscreenActiveStatic()
+        {
+            return IsFullscreenActive();
+        }
+
         internal static bool IsFullscreenActive()
         {
             try
@@ -587,8 +619,10 @@ namespace PcActivityMonitor
                 int state;
                 if (SHQueryUserNotificationState(out state) == 0)
                 {
-                    // QUNS_BUSY (2) or QUNS_RUNNING_D3D_FULL_SCREEN (3)
-                    if (state == 2 || state == 3) return true;
+                    // ONLY treat QUNS_RUNNING_D3D_FULL_SCREEN (3) as automatic fullscreen.
+                    // Never hide on QUNS_BUSY (2), which Windows 11 routinely reports on normal
+                    // desktops (Focus Assist / Do Not Disturb / borderless shell overlays).
+                    if (state == 3) return true;
                 }
             }
             catch (Exception) { }
@@ -596,23 +630,79 @@ namespace PcActivityMonitor
             try
             {
                 IntPtr fg = GetForegroundWindow();
-                if (fg == IntPtr.Zero) return false;
+                if (fg == IntPtr.Zero || !IsWindowVisible(fg)) return false;
+
+                // Never treat our own Kora windows as fullscreen apps
+                uint fgPid;
+                GetWindowThreadProcessId(fg, out fgPid);
+                if (fgPid == (uint)System.Diagnostics.Process.GetCurrentProcess().Id)
+                    return false;
+
                 IntPtr taskbar = FindWindowW("Shell_TrayWnd", null);
                 if (fg == taskbar) return false;
 
                 var cls = new StringBuilder(64);
                 GetClassNameW(fg, cls, cls.Capacity);
                 string cName = cls.ToString();
-                if (cName == "Progman" || cName == "WorkerW" || cName == "Shell_TrayWnd" || cName == "Shell_SecondaryTrayWnd")
+                if (cName == "Progman" || cName == "WorkerW" || cName == "Shell_TrayWnd" ||
+                    cName == "Shell_SecondaryTrayWnd" || cName == "NotifyIconOverflowWindow" ||
+                    cName == "Windows.UI.Core.CoreWindow")
+                    return false;
+
+                // Normal maximized apps (browsers, IDEs, Explorer) carry WS_CAPTION even when
+                // auto-hide taskbar makes WorkingArea == Monitor.Bounds. Only true borderless
+                // fullscreen games/videos drop WS_CAPTION (or report QUNS_RUNNING_D3D_FULL_SCREEN).
+                const int GWL_STYLE = -16;
+                const int WS_CAPTION = 0x00C00000;
+                int style = GetWindowLong(fg, GWL_STYLE);
+                if ((style & WS_CAPTION) == WS_CAPTION)
                     return false;
 
                 RECT rc;
                 if (!GetWindowRect(fg, out rc)) return false;
+                if (rc.Right <= rc.Left || rc.Bottom <= rc.Top) return false;
                 Screen scr = Screen.FromHandle(fg);
                 if (scr == null) return false;
                 Rectangle b = scr.Bounds;
-                return rc.Left <= b.Left + 2 && rc.Top <= b.Top + 2 &&
-                       rc.Right >= b.Right - 2 && rc.Bottom >= b.Bottom - 2;
+                // True borderless fullscreen covers the entire monitor bounds INCLUDING the taskbar band
+                return rc.Left <= b.Left + 1 && rc.Top <= b.Top + 1 &&
+                       rc.Right >= b.Right - 1 && rc.Bottom >= b.Bottom - 1;
+            }
+            catch (Exception)
+            {
+                return false;
+            }
+        }
+
+        internal static bool IsTaskbarAutoHideEnabled()
+        {
+            try
+            {
+                var abd = new APPBARDATA { cbSize = (uint)Marshal.SizeOf(typeof(APPBARDATA)) };
+                IntPtr state = SHAppBarMessage(4 /* ABM_GETSTATE */, ref abd);
+                return (state.ToInt64() & 1 /* ABS_AUTOHIDE */) != 0;
+            }
+            catch (Exception)
+            {
+                return false;
+            }
+        }
+
+        internal static bool IsTaskbarCurrentlyAutoHidden()
+        {
+            if (!IsTaskbarAutoHideEnabled()) return false;
+            Rectangle tb = GetTaskbarRect();
+            if (tb.IsEmpty) return true;
+            try
+            {
+                Screen scr = Screen.FromRectangle(tb);
+                if (scr == null) scr = Screen.PrimaryScreen;
+                if (scr == null) return false;
+                Rectangle visible = Rectangle.Intersect(tb, scr.Bounds);
+                bool horizontal = tb.Width >= tb.Height;
+                int visibleThickness = horizontal ? visible.Height : visible.Width;
+                // Auto-hidden taskbar leaves only a 0..4 px trigger sliver on screen; hide our strip so it never blocks wake hover!
+                return visibleThickness < 14;
             }
             catch (Exception)
             {
@@ -701,7 +791,8 @@ namespace PcActivityMonitor
                 var dstPt = new NativePoint { X = bounds.X, Y = bounds.Y };
                 var srcPt = new NativePoint { X = 0, Y = 0 };
                 var size = new NativeSize { Width = bounds.Width, Height = bounds.Height };
-                var blend = new BlendFunction { Op = 0, Flags = 0, Alpha = 255, Format = 1 };
+                byte opacityByte = (byte)Math.Max(153, Math.Min(255, (int)Math.Round(255.0 * ((_config != null ? _config.WidgetOpacityPercent : 96) / 100.0))));
+                var blend = new BlendFunction { Op = 0, Flags = 0, Alpha = opacityByte, Format = 1 };
                 UpdateLayeredWindow(Handle, screenDc, ref dstPt, ref size, _memDc, ref srcPt, 0, ref blend, 2 /* ULW_ALPHA */);
             }
             catch (Exception) { }
@@ -766,6 +857,16 @@ namespace PcActivityMonitor
         }
 
         [StructLayout(LayoutKind.Sequential)]
+        private struct APPBARDATA
+        {
+            public uint cbSize;
+            public IntPtr hWnd;
+            public uint uCallbackMessage;
+            public uint uEdge;
+            public RECT rc;
+            public IntPtr lParam;
+        }
+        [StructLayout(LayoutKind.Sequential)]
         private struct RECT { public int Left, Top, Right, Bottom; }
         [StructLayout(LayoutKind.Sequential)]
         private struct NativePoint { public int X, Y; }
@@ -789,12 +890,22 @@ namespace PcActivityMonitor
         private static extern bool GetWindowRect(IntPtr hwnd, out RECT rect);
         [DllImport("user32.dll")]
         private static extern IntPtr GetForegroundWindow();
+        [DllImport("user32.dll")]
+        private static extern bool IsWindowVisible(IntPtr hwnd);
+        [DllImport("user32.dll")]
+        private static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint processId);
         [DllImport("user32.dll", CharSet = CharSet.Unicode)]
         private static extern int GetClassNameW(IntPtr hwnd, StringBuilder sb, int maxCount);
+        [DllImport("shell32.dll")]
+        private static extern IntPtr SHAppBarMessage(uint dwMessage, ref APPBARDATA pData);
         [DllImport("shell32.dll")]
         private static extern int SHQueryUserNotificationState(out int state);
         [DllImport("user32.dll")]
         private static extern bool SetWindowPos(IntPtr hwnd, IntPtr insertAfter, int x, int y, int cx, int cy, uint flags);
+        [DllImport("user32.dll")]
+        private static extern int GetWindowLong(IntPtr hwnd, int index);
+        [DllImport("user32.dll")]
+        private static extern int SetWindowLong(IntPtr hwnd, int index, int newValue);
         [DllImport("user32.dll")]
         private static extern IntPtr GetDC(IntPtr hwnd);
         [DllImport("user32.dll")]

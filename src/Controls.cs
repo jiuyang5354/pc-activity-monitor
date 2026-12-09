@@ -2273,10 +2273,17 @@ namespace PcActivityMonitor
             int dataOffset = count - visibleCount;
             int startSlot = BarMaxSlots - visibleCount;
             float slotW = plot.Width / BarMaxSlots;
-            float barW = Math.Max(Theme.Sf(2.4f), Math.Min(Theme.Sf(5.5f), slotW * 0.58f));
-            float usableH = Math.Max(Theme.Sf(6f), plot.Height - Theme.Sf(7f));
+            float usableH = Math.Max(Theme.Sf(8f), plot.Height - Theme.Sf(7f));
             float scrubT = _scrubAlpha.Value;
             int activeIdx = _scrubbing ? _scrubIndex : _lastHighlightIndex;
+            int focusSlot = (scrubT > 0.02f && activeIdx >= dataOffset && activeIdx < count)
+                ? (startSlot + (activeIdx - dataOffset))
+                : (BarMaxSlots - 1);
+
+            // OpenMotion 15-run-cadence-telemetry calibrated 4x4 DIP dot-matrix cadence chart
+            float pitchY = Math.Max(Theme.Sf(4.0f), Math.Min(Theme.Sf(5.2f), slotW * 0.72f));
+            int maxRows = Math.Max(3, (int)Math.Floor(usableH / pitchY));
+            float baseDotR = Math.Max(Theme.Sf(1.15f), Math.Min(Theme.Sf(2.25f), Math.Min(slotW, pitchY) * 0.34f));
 
             float dotCx = 0f;
             float dotCy = 0f;
@@ -2288,34 +2295,39 @@ namespace PcActivityMonitor
                 int dataIdx = dataOffset + i;
                 float frac = Math.Max(0f, Math.Min(1f, _barTweens[slot].Value));
                 float bh = Math.Max(Theme.Sf(3f), frac * usableH);
-                float bx = plot.X + slot * slotW + (slotW - barW) * 0.5f;
+                float cx = plot.X + slot * slotW + slotW * 0.5f;
                 float by = plot.Bottom - 1f - bh;
 
-                float normalMix = (i == visibleCount - 1) ? 1.0f : 0.42f;
-                float mix;
-                if (scrubT > 0.01f)
+                int topRow = Math.Max(0, Math.Min(maxRows - 1, (int)Math.Floor((bh / usableH) * maxRows)));
+                float distToFocus = Math.Abs(slot - focusSlot);
+                float recency = Math.Max(0f, 1f - distToFocus / Math.Max(4f, BarMaxSlots * 0.28f));
+                if (scrubT > 0.02f && dataIdx != activeIdx)
                 {
-                    float scrubMix = (dataIdx == activeIdx) ? 1.0f : 0.34f;
-                    mix = normalMix + (scrubMix - normalMix) * scrubT;
-                }
-                else
-                {
-                    mix = normalMix;
+                    recency *= (1f - 0.55f * scrubT);
                 }
 
-                Color barColor = mix >= 0.99f ? activeAccent : Theme.LerpColor(Theme.Well, activeAccent, mix);
-                var barRect = new RectangleF(bx, by, barW, bh);
-                using (GraphicsPath bp = Theme.CreateRoundedRect(barRect, Math.Min(barW * 0.5f, Theme.Sf(2.4f))))
-                using (var br = new SolidBrush(barColor))
+                for (int row = 0; row <= topRow; row++)
                 {
-                    g.FillPath(br, bp);
+                    bool isTop = (row == topRow);
+                    float depthFrac = topRow > 0 ? (row / (float)topRow) : 1f;
+                    float vRad = 0.64f + 0.36f * depthFrac;
+                    float effRadMult = 0.78f + 0.22f * recency;
+                    float r = baseDotR * vRad * effRadMult * (isTop ? 1.16f : 0.94f);
+                    float cy = plot.Bottom - Theme.Sf(2.5f) - row * pitchY;
+                    if (cy < plot.Y + Theme.Sf(1.5f)) continue;
+
+                    float colorMix = Math.Max(0.20f, Math.Min(1.0f, 0.28f + 0.42f * depthFrac + 0.38f * recency + (isTop ? 0.16f : 0f)));
+                    Color dotCol = colorMix >= 0.98f ? activeAccent : Theme.LerpColor(Theme.Well, activeAccent, colorMix);
+                    using (var br = new SolidBrush(dotCol))
+                    {
+                        g.FillEllipse(br, cx - r, cy - r, r * 2f, r * 2f);
+                    }
                 }
 
-                // Live frontier breathing beacon on newest bar when not scrubbing
+                // Live frontier breathing beacon on newest column when not scrubbing
                 if (i == visibleCount - 1 && scrubT <= 0.05f)
                 {
                     float sonar = _beaconPhase % 1f;
-                    float bcx = bx + barW * 0.5f;
                     float bcy = Math.Max(plot.Y + Theme.Sf(2.5f), by - Theme.Sf(3.5f));
                     float sr = Theme.Sf(2.2f) + sonar * Theme.Sf(5.5f);
                     int sa = (int)Math.Round((1f - sonar) * (1f - sonar) * (Theme.IsDark ? 160f : 115f));
@@ -2323,31 +2335,40 @@ namespace PcActivityMonitor
                     {
                         using (var sp = new Pen(Color.FromArgb(sa, Theme.IsDark ? Theme.AccentBright : activeAccent), Theme.Sf(1.1f)))
                         {
-                            g.DrawEllipse(sp, bcx - sr, bcy - sr, sr * 2f, sr * 2f);
+                            g.DrawEllipse(sp, cx - sr, bcy - sr, sr * 2f, sr * 2f);
                         }
                     }
                     float dr = Theme.Sf(2.0f);
                     using (var db = new SolidBrush(Theme.IsDark ? Theme.AccentBright : activeAccent))
                     {
-                        g.FillEllipse(db, bcx - dr, bcy - dr, dr * 2f, dr * 2f);
+                        g.FillEllipse(db, cx - dr, bcy - dr, dr * 2f, dr * 2f);
                     }
                 }
 
                 if (scrubT > 0.02f && dataIdx == activeIdx)
                 {
-                    dotCx = bx + barW * 0.5f;
+                    dotCx = cx;
                     dotCy = Math.Max(plot.Y + Theme.Sf(2.5f), by - Theme.Sf(4.5f));
                     hasDot = true;
                 }
             }
 
+            // 1px dot every 4px dotted live / scrub cursor hairline (15-run-cadence-telemetry)
             if (hasDot)
             {
                 int dotAlpha = (int)Math.Round(255f * scrubT);
                 if (dotAlpha > 4)
                 {
-                    float haloR = Theme.Sf(3.4f);
-                    float dotR = Theme.Sf(2.2f);
+                    using (var hairBr = new SolidBrush(Theme.WithAlpha(Theme.TextMuted, (int)(dotAlpha * 0.55f))))
+                    {
+                        float stepY = Theme.Sf(4f);
+                        for (float py = plot.Y; py <= plot.Bottom - 2f; py += stepY)
+                        {
+                            g.FillRectangle(hairBr, dotCx - 0.5f, py, Theme.Sf(1.1f), Theme.Sf(1.3f));
+                        }
+                    }
+                    float haloR = Theme.Sf(3.6f);
+                    float dotR = Theme.Sf(2.3f);
                     using (var halo = new SolidBrush(Theme.WithAlpha(Theme.CardSurface, dotAlpha)))
                     using (var dot = new SolidBrush(Theme.WithAlpha(activeAccent, dotAlpha)))
                     {

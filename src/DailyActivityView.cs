@@ -20,6 +20,7 @@ namespace PcActivityMonitor
         private readonly ProjectRules rules;
         private readonly DailyActivityTracker tracker;
         private readonly ProjectSummaryView projects;
+        private readonly ActivityHeatmapControl heatmap = new ActivityHeatmapControl();
         private readonly Label heading = new Label();
         private readonly Label summary = new Label();
         private readonly Label empty = new Label();
@@ -60,10 +61,20 @@ namespace PcActivityMonitor
             tabs.AccessibleName = "时间使用视图";
             tabs.SetItems(new SegmentedTabItem { Label = "活动", Value = "DAY" },
                 new SegmentedTabItem { Label = "项目", Value = "PROJECTS" },
-                new SegmentedTabItem { Label = "近7天", Value = "WEEK" });
+                new SegmentedTabItem { Label = "近7天", Value = "WEEK" },
+                new SegmentedTabItem { Label = "热力图", Value = "HEATMAP" });
             tabs.SelectedIndexChanged += delegate
             {
                 pastWeek = null;
+                RefreshSelection();
+            };
+            heatmap.DateSelected += delegate(object sender, DateTime dt)
+            {
+                DateTime clamped = dt > today ? today : (dt < datePicker.MinDate ? datePicker.MinDate : dt);
+                changingDate = true;
+                try { datePicker.Value = clamped; }
+                finally { changingDate = false; }
+                tabs.SelectedIndex = 0;
                 RefreshSelection();
             };
             datePicker.AccessibleName = "选择活动日期";
@@ -83,7 +94,7 @@ namespace PcActivityMonitor
             assign.AccessibleName = "将选中的活动归入项目";
             assign.Click += delegate { EditSelected(); };
             ConfigureGrid();
-            Controls.AddRange(new Control[] { heading, summary, datePicker, tabs, exportCsv, timeline, chips, assign, grid, empty, hours, projects });
+            Controls.AddRange(new Control[] { heading, summary, datePicker, tabs, exportCsv, timeline, chips, assign, grid, empty, hours, projects, heatmap });
             empty.BringToFront();
             rules.Changed += RulesChanged;
             Theme.ThemeChanged += ThemeChanged;
@@ -176,11 +187,13 @@ namespace PcActivityMonitor
             bool day = tabs.SelectedIndex == 0;
             bool live = datePicker.Value.Date == today;
             bool week = tabs.SelectedIndex == 2;
-            heading.Text = week ? "近七天项目" : (live ? "今日" : "当日") + (day ? "活动" : "项目");
-            datePicker.Visible = !week;
+            bool heat = tabs.SelectedIndex == 3;
+            heading.Text = heat ? "专注热力图" : (week ? "近七天项目" : (live ? "今日" : "当日") + (day ? "活动" : "项目"));
+            datePicker.Visible = !week && !heat;
             timeline.Visible = grid.Visible = chips.Visible = assign.Visible = hours.Visible = day;
             empty.Visible = day && rows.Count == 0;
-            projects.Visible = !day;
+            projects.Visible = !day && !heat;
+            heatmap.Visible = heat;
         }
 
         private void RulesChanged(object sender, EventArgs e)
@@ -252,6 +265,17 @@ namespace PcActivityMonitor
         private void RefreshSelection()
         {
             ShowTab();
+            if (tabs.SelectedIndex == 3)
+            {
+                List<DailyActivitySnapshot> range = tracker.GetRange(today.AddDays(-48), today.AddDays(-1));
+                range.Add(todaySnapshot ?? tracker.GetDay(today));
+                heatmap.SetDays(range, true);
+                ActivityHeatmapStats hs = heatmap.Stats;
+                summary.Text = today.AddDays(-48).ToString("yyyy-MM-dd") + " 至 " + today.ToString("yyyy-MM-dd")
+                    + "  |  活跃 " + hs.ActiveDays + " 天  |  当前连续 " + hs.CurrentStreak + " 天";
+                exportCsv.Enabled = false;
+                return;
+            }
             if (tabs.SelectedIndex == 2)
             {
                 if (pastWeek == null)
@@ -454,11 +478,12 @@ namespace PcActivityMonitor
             tabs.SetBounds(tabsRight - tabWidth, controlsTop, tabWidth, rowH);
             datePicker.SetBounds(separateRow ? leftX : tabs.Left - gap - dateWidth,
                 controlsTop + (rowH - datePicker.PreferredHeight) / 2, Math.Min(dateWidth, Math.Max(1,tabs.Left - leftX - gap)), datePicker.PreferredHeight);
-            int headingRight = separateRow ? exportCsv.Left : (tabs.SelectedIndex == 2 ? tabs.Left : datePicker.Left);
+            int headingRight = separateRow ? exportCsv.Left : ((tabs.SelectedIndex == 2 || tabs.SelectedIndex == 3) ? tabs.Left : datePicker.Left);
             heading.SetBounds(leftX, pad, Math.Max(1, headingRight - leftX - gap), Theme.S(32));
             summary.SetBounds(leftX, Math.Max(heading.Bottom, tabs.Bottom), w, Theme.S(23));
             int top = summary.Bottom + Theme.S(compactH ? 6 : 10);
             projects.SetBounds(leftX, top, w, Math.Max(1, Height - top - pad));
+            heatmap.SetBounds(leftX, top, w, Math.Max(1, Height - top - pad));
 
             int timelineH = Theme.S(compactH ? 72 : 85);
             timeline.SetBounds(leftX, top, w, timelineH);

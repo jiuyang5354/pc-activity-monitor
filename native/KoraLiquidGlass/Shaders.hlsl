@@ -69,6 +69,12 @@ cbuffer GlassParams : register(b0)
 
     // xy = HUD overlay origin in viewport-local px, zw = Dock overlay origin in viewport-local px
     float4 uOverlayOrigins;
+
+    // xy = monitor border rect center in viewport-local px, zw = half-width / half-height px
+    float4 uEdgeWall;
+
+    // x = edgeSmoothK px, y = pullBoost (0..1), z = activeEdge (0=off,1=Top,2=Bottom,3=Left,4=Right), w = edgeBlend (0..1)
+    float4 uEdgeParams;
 };
 
 Texture2D    DesktopTex     : register(t0);
@@ -151,15 +157,38 @@ float evalDropSdf(float2 p, float dpiScale)
     return d;
 }
 
+float evalEdgeWallSdf(float2 p)
+{
+    float edge = uEdgeParams.z;
+    if (edge < 0.5) return 1e5;
+    // +1.0px inset guarantees alpha == 0.0 far from the pill along the border, while smin pulls genuine concave fillets & liquid neck
+    if (edge < 1.5) return (p.y - (uEdgeWall.y - uEdgeWall.w)) + 1.0;       // Top screen border
+    if (edge < 2.5) return ((uEdgeWall.y + uEdgeWall.w) - p.y) + 1.0;       // Bottom border
+    if (edge < 3.5) return (p.x - (uEdgeWall.x - uEdgeWall.z)) + 1.0;       // Left screen border
+    return ((uEdgeWall.x + uEdgeWall.z) - p.x) + 1.0;                       // Right screen border
+}
+
+float evalHudWithEdgeSdf(float2 p)
+{
+    float dH = evalHudSdf(p);
+    float kEdge = uEdgeParams.x * uEdgeParams.w;
+    if (kEdge > 0.5 && uEdgeParams.z > 0.5)
+    {
+        float dW = evalEdgeWallSdf(p);
+        dH = smin(dH, dW, kEdge);
+    }
+    return dH;
+}
+
 float sceneSdf(float2 p)
 {
     bool hasHud = uColorParams.z > 0.5;
     bool hasDock = uColorParams.w > 0.5;
     float res = 1e5;
     if (hasHud && hasDock)
-        res = smin(evalHudSdf(p), evalDockSdf(p), uRes.w);
+        res = smin(evalHudWithEdgeSdf(p), evalDockSdf(p), uRes.w);
     else if (hasHud)
-        res = evalHudSdf(p);
+        res = evalHudWithEdgeSdf(p);
     else if (hasDock)
         res = evalDockSdf(p);
     return res;
@@ -282,16 +311,25 @@ float4 PS(VsOut inp) : SV_TARGET
     bool hasHud = uColorParams.z > 0.5;
     bool hasDock = uColorParams.w > 0.5;
 
-    float dH = hasHud ? evalHudSdf(p) : 1e5;
+    float dHraw = hasHud ? evalHudSdf(p) : 1e5;
+    float dH = hasHud ? evalHudWithEdgeSdf(p) : 1e5;
     float dD = hasDock ? evalDockSdf(p) : 1e5;
     float d = (hasHud && hasDock) ? smin(dH, dD, uRes.w) : min(dH, dD);
 
     // 1. Per-pixel bgLuma-adaptive soft feathered ambient + contact drop shadow (exact index.html lines 892-898)
+    // Use raw pill/dock SDF for cast shadow so the infinite screen-border wall never casts a rectangular band across earPad.
     float3 bgSrgb = resolveDesktopSrgb(sampleDesktopRaw(cropUv));
     float bgLuma = dot(bgSrgb, float3(0.2126, 0.7152, 0.0722));
-    float dShad = sceneSdf(p - float2(0.0, 5.0 * dpiScale));
+    float2 pShad = p - float2(0.0, 5.0 * dpiScale);
+    float dShadH = hasHud ? evalHudSdf(pShad) : 1e5;
+    float dShadD = hasDock ? evalDockSdf(pShad) : 1e5;
+    float dShad = (hasHud && hasDock) ? smin(dShadH, dShadD, uRes.w) : min(dShadH, dShadD);
+    float kEdge = uEdgeParams.x * uEdgeParams.w;
+    float edgeMask = (kEdge > 0.5 && uEdgeParams.z > 0.5 && hasHud)
+        ? smoothstep(kEdge * 1.15, kEdge * 0.15, dHraw)
+        : 1.0;
     float shadAlpha = exp(-max(0.0, dShad) * 0.095 * invDpi) * smoothstep(22.0 * dpiScale, 0.0, max(0.0, dShad)) * lerp(0.32, 0.17, bgLuma);
-    float contact = exp(-max(0.0, d) * 0.42 * invDpi) * smoothstep(6.0 * dpiScale, 0.0, max(0.0, d)) * lerp(0.16, 0.09, bgLuma);
+    float contact = exp(-max(0.0, d) * 0.42 * invDpi) * smoothstep(6.0 * dpiScale, 0.0, max(0.0, d)) * lerp(0.16, 0.09, bgLuma) * edgeMask;
     float outsideAlpha = clamp((shadAlpha + contact) * smoothstep(-0.5, 1.5, d), 0.0, 0.45);
     float3 shadowCol = float3(0.03, 0.06, 0.12);
 

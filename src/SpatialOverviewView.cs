@@ -68,6 +68,7 @@ namespace PcActivityMonitor
         private readonly PointerSpotlightTracker _spotlight = new PointerSpotlightTracker();
         private readonly GridBeamField _gridBeam = new GridBeamField();
         private readonly PulseWaveList _pulses = new PulseWaveList();
+        private readonly KippeFoldProgressLine _workstationFold = new KippeFoldProgressLine();
         private readonly RollingNumberAnimator[] _kpiRollers = new RollingNumberAnimator[4];
         private readonly Bitmap[] _deviceFaces = new Bitmap[8];
         private readonly int[] _faceStates = new int[8];
@@ -297,7 +298,9 @@ namespace PcActivityMonitor
         {
             if (_isLive == live) return;
             _isLive = live;
+            _workstationFold.SetPaused(!live, live ? 0.78f : 0.58f);
             _screenLayerDirty = true;
+            AnimationScheduler.Wake();
             Invalidate();
         }
 
@@ -633,6 +636,8 @@ namespace PcActivityMonitor
             Rectangle oldSpot = _spotlight.PaintBounds;
             bool spotMoved = _spotlight.Step(dt);
             bool pulseMoved = _pulses.Step(dt);
+            bool foldMoved = _workstationFold.Step(dt);
+            if (foldMoved) InvalidateMapArea();
             bool kpiRolling = false;
             for (int i = 0; i < _kpiRollers.Length; i++)
             {
@@ -1861,10 +1866,19 @@ namespace PcActivityMonitor
                     bool hovered = i == _hoveredSlot;
                     bool isHotplug = _hotplugBeamActive && !string.IsNullOrEmpty(_hotplugBeamKey)
                         && string.Equals(slot.Port.Key, _hotplugBeamKey, StringComparison.OrdinalIgnoreCase);
-                    Color beamColor = slot.IsSlow ? Theme.Amber : Theme.Accent;
+
+                    // Link-aware semantics (OpenMotion 11-anuar-node-connections):
+                    // SuperSpeed 5G/10G+ = fast emerald flow, Slow/Warn = amber pulse, BT = calm cobalt pulse
+                    string spdShort = DeviceClassifier.ShortSpeed(slot.Port);
+                    bool isSuper = !slot.Port.IsBluetooth && (spdShort == "5G" || spdShort == "10G+");
+                    bool isBtCrit = slot.Port.IsBluetooth && slot.Port.BatteryPercent.HasValue && slot.Port.BatteryPercent.Value <= 10 && !slot.Port.IsCharging;
+                    Color beamColor = isBtCrit ? Theme.Red
+                        : (slot.IsSlow ? Theme.Amber
+                        : (isSuper ? Theme.Emerald : Theme.Accent));
+                    float ambientSpeed = isSuper ? 0.52f : (slot.IsSlow ? 0.24f : (slot.Port.IsBluetooth ? 0.28f : 0.36f));
 
                     Color wireColor = selected ? Theme.Accent
-                        : (slot.IsSlow ? Theme.WireSlow : (hovered ? Theme.HairlineStrong : Theme.WireNormal));
+                        : (isBtCrit ? Theme.Red : (slot.IsSlow ? Theme.WireSlow : (hovered ? Theme.HairlineStrong : Theme.WireNormal)));
                     if (isHotplug && !selected)
                     {
                         wireColor = Theme.LerpColor(wireColor, beamColor, 0.42f);
@@ -1888,6 +1902,18 @@ namespace PcActivityMonitor
                         if (isHotplug)
                         {
                             float hpPhase = Math.Max(0f, Math.Min(1f, _hotplugBeamElapsed / HotplugBeamDuration));
+                            // OpenMotion 11-anuar-node-connections cubic port-latch falloff: 0.31 + 0.24*t + 0.45*t^3
+                            float latchDecay = 1f - hpPhase;
+                            float nearSocket = Math.Max(0f, Math.Min(1f, 1f - hpPhase));
+                            float latchIntensity = latchDecay * (0.31f + 0.24f * nearSocket + 0.45f * nearSocket * nearSocket * nearSocket);
+                            if (latchIntensity > 0.04f)
+                            {
+                                float sr = Theme.Sf(4.5f + 5.0f * latchIntensity);
+                                using (var sb = new SolidBrush(Theme.WithAlpha(beamColor, (int)Math.Round(180f * latchIntensity))))
+                                {
+                                    g.FillEllipse(sb, slot.WireStart.X - sr, slot.WireStart.Y - sr, sr * 2f, sr * 2f);
+                                }
+                            }
                             DrawAnimatedBeam(g, slot, hpPhase, beamColor, 1.0f);
                         }
                         else if ((selected || hovered) && _wireCycleTime <= WireTravelDuration)
@@ -1896,11 +1922,11 @@ namespace PcActivityMonitor
                         }
                         else if (_isLive)
                         {
-                            // Subtle continuous ambient telemetry packet gliding from each connected peripheral to the host
-                            float cycle = (_ambientClock * 0.34f + i * 0.23f) % 1.45f;
+                            // Continuous ambient telemetry packet whose cadence reflects link speed / state
+                            float cycle = (_ambientClock * ambientSpeed + i * 0.23f) % 1.45f;
                             if (cycle <= 1.0f)
                             {
-                                DrawAnimatedBeam(g, slot, cycle, beamColor, Theme.IsDark ? 0.52f : 0.42f);
+                                DrawAnimatedBeam(g, slot, cycle, beamColor, Theme.IsDark ? 0.56f : 0.44f);
                             }
                         }
                     }
@@ -2511,7 +2537,7 @@ namespace PcActivityMonitor
             int screenH = (int)Math.Round(bounds.Height * .78);
             int inset = Theme.S(5);
             var inner = new Rectangle(bounds.X + inset, bounds.Y + inset, Math.Max(20, bounds.Width - inset * 2), Math.Max(20, screenH - inset * 2));
-            // Subtle live telemetry waveform bars across workstation screen
+            // Subtle live telemetry waveform bars OR 08-kippe-progress-motion fold line when paused
             int barCount = 12;
             float barsPad = Theme.Sf(10f);
             float barsW = Math.Max(16f, inner.Width - barsPad * 2f);
@@ -2520,14 +2546,22 @@ namespace PcActivityMonitor
             float baseLineY = inner.Bottom - Theme.Sf(16f);
             float maxBarH = Math.Max(Theme.Sf(6f), inner.Height * 0.28f);
             float cpuSeed = _cpuPercent.HasValue ? (float)Math.Max(0.18, Math.Min(1.0, _cpuPercent.Value / 100.0)) : 0.32f;
-            using (var main = new SolidBrush(Theme.WithAlpha(Theme.Accent, Theme.IsDark ? 165 : 140)))
-            using (var tip = new SolidBrush(Theme.AccentBright))
-            for (int b = 0; b < barCount; b++)
+            if (!_isLive)
             {
-                float wave = 0.55f + 0.45f * (float)Math.Sin(_ambientClock * 2.8f + b * 0.72f);
-                float h = Math.Max(Theme.Sf(3f), maxBarH * (0.28f + 0.72f * cpuSeed) * wave);
-                float bx = inner.X + barsPad + b * (bw + bGap);
-                g.FillRectangle(b == barCount - 1 ? tip : main, bx, baseLineY - h, bw, h);
+                var foldRect = new RectangleF(inner.X + barsPad, baseLineY - maxBarH, barsW, maxBarH);
+                _workstationFold.Draw(g, foldRect, Theme.Accent, Theme.Amber);
+            }
+            else
+            {
+                using (var main = new SolidBrush(Theme.WithAlpha(Theme.Accent, Theme.IsDark ? 165 : 140)))
+                using (var tip = new SolidBrush(Theme.AccentBright))
+                for (int b = 0; b < barCount; b++)
+                {
+                    float wave = 0.55f + 0.45f * (float)Math.Sin(_ambientClock * 2.8f + b * 0.72f);
+                    float h = Math.Max(Theme.Sf(3f), maxBarH * (0.28f + 0.72f * cpuSeed) * wave);
+                    float bx = inner.X + barsPad + b * (bw + bGap);
+                    g.FillRectangle(b == barCount - 1 ? tip : main, bx, baseLineY - h, bw, h);
+                }
             }
 
             // Caption below workstation

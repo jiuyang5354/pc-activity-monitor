@@ -330,20 +330,73 @@ namespace PcActivityMonitor
         }
 
         /// <summary>
-        /// Computes a full-desktop DirectComposition stage rect inset by 2 px on every edge.
-        /// A WS_EX_TOPMOST window covering 100% of a monitor's bounds causes Windows Shell
-        /// (explorer.exe) to trigger QUNS_RUNNING_D3D_FULL_SCREEN and suppress auto-hide
-        /// taskbar popups and Focus Assist notifications; a 2 px inset keeps QUNS=5 and
-        /// Shell_TrayWnd TopMost=1 while keeping the pill (clamped >= 4 DIP from edges)
-        /// completely unclipped.
+        /// Computes a compact DirectComposition stage rect around the active HUD (collapsed +
+        /// expanded + liquid-edge ear fillets) and optional companion Tweaks panel.
+        /// Keeping the DComp host window compact (typically ~3% of the monitor) guarantees
+        /// Windows 10/11 explorer.exe NEVER classifies it as a fullscreen/rude overlay and
+        /// NEVER blocks auto-hide taskbar summoning, while letting the top/left/right edges
+        /// reach exact physical pixel 0 for seamless screen-border liquid glass fusion.
+        /// </summary>
+        public static Rectangle ComputeCompactStageBounds(
+            Rectangle pillRect,
+            Size expandedPillSize,
+            HudOverlayMargins margins,
+            int earPadPx,
+            Rectangle companionBounds,
+            Rectangle monitorBounds)
+        {
+            Rectangle mon = monitorBounds;
+            if (mon.Width < 1 || mon.Height < 1)
+                mon = new Rectangle(0, 0, 1920, 1080);
+
+            int padX = margins.Left + margins.Right + earPadPx + Theme.S(24);
+            int padY = margins.Top + margins.Bottom + earPadPx + Theme.S(24);
+            int maxW = Math.Max(pillRect.Width, expandedPillSize.Width);
+            int maxH = Math.Max(pillRect.Height, expandedPillSize.Height);
+
+            int cx = pillRect.X + pillRect.Width / 2;
+            int cy = pillRect.Y + pillRect.Height / 2;
+
+            // Cover expansion in ALL 4 directions (down from Top, up from Bottom, right from Left, left from Right)
+            int left = Math.Min(pillRect.Left, pillRect.Right - maxW) - padX;
+            int right = Math.Max(pillRect.Right, pillRect.Left + maxW) + padX;
+            int top = Math.Min(pillRect.Top, pillRect.Bottom - maxH) - padY;
+            int bottom = Math.Max(pillRect.Bottom, pillRect.Top + maxH) + padY;
+
+            Rectangle u = Rectangle.FromLTRB(left, top, right, bottom);
+            if (!companionBounds.IsEmpty && companionBounds.Width > 0 && companionBounds.Height > 0)
+            {
+                Rectangle compInflated = Rectangle.Inflate(companionBounds,
+                    margins.Left + Theme.S(28),
+                    margins.Top + Theme.S(28));
+                u = Rectangle.Union(u, compInflated);
+            }
+
+            Rectangle clipped = Rectangle.Intersect(u, mon);
+            if (clipped.Width < 16 || clipped.Height < 16)
+                clipped = new Rectangle(mon.Left, mon.Top, Math.Min(mon.Width, 640), Math.Min(mon.Height, 320));
+
+            // Never allow the host window to span full monitor width AND height (prevents fullscreen detection)
+            int minBottomReserve = Math.Max(48, Theme.S(40));
+            if (clipped.Width >= mon.Width - 16 && clipped.Height >= mon.Height - minBottomReserve)
+            {
+                clipped = new Rectangle(clipped.X, clipped.Y, clipped.Width, Math.Max(64, mon.Height - minBottomReserve));
+            }
+            return clipped;
+        }
+
+        /// <summary>
+        /// Computes a drag-only DirectComposition stage rect that leaves a safe bottom clearance
+        /// so even mid-drag Windows 10/11 explorer.exe never triggers fullscreen taskbar suppression.
         /// </summary>
         public static Rectangle ComputeSafeStageBounds(Rectangle virtualScreenBounds)
         {
             Rectangle target = virtualScreenBounds;
             if (target.Width < 1 || target.Height < 1)
                 target = new Rectangle(0, 0, 1920, 1080);
-            if (target.Width > 8 && target.Height > 8)
-                return new Rectangle(target.X + 2, target.Y + 2, target.Width - 4, target.Height - 4);
+            int bottomClearance = Math.Max(52, Theme.S(44));
+            if (target.Width > 32 && target.Height > bottomClearance + 64)
+                return new Rectangle(target.X, target.Y, target.Width, target.Height - bottomClearance);
             return target;
         }
 

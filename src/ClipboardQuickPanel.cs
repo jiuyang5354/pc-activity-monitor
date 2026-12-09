@@ -229,7 +229,9 @@ namespace PcActivityMonitor
             FormBorderStyle = FormBorderStyle.FixedDialog;
             ShowInTaskbar = MinimizeBox = MaximizeBox = false;
             AutoScaleMode = AutoScaleMode.None;
+            Icon = NativeChrome.CreateAppIcon();
             ClientSize = new Size(Theme.S(370), Theme.S(170));
+            HandleCreated += delegate { NativeChrome.Apply(this, Theme.IsDark); };
             var first = AddBinding("打开面板", panelKey, 14);
             var second = AddBinding("粘贴下一项", nextKey, 56);
             var message = new Label { AutoEllipsis = true };

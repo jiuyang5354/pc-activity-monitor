@@ -106,7 +106,7 @@ try {
             $true, $false, [double]1.0,
             [single]0, [single]0, [single]0,
             $hotFrame, $cfg, $policy,
-            $emptyRect, $false, $emptyRect, $false, $false
+            $emptyRect, $false, $emptyRect, $false, $false, $null
         )) | Out-Null
     } finally { $g.Dispose() }
 } finally { $bmp.Dispose() }

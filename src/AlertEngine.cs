@@ -36,6 +36,8 @@ namespace PcActivityMonitor
         public bool PopupEnabled = true;
         public int CooldownSeconds = 60;
         public int ConsecutiveSamplesRequired = 3;
+        public double TempHysteresisC = 3.0;
+        public double PercentHysteresis = 4.0;
         public readonly Dictionary<MonitorMetricId, MetricAlertRule> Rules = new Dictionary<MonitorMetricId, MetricAlertRule>();
 
         public static AlertPolicy CreateDefault()
@@ -65,7 +67,9 @@ namespace PcActivityMonitor
                 ColorHighlightEnabled = ColorHighlightEnabled,
                 PopupEnabled = PopupEnabled,
                 CooldownSeconds = CooldownSeconds,
-                ConsecutiveSamplesRequired = ConsecutiveSamplesRequired
+                ConsecutiveSamplesRequired = ConsecutiveSamplesRequired,
+                TempHysteresisC = TempHysteresisC,
+                PercentHysteresis = PercentHysteresis
             };
             foreach (KeyValuePair<MonitorMetricId, MetricAlertRule> kv in Rules)
             {
@@ -93,6 +97,48 @@ namespace PcActivityMonitor
 
             if (v >= rule.CriticalThreshold) return MetricSeverity.Critical;
             if (v >= rule.WarningThreshold) return MetricSeverity.Warning;
+            return MetricSeverity.Normal;
+        }
+
+        public double GetHysteresisMargin(MonitorMetricId id)
+        {
+            if (id == MonitorMetricId.CpuTemp || id == MonitorMetricId.GpuTemp || id == MonitorMetricId.DiskTemp)
+                return Math.Max(0.0, TempHysteresisC);
+            return Math.Max(0.0, PercentHysteresis);
+        }
+
+        /// <summary>
+        /// Argus-style hysteresis evaluation: escalates immediately on threshold crossing,
+        /// but requires clearing (threshold - margin) before stepping back down to avoid UI flicker.
+        /// </summary>
+        public MetricSeverity EvaluateSeverityWithHysteresis(MonitorMetricId id, double? value, MetricSeverity previousSeverity)
+        {
+            if (!ColorHighlightEnabled || !value.HasValue || double.IsNaN(value.Value) || double.IsInfinity(value.Value))
+                return MetricSeverity.Normal;
+
+            MetricAlertRule rule;
+            if (!Rules.TryGetValue(id, out rule) || !rule.Enabled)
+                return MetricSeverity.Normal;
+
+            double v = value.Value;
+            double margin = GetHysteresisMargin(id);
+            if (rule.LowerIsWorse)
+            {
+                if (v <= rule.CriticalThreshold) return MetricSeverity.Critical;
+                if (previousSeverity == MetricSeverity.Critical && v < rule.CriticalThreshold + margin)
+                    return MetricSeverity.Critical;
+                if (v <= rule.WarningThreshold) return MetricSeverity.Warning;
+                if (previousSeverity >= MetricSeverity.Warning && v < rule.WarningThreshold + margin)
+                    return MetricSeverity.Warning;
+                return MetricSeverity.Normal;
+            }
+
+            if (v >= rule.CriticalThreshold) return MetricSeverity.Critical;
+            if (previousSeverity == MetricSeverity.Critical && v > rule.CriticalThreshold - margin)
+                return MetricSeverity.Critical;
+            if (v >= rule.WarningThreshold) return MetricSeverity.Warning;
+            if (previousSeverity >= MetricSeverity.Warning && v > rule.WarningThreshold - margin)
+                return MetricSeverity.Warning;
             return MetricSeverity.Normal;
         }
 
@@ -125,6 +171,18 @@ namespace PcActivityMonitor
                         policy.CooldownSeconds = Math.Max(10, Math.Min(3600, iVal));
                     else if (key == "ConsecutiveSamplesRequired" && int.TryParse(val, NumberStyles.Integer, CultureInfo.InvariantCulture, out iVal))
                         policy.ConsecutiveSamplesRequired = Math.Max(1, Math.Min(10, iVal));
+                    else if (key == "TempHysteresisC")
+                    {
+                        double dVal;
+                        if (double.TryParse(val, NumberStyles.Float, CultureInfo.InvariantCulture, out dVal))
+                            policy.TempHysteresisC = Math.Max(0.0, Math.Min(15.0, dVal));
+                    }
+                    else if (key == "PercentHysteresis")
+                    {
+                        double dVal;
+                        if (double.TryParse(val, NumberStyles.Float, CultureInfo.InvariantCulture, out dVal))
+                            policy.PercentHysteresis = Math.Max(0.0, Math.Min(20.0, dVal));
+                    }
                     else if (key.StartsWith("Rule.", StringComparison.Ordinal))
                     {
                         string idName = key.Substring(5);
@@ -164,6 +222,8 @@ namespace PcActivityMonitor
                 sb.AppendLine("PopupEnabled=" + PopupEnabled.ToString(CultureInfo.InvariantCulture));
                 sb.AppendLine("CooldownSeconds=" + CooldownSeconds.ToString(CultureInfo.InvariantCulture));
                 sb.AppendLine("ConsecutiveSamplesRequired=" + ConsecutiveSamplesRequired.ToString(CultureInfo.InvariantCulture));
+                sb.AppendLine("TempHysteresisC=" + TempHysteresisC.ToString("0.##", CultureInfo.InvariantCulture));
+                sb.AppendLine("PercentHysteresis=" + PercentHysteresis.ToString("0.##", CultureInfo.InvariantCulture));
                 foreach (KeyValuePair<MonitorMetricId, MetricAlertRule> kv in Rules)
                 {
                     MetricAlertRule r = kv.Value;
@@ -192,11 +252,48 @@ namespace PcActivityMonitor
     {
         private readonly Dictionary<MonitorMetricId, int> _criticalStreak = new Dictionary<MonitorMetricId, int>();
         private readonly Dictionary<MonitorMetricId, DateTime> _lastPopupUtc = new Dictionary<MonitorMetricId, DateTime>();
+        private readonly Dictionary<MonitorMetricId, Queue<double>> _thermalWindows = new Dictionary<MonitorMetricId, Queue<double>>();
+        private readonly Dictionary<MonitorMetricId, MetricSeverity> _latchedSeverity = new Dictionary<MonitorMetricId, MetricSeverity>();
         public bool SessionPopupsMuted { get; set; }
 
         public void ResetStreaks()
         {
             _criticalStreak.Clear();
+            _thermalWindows.Clear();
+            _latchedSeverity.Clear();
+        }
+
+        /// <summary>
+        /// Applies a 3-sample sliding-window moving average for thermal sensors and tracks
+        /// Argus-style hysteresis severity transitions to prevent noisy threshold chatter.
+        /// </summary>
+        public double? SmoothThermalValue(MonitorMetricId id, double? raw)
+        {
+            if (!raw.HasValue || double.IsNaN(raw.Value) || double.IsInfinity(raw.Value)) return null;
+            bool isTemp = id == MonitorMetricId.CpuTemp || id == MonitorMetricId.GpuTemp || id == MonitorMetricId.DiskTemp;
+            if (!isTemp) return raw;
+            Queue<double> q;
+            if (!_thermalWindows.TryGetValue(id, out q))
+            {
+                q = new Queue<double>(4);
+                _thermalWindows[id] = q;
+            }
+            q.Enqueue(raw.Value);
+            while (q.Count > 3) q.Dequeue();
+            double sum = 0.0;
+            foreach (double sample in q) sum += sample;
+            return sum / q.Count;
+        }
+
+        public MetricSeverity EvaluateSmoothedSeverity(MonitorMetricId id, double? raw, AlertPolicy policy)
+        {
+            if (policy == null) return MetricSeverity.Normal;
+            double? smoothed = SmoothThermalValue(id, raw);
+            MetricSeverity prev;
+            _latchedSeverity.TryGetValue(id, out prev);
+            MetricSeverity next = policy.EvaluateSeverityWithHysteresis(id, smoothed, prev);
+            _latchedSeverity[id] = next;
+            return next;
         }
 
         public List<AlertNotification> Evaluate(MonitorTelemetryFrame frame, AlertPolicy policy, DateTime nowUtc)
@@ -214,8 +311,8 @@ namespace PcActivityMonitor
                     continue;
                 }
 
-                // Evaluate severity directly against threshold (even if ColorHighlightEnabled is off)
-                double? raw = MonitorMetricCatalog.ExtractNumericValue(id, frame);
+                // Evaluate severity with thermal moving-average smoothing + hysteresis
+                double? raw = SmoothThermalValue(id, MonitorMetricCatalog.ExtractNumericValue(id, frame));
                 bool suppressBattery = (id == MonitorMetricId.Battery && (frame.BatteryCharging || !frame.HasBattery));
                 BluetoothPeripheralInfo lowBt = (id == MonitorMetricId.BtPrimaryBattery && frame.Bluetooth != null)
                     ? frame.Bluetooth.GetLowestBatteryDevice()

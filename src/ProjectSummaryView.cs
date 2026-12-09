@@ -22,6 +22,8 @@ namespace PcActivityMonitor
             BackColor = Theme.CardSurface;
             ForeColor = Theme.TextPrimary;
             Font = Theme.FontBody;
+            Icon = NativeChrome.CreateAppIcon();
+            HandleCreated += delegate { NativeChrome.Apply(this, Theme.IsDark); };
             var cancel = ButtonAt("取消", width - 172, height - 51);
             cancel.DialogResult = DialogResult.Cancel;
             CancelButton = cancel;

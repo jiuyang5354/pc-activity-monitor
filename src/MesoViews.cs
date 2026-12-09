@@ -1724,6 +1724,7 @@ namespace PcActivityMonitor
         private readonly HudLiquidGlassRenderer _glass = new HudLiquidGlassRenderer();
         private readonly HudNativeGlassBackdrop _nativeBackdrop = new HudNativeGlassBackdrop();
         private bool _nativeActive;
+        private bool _stageExpandedForDrag;
         private float _nativeDpiScale;
         private bool _syncingHitTarget;
         private Rectangle _dragScreenBounds;
@@ -1734,6 +1735,10 @@ namespace PcActivityMonitor
         private bool _pinExpandedForTweaks;
         private readonly PointerSpotlightTracker _spotlight = new PointerSpotlightTracker();
         private readonly Timer _hoverTimer = new Timer();
+        private readonly Timer _edgeRetractTimer = new Timer { Interval = 360 };
+        private readonly Timer _fullscreenWatchdog = new Timer { Interval = 550 };
+        private bool _edgeAutoHideRevealed;
+        private bool _suppressedByFullscreen;
 
         // 1:1 Web-demo second-order spring physics (index.html lines 1425-1459)
         private bool _expandedTarget;
@@ -1762,6 +1767,9 @@ namespace PcActivityMonitor
 
         private Rectangle _closeRect;
         private Rectangle _tweaksRect;
+        private readonly HudReadoutInteractionState _uiState = new HudReadoutInteractionState();
+        private readonly KippeFoldProgressLine _kippeFold = new KippeFoldProgressLine();
+        private readonly Timer _copiedClearTimer = new Timer { Interval = 1600 };
         private bool _hoverClose;
         private bool _hoverTweaks;
         private bool _mouseDown;
@@ -1769,6 +1777,9 @@ namespace PcActivityMonitor
         private bool _mouseDownOnTweaks;
         private bool _dragging;
         private bool _userMoved;
+        private int _dockedEdge = 1; // 0=Free, 1=Top, 2=Bottom, 3=Left, 4=Right
+        private bool _initialEdgeLoaded;
+        private int _lastMonitorIndex = -2;
         private Point _dragStartScreen;
 
         public event EventHandler RestoreMainRequested;
@@ -1776,6 +1787,11 @@ namespace PcActivityMonitor
         public event EventHandler ExitAppRequested;
         public event EventHandler ConfigureMetricsRequested;
         public event EventHandler SwitchToTaskbarBarRequested;
+        public event EventHandler DisplayConfigChangedByHud;
+        public event EventHandler TogglePauseRequested;
+        public event EventHandler CycleKeepAwakeRequested;
+        public event EventHandler<string> CopyClipboardRequested;
+        public event EventHandler<string> InspectPeripheralRequested;
 
         public MiniHudForm()
         {
@@ -1832,6 +1848,26 @@ namespace PcActivityMonitor
                     bool keepExpanded = _pinExpandedForTweaks && _tweaksForm != null && !_tweaksForm.IsDisposed && _tweaksForm.Visible;
                     SetExpanded(keepExpanded || ContainsHudPoint(PointToClient(Cursor.Position)));
                 }
+            };
+            _edgeRetractTimer.Tick += delegate
+            {
+                _edgeRetractTimer.Stop();
+                if (IsDisposed || !Visible || _dragging || _mouseDown) return;
+                bool keepOpen = (_tweaksForm != null && !_tweaksForm.IsDisposed && _tweaksForm.Visible) ||
+                                (_hudMenu != null && !_hudMenu.IsDisposed && _hudMenu.Visible) ||
+                                ContainsHudPoint(PointToClient(Cursor.Position));
+                if (!keepOpen && _displayConfig != null && _displayConfig.HudEdgeAutoHide)
+                {
+                    SetEdgeAutoHideRevealed(false);
+                }
+            };
+            _fullscreenWatchdog.Tick += OnFullscreenWatchdogTick;
+            _uiState.KippeFold = _kippeFold;
+            _copiedClearTimer.Tick += delegate
+            {
+                _copiedClearTimer.Stop();
+                _uiState.CopiedFeedback = "";
+                RefreshReadout();
             };
             AnimationScheduler.Register(this);
         }
@@ -1904,7 +1940,13 @@ namespace PcActivityMonitor
                         _pinExpandedForTweaks = false;
                         ScheduleHover(ContainsHudPoint(PointToClient(Cursor.Position)));
                     }
+                    SyncStageBounds(_stageExpandedForDrag);
                     RefreshReadout();
+                };
+                _tweaksForm.LocationChanged += delegate
+                {
+                    if (IsDisposed || _tweaksForm == null || !_tweaksForm.Visible) return;
+                    SyncStageBounds(_stageExpandedForDrag);
                 };
             }
             _tweaksForm.AttachStageContext(_nativeBackdrop, _backdropHost, Handle);
@@ -1913,6 +1955,7 @@ namespace PcActivityMonitor
             _tweaksForm.AnchorNear(Bounds);
             _tweaksForm.Show();
             _tweaksForm.BringToFront();
+            SyncStageBounds(_stageExpandedForDrag);
             EnsureStackZOrder();
             _nativeBackdrop.ReassertZOrderAndCapture();
             RefreshReadout();
@@ -1925,7 +1968,7 @@ namespace PcActivityMonitor
                 _hudMenu.Dispose();
                 _hudMenu = null;
             }
-            _hudMenu = new ContextMenuStrip();
+            _hudMenu = new KoraContextMenuStrip();
 
             HudGlassPreset[] presets = new HudGlassPreset[]
             {
@@ -1964,7 +2007,49 @@ namespace PcActivityMonitor
             };
             _hudMenu.Items.Add(switchBarItem);
 
-            var resetPosItem = new ToolStripMenuItem("重置悬浮岛到顶部居中");
+            var edgeAutoHideItem = new ToolStripMenuItem("贴边自动收纳（悬停滑出，低侵入）");
+            edgeAutoHideItem.Checked = _displayConfig != null && _displayConfig.HudEdgeAutoHide;
+            edgeAutoHideItem.Click += delegate
+            {
+                if (_displayConfig == null) return;
+                _displayConfig.HudEdgeAutoHide = !_displayConfig.HudEdgeAutoHide;
+                ApplyEdgeAutoHideState(_displayConfig.HudEdgeAutoHide ? false : true);
+                if (DisplayConfigChangedByHud != null) DisplayConfigChangedByHud(this, EventArgs.Empty);
+            };
+            _hudMenu.Items.Add(edgeAutoHideItem);
+
+            var fsHideItem = new ToolStripMenuItem("全屏软件 / 游戏时自动隐藏");
+            fsHideItem.Checked = _displayConfig != null && _displayConfig.HudAutoHideFullscreen;
+            fsHideItem.Click += delegate
+            {
+                if (_displayConfig == null) return;
+                _displayConfig.HudAutoHideFullscreen = !_displayConfig.HudAutoHideFullscreen;
+                if (!_displayConfig.HudAutoHideFullscreen && _suppressedByFullscreen)
+                    RestoreFromFullscreenSuppression();
+                if (DisplayConfigChangedByHud != null) DisplayConfigChangedByHud(this, EventArgs.Empty);
+            };
+            _hudMenu.Items.Add(fsHideItem);
+
+            var edgeMenu = new ToolStripMenuItem("液化融入屏幕边框 (05-liquid-dock)");
+            var snapTop = new ToolStripMenuItem("融入顶部边框（横向胶囊）");
+            snapTop.Checked = (_dockedEdge == 1);
+            snapTop.Click += delegate { SnapLiquidIslandToEdge(1); };
+            var snapLeft = new ToolStripMenuItem("融入左侧边框（竖向侧条）");
+            snapLeft.Checked = (_dockedEdge == 3);
+            snapLeft.Click += delegate { SnapLiquidIslandToEdge(3); };
+            var snapRight = new ToolStripMenuItem("融入右侧边框（竖向侧条）");
+            snapRight.Checked = (_dockedEdge == 4);
+            snapRight.Click += delegate { SnapLiquidIslandToEdge(4); };
+            var snapBottom = new ToolStripMenuItem("融入底部任务栏边缘");
+            snapBottom.Checked = (_dockedEdge == 2);
+            snapBottom.Click += delegate { SnapLiquidIslandToEdge(2); };
+            var snapFree = new ToolStripMenuItem("脱离边框（自由悬浮）");
+            snapFree.Checked = (_dockedEdge == 0);
+            snapFree.Click += delegate { SnapLiquidIslandToEdge(0); };
+            edgeMenu.DropDownItems.AddRange(new ToolStripItem[] { snapTop, snapLeft, snapRight, snapBottom, new ToolStripSeparator(), snapFree });
+            _hudMenu.Items.Add(edgeMenu);
+
+            var resetPosItem = new ToolStripMenuItem("重置悬浮岛到顶部贴边居中");
             resetPosItem.Click += delegate { ResetPositionToTopCenter(); };
             _hudMenu.Items.Add(resetPosItem);
 
@@ -2009,7 +2094,14 @@ namespace PcActivityMonitor
 
         private Size GetCollapsedPillSize(Rectangle wa)
         {
-            // Exact 1:1 parity with index.html plush capsule proportions (174x46 DIP, r=23 DIP)
+            if (_dockedEdge == 3 || _dockedEdge == 4)
+            {
+                // Sleek vertical side-rail capsule melted flush along left/right screen bezel (58x126 DIP)
+                int vw = Theme.S(58);
+                int vh = Math.Min(Theme.S(126), Math.Max(Theme.S(84), wa.Height - Theme.S(24)));
+                return new Size(vw, vh);
+            }
+            // Exact 1:1 parity with index.html plush horizontal capsule proportions (174x46 DIP, r=23 DIP)
             int compactWidthDip = string.IsNullOrEmpty(_awakeLabel) ? 174 : 262;
             int w = Math.Min(Theme.S(compactWidthDip), Math.Max(1, wa.Width - Theme.S(8)));
             int h = Theme.S(46);
@@ -2018,9 +2110,9 @@ namespace PcActivityMonitor
 
         private Size GetExpandedPillSize(Rectangle wa)
         {
-            // Exact 1:1 parity with index.html expanded glass card (356x104 DIP, r=26 DIP)
-            int w = Math.Min(Theme.S(356), Math.Max(1, wa.Width - Theme.S(8)));
-            int h = Theme.S(104);
+            // Clean unified 3-page Liquid Glass Control Center (372x168 DIP, r=26 DIP)
+            int w = Math.Min(Theme.S(372), Math.Max(1, wa.Width - Theme.S(8)));
+            int h = Theme.S(168);
             return new Size(w, h);
         }
 
@@ -2039,15 +2131,60 @@ namespace PcActivityMonitor
             targetW = sz.Width;
             targetH = sz.Height;
 
-            int pad = Theme.S(4);
+            Rectangle mon = wa;
+            try
+            {
+                Screen scr = Screen.FromPoint(new Point((int)Math.Round(_hudCx), (int)Math.Round(_hudCy)));
+                if (scr != null) mon = scr.Bounds;
+            }
+            catch (Exception) { }
+
+            float inset = Theme.Sf(2f);
+            float smoothK = (_displayConfig != null ? _displayConfig.NotchSmoothK : 24f) * Math.Max(1f, Theme.DpiScale);
+            float edgeMargin = smoothK * 0.6f;
+
+            float safeMinX = mon.Left + targetW * 0.5f + edgeMargin;
+            float safeMaxX = Math.Max(safeMinX, mon.Right - targetW * 0.5f - edgeMargin);
+            float safeMinY = mon.Top + targetH * 0.5f + edgeMargin;
+            float safeMaxY = Math.Max(safeMinY, wa.Bottom - targetH * 0.5f - edgeMargin);
+
+            float refCx = _userMoved && _hudCx > mon.Left - 100 ? _hudCx : (mon.Left + mon.Width * 0.5f);
+            float refCy = _userMoved && _hudCy > mon.Top - 100 ? _hudCy : (mon.Top + wa.Height * 0.5f);
+
+            if (_dockedEdge == 1) // Top: blooms downward
+            {
+                targetCx = ClampF(refCx, safeMinX, safeMaxX);
+                targetCy = mon.Top + targetH * 0.5f - inset;
+                return;
+            }
+            if (_dockedEdge == 2) // Bottom: blooms upward
+            {
+                targetCx = ClampF(refCx, safeMinX, safeMaxX);
+                targetCy = wa.Bottom - targetH * 0.5f + inset;
+                return;
+            }
+            if (_dockedEdge == 3) // Left: blooms rightward, vertically centered
+            {
+                targetCx = mon.Left + targetW * 0.5f - inset;
+                targetCy = ClampF(refCy, safeMinY, safeMaxY);
+                return;
+            }
+            if (_dockedEdge == 4) // Right: blooms leftward, vertically centered
+            {
+                targetCx = mon.Right - targetW * 0.5f + inset;
+                targetCy = ClampF(refCy, safeMinY, safeMaxY);
+                return;
+            }
+
+            // Free floating
             Point anchor = _userMoved
                 ? (_restingAnchor ?? new Point((int)Math.Round(_hudCx), (int)Math.Round(_hudCy - _springH * 0.5f)))
-                : new Point(wa.Left + wa.Width / 2, wa.Top + Theme.S(8));
+                : new Point(wa.Left + wa.Width / 2, wa.Top - Theme.S(2));
 
-            float minCx = wa.Left + pad + targetW * 0.5f;
-            float maxCx = Math.Max(minCx, wa.Right - pad - targetW * 0.5f);
-            float minTop = wa.Top + pad;
-            float maxTop = Math.Max(minTop, wa.Bottom - pad - targetH);
+            float minCx = wa.Left + targetW * 0.5f - inset;
+            float maxCx = Math.Max(minCx, wa.Right - targetW * 0.5f + inset);
+            float minTop = wa.Top - inset;
+            float maxTop = Math.Max(minTop, wa.Bottom - targetH + inset);
             float clampedTop = Math.Max(minTop, Math.Min(maxTop, anchor.Y));
 
             targetCx = Math.Max(minCx, Math.Min(maxCx, anchor.X));
@@ -2058,17 +2195,49 @@ namespace PcActivityMonitor
         {
             Size collapsed = GetCollapsedPillSize(wa);
             Size expanded = GetExpandedPillSize(wa);
-            float span = Math.Max(1f, expanded.Height - collapsed.Height);
-            _expansionValue = Math.Max(0f, Math.Min(1f, (_springH - collapsed.Height) / span));
+            float curMin = Math.Min(_springW, _springH);
+            float colMin = Math.Min(collapsed.Width, collapsed.Height);
+            float expMin = Math.Min(expanded.Width, expanded.Height);
+            float span = Math.Max(1f, expMin - colMin);
+            _expansionValue = Math.Max(0f, Math.Min(1f, (curMin - colMin) / span));
         }
 
         private void UpdateActionButtonRects(int pillW)
         {
-            bool showButtons = _expansionValue >= 0.88f;
+            bool showButtons = _expansionValue >= 0.85f;
             _closeRect = showButtons
-                ? new Rectangle(pillW - Theme.S(36), Theme.S(11), Theme.S(24), Theme.S(24)) : Rectangle.Empty;
+                ? new Rectangle(pillW - Theme.S(36), Theme.S(9), Theme.S(24), Theme.S(24)) : Rectangle.Empty;
             _tweaksRect = showButtons
-                ? new Rectangle(pillW - Theme.S(66), Theme.S(11), Theme.S(24), Theme.S(24)) : Rectangle.Empty;
+                ? new Rectangle(pillW - Theme.S(66), Theme.S(9), Theme.S(24), Theme.S(24)) : Rectangle.Empty;
+
+            if (showButtons)
+            {
+                for (int i = 0; i < 3; i++)
+                    _uiState.TabRects[i] = new Rectangle(Theme.S(16 + i * 54), Theme.S(10), Theme.S(48), Theme.S(22));
+                _uiState.DotMatrixRect = new Rectangle(Theme.S(116), Theme.S(49), Theme.S(140), Theme.S(44));
+                for (int i = 0; i < 3; i++)
+                    _uiState.BtRowRects[i] = new Rectangle(Theme.S(12), Theme.S(45 + i * 27), Math.Max(Theme.S(120), pillW - Theme.S(24)), Theme.S(24));
+                _uiState.PausePillRect = new Rectangle(Theme.S(18), Theme.S(46), Theme.S(104), Theme.S(26));
+                _uiState.AwakePillRect = new Rectangle(Theme.S(130), Theme.S(46), Theme.S(110), Theme.S(26));
+                _uiState.EdgePillRect = new Rectangle(Theme.S(248), Theme.S(46), Theme.S(106), Theme.S(26));
+                _uiState.ClipPrevRect = new Rectangle(Theme.S(284), Theme.S(93), Theme.S(20), Theme.S(18));
+                _uiState.ClipNextRect = new Rectangle(Theme.S(334), Theme.S(93), Theme.S(20), Theme.S(18));
+                _uiState.ClipRowRects[0] = new Rectangle(Theme.S(16), Theme.S(113), Math.Max(Theme.S(120), pillW - Theme.S(32)), Theme.S(20));
+                _uiState.ClipRowRects[1] = new Rectangle(Theme.S(16), Theme.S(135), Math.Max(Theme.S(120), pillW - Theme.S(32)), Theme.S(20));
+            }
+            else
+            {
+                for (int i = 0; i < 3; i++) _uiState.TabRects[i] = Rectangle.Empty;
+                _uiState.DotMatrixRect = Rectangle.Empty;
+                for (int i = 0; i < 3; i++) _uiState.BtRowRects[i] = Rectangle.Empty;
+                _uiState.PausePillRect = Rectangle.Empty;
+                _uiState.AwakePillRect = Rectangle.Empty;
+                _uiState.EdgePillRect = Rectangle.Empty;
+                _uiState.ClipPrevRect = Rectangle.Empty;
+                _uiState.ClipNextRect = Rectangle.Empty;
+                _uiState.ClipRowRects[0] = Rectangle.Empty;
+                _uiState.ClipRowRects[1] = Rectangle.Empty;
+            }
         }
 
         private void SyncHitTargetBounds(Rectangle pillRect)
@@ -2148,6 +2317,7 @@ namespace PcActivityMonitor
             bool prevLight = _glass.IsLightBackdrop;
             bool hadRipples = _glass.HasActiveRipples;
             bool glassMoving = _glass.Step(clampedDt);
+            bool kippeMoving = _kippeFold.Step(clampedDt);
 
             if (_glass.UseNativeBackdrop)
             {
@@ -2170,6 +2340,14 @@ namespace PcActivityMonitor
                 else
                 {
                     nativeMoving = false;
+                }
+
+                int liveEdge = _nativeBackdrop.GetDockedEdge();
+                bool edgeChanged = (liveEdge != _dockedEdge);
+                if (edgeChanged)
+                {
+                    _dockedEdge = liveEdge;
+                    _uiState.DockedEdge = liveEdge;
                 }
 
                 Rectangle wa = _dragging && !_dragWorkArea.IsEmpty ? _dragWorkArea : ResolveTargetWorkingArea(_userMoved);
@@ -2198,6 +2376,11 @@ namespace PcActivityMonitor
                     if (_userMoved)
                         _restingAnchor = new Point((int)Math.Round(_hudCx), (int)Math.Round(_hudCy - _springH * 0.5f));
                     SyncHitTargetBounds(curPill);
+                    if (_stageExpandedForDrag)
+                    {
+                        _stageExpandedForDrag = false;
+                        SyncStageBounds(false);
+                    }
                 }
 
                 if (_dragging || nativeMoving)
@@ -2210,16 +2393,16 @@ namespace PcActivityMonitor
                 }
 
                 bool polarityChanged = (prevLight != _glass.IsLightBackdrop);
-                bool sizeOrExpChanged = pillSizeChanged || expChanged;
+                bool sizeOrExpChanged = pillSizeChanged || expChanged || edgeChanged;
                 long nowTick = Environment.TickCount & 0x7FFFFFFF;
                 bool uploadDue = (nowTick < _lastOverlayUploadTick) || ((nowTick - _lastOverlayUploadTick) >= 16);
-                if (polarityChanged || (sizeOrExpChanged && (!nativeMoving || uploadDue)))
+                if (polarityChanged || kippeMoving || edgeChanged || (sizeOrExpChanged && (!nativeMoving || uploadDue)))
                 {
                     _lastOverlayUploadTick = nowTick;
                     RefreshReadout();
                 }
 
-                return _dragging || nativeMoving || spotMoving || glassMoving;
+                return _dragging || nativeMoving || spotMoving || glassMoving || kippeMoving;
             }
 
             // CPU fallback spring integration (when native D3D11/DComp is unavailable)
@@ -2296,7 +2479,7 @@ namespace PcActivityMonitor
             {
                 SyncHitTargetBounds(fbCurPill);
             }
-            if (fbSizeChanged || fbExpChanged || spotMoving || glassMoving || hadRipples)
+            if (fbSizeChanged || fbExpChanged || spotMoving || glassMoving || hadRipples || kippeMoving)
             {
                 RefreshReadout();
             }
@@ -2307,7 +2490,7 @@ namespace PcActivityMonitor
                 if (_dragging && SampleBackdropIfDue(55)) RefreshReadout();
             }
 
-            return _dragging || posMoving || sizeMoving || sqMoving || spotMoving || glassMoving;
+            return _dragging || posMoving || sizeMoving || sqMoving || spotMoving || glassMoving || kippeMoving;
         }
 
         private void ScheduleHover(bool inside)
@@ -2322,7 +2505,92 @@ namespace PcActivityMonitor
         protected override void OnMouseEnter(EventArgs e)
         {
             base.OnMouseEnter(e);
+            _edgeRetractTimer.Stop();
+            if (_displayConfig != null && _displayConfig.HudEdgeAutoHide)
+            {
+                SetEdgeAutoHideRevealed(true);
+            }
             ScheduleHover(true);
+        }
+
+        private void SetEdgeAutoHideRevealed(bool revealed)
+        {
+            _edgeAutoHideRevealed = revealed;
+            bool enabled = _displayConfig != null && _displayConfig.HudEdgeAutoHide;
+            if (_nativeActive)
+            {
+                _nativeBackdrop.SetEdgeAutoHide(enabled, revealed);
+                AnimationScheduler.Wake();
+            }
+            else if (!enabled || revealed)
+            {
+                Rectangle wa = ResolveTargetWorkingArea(_userMoved);
+                float tw, th, tcx, tcy;
+                ComputeExpandTargets(_expandedTarget, wa, out tw, out th, out tcx, out tcy);
+                _targetCx = tcx; _targetCy = tcy;
+                AnimationScheduler.Wake();
+            }
+            else
+            {
+                // CPU fallback tuck to 9 DIP top peek lip
+                Rectangle wa = ResolveTargetWorkingArea(_userMoved);
+                _targetCy = wa.Top - _springH * 0.5f + Theme.Sf(9f);
+                AnimationScheduler.Wake();
+            }
+        }
+
+        private void ApplyEdgeAutoHideState(bool revealed)
+        {
+            _edgeAutoHideRevealed = revealed;
+            bool enabled = _displayConfig != null && _displayConfig.HudEdgeAutoHide;
+            if (_nativeActive)
+            {
+                _nativeBackdrop.SetEdgeAutoHide(enabled, revealed);
+                AnimationScheduler.Wake();
+            }
+            else if (Visible)
+            {
+                SetEdgeAutoHideRevealed(revealed);
+            }
+        }
+
+        private void OnFullscreenWatchdogTick(object sender, EventArgs e)
+        {
+            if (IsDisposed || !Visible) return;
+            bool wantAutoHide = _displayConfig != null && _displayConfig.HudAutoHideFullscreen;
+            if (!wantAutoHide)
+            {
+                if (_suppressedByFullscreen) RestoreFromFullscreenSuppression();
+                return;
+            }
+            if (_dragging || (_tweaksForm != null && !_tweaksForm.IsDisposed && _tweaksForm.Visible)) return;
+
+            bool full = TaskbarMonitorBar.IsFullscreenActive();
+            if (full && !_suppressedByFullscreen)
+            {
+                _suppressedByFullscreen = true;
+                if (_nativeActive) _nativeBackdrop.Hide(120);
+                if (_overlay != null && !_overlay.IsDisposed && _overlay.Visible) _overlay.Hide();
+            }
+            else if (!full && _suppressedByFullscreen)
+            {
+                RestoreFromFullscreenSuppression();
+            }
+        }
+
+        private void RestoreFromFullscreenSuppression()
+        {
+            _suppressedByFullscreen = false;
+            if (IsDisposed || !Visible) return;
+            if (_nativeActive)
+            {
+                _nativeBackdrop.Show(140);
+                ReassertTopmost();
+            }
+            else
+            {
+                RefreshReadout();
+            }
         }
 
         protected override bool ShowWithoutActivation
@@ -2342,12 +2610,99 @@ namespace PcActivityMonitor
             }
         }
 
+        public void SnapLiquidIslandToEdge(int edge)
+        {
+            _dockedEdge = (edge >= 0 && edge <= 4) ? edge : 1;
+            _uiState.DockedEdge = _dockedEdge;
+            _userMoved = (_dockedEdge != 1);
+            if (_displayConfig != null && _displayConfig.HudDockedEdge != _dockedEdge)
+            {
+                _displayConfig.HudDockedEdge = _dockedEdge;
+                if (DisplayConfigChangedByHud != null) DisplayConfigChangedByHud(this, EventArgs.Empty);
+            }
+            Rectangle wa = ResolveTargetWorkingArea(_userMoved);
+            float tw, th, tcx, tcy;
+            ComputeExpandTargets(_expandedTarget, wa, out tw, out th, out tcx, out tcy);
+            _targetW = tw; _targetH = th;
+            _targetCx = tcx; _targetCy = tcy;
+
+            if (_nativeActive)
+            {
+                _stageExpandedForDrag = true;
+                SyncStageBounds(true);
+                _nativeBackdrop.SnapToEdge(_dockedEdge);
+                RefreshReadout();
+                AnimationScheduler.Wake();
+            }
+            else
+            {
+                _springW = _targetW; _springH = _targetH;
+                _hudCx = _targetCx; _hudCy = _targetCy;
+                _restingAnchor = new Point((int)Math.Round(_hudCx), (int)Math.Round(_hudCy - _springH * 0.5f));
+                UpdateExpansionValue(wa);
+                SyncHitTargetBounds(ComputeCurrentPillRect());
+                RefreshReadout();
+            }
+        }
+
         public void SetDisplayOptions(HudDisplayConfig displayConfig, AlertPolicy alertPolicy)
         {
             if (displayConfig != null) _displayConfig = displayConfig;
             if (alertPolicy != null) _alertPolicy = alertPolicy;
+            if (_displayConfig != null)
+            {
+                if (!_initialEdgeLoaded)
+                {
+                    _initialEdgeLoaded = true;
+                    _dockedEdge = _displayConfig.HudDockedEdge;
+                    _uiState.DockedEdge = _dockedEdge;
+                    _userMoved = (_dockedEdge != 1);
+                }
+                ApplyClickThroughStyle();
+                bool monitorChanged = (_lastMonitorIndex != -2 && _lastMonitorIndex != _displayConfig.MonitorIndex);
+                _lastMonitorIndex = _displayConfig.MonitorIndex;
+                if (_nativeActive)
+                {
+                    _nativeBackdrop.SetEdgeDockConfig(true, _displayConfig.NotchSmoothK, _displayConfig.NotchDetachThreshold, _displayConfig.NotchSnapThreshold);
+                    _nativeBackdrop.SetEdgeAutoHide(_displayConfig.HudEdgeAutoHide, _edgeAutoHideRevealed || !_displayConfig.HudEdgeAutoHide);
+                    _nativeBackdrop.SetMaxOpacity(_displayConfig.WidgetOpacityPercent / 100f);
+                }
+                if (monitorChanged)
+                {
+                    _userMoved = (_dockedEdge != 1);
+                    PositionTopCenter();
+                    if (_nativeActive)
+                    {
+                        SyncStageBounds(false);
+                        _nativeBackdrop.SnapToEdge(_dockedEdge);
+                    }
+                }
+                if (!_displayConfig.HudAutoHideFullscreen && _suppressedByFullscreen)
+                    RestoreFromFullscreenSuppression();
+            }
             RefreshReadout();
         }
+
+        private void ApplyClickThroughStyle()
+        {
+            if (IsDisposed || !IsHandleCreated) return;
+            try
+            {
+                const int GwlExStyle = -20;
+                const int WsExTransparent = 0x00000020;
+                bool enable = _displayConfig != null && _displayConfig.WidgetClickThrough;
+                int ex = HudWin32GetWindowLong(Handle, GwlExStyle);
+                int next = enable ? (ex | WsExTransparent) : (ex & ~WsExTransparent);
+                if (next != ex) HudWin32SetWindowLong(Handle, GwlExStyle, next);
+            }
+            catch (Exception) { }
+        }
+
+        [System.Runtime.InteropServices.DllImport("user32.dll", EntryPoint = "GetWindowLong")]
+        private static extern int HudWin32GetWindowLong(IntPtr hWnd, int nIndex);
+
+        [System.Runtime.InteropServices.DllImport("user32.dll", EntryPoint = "SetWindowLong")]
+        private static extern int HudWin32SetWindowLong(IntPtr hWnd, int nIndex, int dwNewLong);
 
         public void UpdateTelemetryFrame(MonitorTelemetryFrame frame)
         {
@@ -2359,6 +2714,9 @@ namespace PcActivityMonitor
                 {
                     _awakeLabel = frame.AwakeLabel ?? "";
                 }
+                float progFrac = frame.CpuPercent.HasValue ? (float)Math.Max(0.15, Math.Min(0.92, frame.CpuPercent.Value / 100.0)) : 0.52f;
+                _kippeFold.SetPaused(frame.Paused, progFrac);
+                if (frame.Paused) AnimationScheduler.Wake();
             }
 
             SampleBackdropIfDue(320);
@@ -2378,8 +2736,15 @@ namespace PcActivityMonitor
 
         public void ResetPositionToTopCenter()
         {
+            _dockedEdge = 1;
+            _uiState.DockedEdge = 1;
             _userMoved = false;
             _restingAnchor = null;
+            if (_displayConfig != null && _displayConfig.HudDockedEdge != 1)
+            {
+                _displayConfig.HudDockedEdge = 1;
+                if (DisplayConfigChangedByHud != null) DisplayConfigChangedByHud(this, EventArgs.Empty);
+            }
             Rectangle wa = ResolveTargetWorkingArea(false);
             float tw, th, tcx, tcy;
             ComputeExpandTargets(_expandedTarget, wa, out tw, out th, out tcx, out tcy);
@@ -2388,12 +2753,16 @@ namespace PcActivityMonitor
 
             if (Visible && _glass.UseNativeBackdrop && SystemInformation.IsMenuAnimationEnabled && !SystemInformation.HighContrast)
             {
+                _stageExpandedForDrag = true;
+                SyncStageBounds(true);
                 _nativeBackdrop.SetSpringTarget(_targetCx, _targetCy, _targetW, _targetH, false);
+                _nativeBackdrop.SnapToEdge(1);
                 _glass.SpawnRipple(_springW * 0.5f, _springH * 0.5f);
                 AnimationScheduler.Wake();
             }
             else
             {
+                if (_nativeActive) _nativeBackdrop.SnapToEdge(1);
                 PositionTopCenter();
             }
         }
@@ -2436,12 +2805,17 @@ namespace PcActivityMonitor
             if (_hoverTimer == null) return;
             if (Visible)
             {
+                _suppressedByFullscreen = false;
+                if (!_fullscreenWatchdog.Enabled) _fullscreenWatchdog.Start();
                 SnapSizeToCurrentTarget();
                 RefreshReadout();
                 SampleBackdropNow(true, true);
             }
             else
             {
+                _fullscreenWatchdog.Stop();
+                _edgeRetractTimer.Stop();
+                _suppressedByFullscreen = false;
                 ReleaseNativeBackdrop();
                 _hoverTimer.Stop();
                 _expandedTarget = false;
@@ -2476,11 +2850,31 @@ namespace PcActivityMonitor
         protected override void OnHandleCreated(EventArgs e)
         {
             base.OnHandleCreated(e);
+            ApplyClickThroughStyle();
             if (_hoverTimer != null && Visible)
             {
                 RefreshReadout();
                 SampleBackdropNow(true, true);
             }
+        }
+
+        public void ReassertTopmost()
+        {
+            if (IsDisposed || !IsHandleCreated || !Visible) return;
+            try
+            {
+                TopMost = true;
+                EnsureStackZOrder();
+                if (_nativeActive)
+                {
+                    _nativeBackdrop.ReassertZOrderAndCapture();
+                }
+                else if (_overlay != null && !_overlay.IsDisposed && _overlay.Visible)
+                {
+                    _overlay.TopMost = true;
+                }
+            }
+            catch (Exception) { }
         }
 
         private void EnsureStackZOrder()
@@ -2492,13 +2886,45 @@ namespace PcActivityMonitor
             _backdropHost.EnsureBehindAll(Handle, tweaksHwnd);
         }
 
-        private void SyncStageToVirtualScreen()
+        private Rectangle ComputeDesiredStageRect(bool forDrag)
         {
-            if (_backdropHost == null || _backdropHost.IsDisposed) return;
-            Rectangle stageRect = HudBackdropHostWindow.ComputeSafeStageBounds(SystemInformation.VirtualScreen);
+            if (forDrag)
+                return HudBackdropHostWindow.ComputeSafeStageBounds(SystemInformation.VirtualScreen);
+
+            Rectangle curPill = ComputeCurrentPillRect();
+            Screen scr = null;
+            try { scr = Screen.FromRectangle(curPill); } catch (Exception) { }
+            if (scr == null) scr = Screen.PrimaryScreen;
+            Rectangle monBounds = scr != null ? scr.Bounds : new Rectangle(0, 0, 1920, 1080);
+            Rectangle wa = scr != null ? scr.WorkingArea : monBounds;
+
+            float smoothK = _displayConfig != null ? _displayConfig.NotchSmoothK : 24f;
+            int earPadPx = (int)Math.Ceiling(Math.Max(16f, smoothK) * Theme.DpiScale * 1.85f);
+            Rectangle compBounds = (_tweaksForm != null && !_tweaksForm.IsDisposed && _tweaksForm.Visible)
+                ? _tweaksForm.Bounds
+                : Rectangle.Empty;
+
+            return HudBackdropHostWindow.ComputeCompactStageBounds(
+                curPill,
+                GetExpandedPillSize(wa),
+                HudOverlayMargins.Current(),
+                earPadPx,
+                compBounds,
+                monBounds);
+        }
+
+        private void SyncStageBounds(bool forDrag)
+        {
+            if (_backdropHost == null || _backdropHost.IsDisposed || !_nativeActive) return;
+            Rectangle stageRect = ComputeDesiredStageRect(forDrag);
             _backdropHost.SyncToVirtualScreenBehind(Handle, stageRect);
             EnsureStackZOrder();
             _nativeBackdrop.SetStageOrigin(stageRect.X, stageRect.Y);
+        }
+
+        private void SyncStageToVirtualScreen()
+        {
+            SyncStageBounds(_stageExpandedForDrag);
         }
 
         private bool SampleBackdropIfDue(int minIntervalMs)
@@ -2532,15 +2958,16 @@ namespace PcActivityMonitor
             HudOverlayMargins margins = HudOverlayMargins.Current();
             Rectangle curPill = ComputeCurrentPillRect();
             Rectangle overlayBounds = margins.Inflate(curPill);
-            float radius = HudOverlayMargins.GetCornerRadius(_expansionValue, curPill.Height);
+            float radius = HudOverlayMargins.GetCornerRadius(_expansionValue, Math.Min(curPill.Width, curPill.Height));
 
             if (!_nativeActive)
             {
                 ReleaseNativeBackdrop();
+                _stageExpandedForDrag = false;
                 float dpiScale = _nativeDpiScale > 0 ? _nativeDpiScale : Theme.DpiScale;
-                Rectangle stageRect = HudBackdropHostWindow.ComputeSafeStageBounds(SystemInformation.VirtualScreen);
+                Rectangle stageRect = ComputeDesiredStageRect(false);
 
-                // Zero-VRAM full-desktop UI-thread DirectComposition stage (2px inset avoids Shell fullscreen taskbar suppression!)
+                // Compact DirectComposition stage around HUD (never fullscreen, never blocks auto-hide taskbar!)
                 _backdropHost = new HudBackdropHostWindow();
                 IntPtr stageHwnd = _backdropHost.Handle;
                 if (_backdropHost.CaptureExclusionSucceeded &&
@@ -2549,7 +2976,18 @@ namespace PcActivityMonitor
                     _backdropHost.SyncToVirtualScreenBehind(Handle, stageRect);
                     _nativeActive = true;
                     _glass.AttachNativeBackdrop(_nativeBackdrop);
+                    if (_displayConfig != null)
+                        _nativeBackdrop.SetEdgeDockConfig(true, _displayConfig.NotchSmoothK, _displayConfig.NotchDetachThreshold, _displayConfig.NotchSnapThreshold);
+                    else
+                        _nativeBackdrop.SetEdgeDockConfig(true, 24f, 36f, 24f);
                     _nativeBackdrop.SetSpringTarget(_hudCx, _hudCy, _springW, _springH, true);
+                    if (_dockedEdge != 0)
+                        _nativeBackdrop.SnapToEdge(_dockedEdge);
+                    if (_displayConfig != null)
+                    {
+                        _nativeBackdrop.SetEdgeAutoHide(_displayConfig.HudEdgeAutoHide, _edgeAutoHideRevealed || !_displayConfig.HudEdgeAutoHide);
+                        _nativeBackdrop.SetMaxOpacity(_displayConfig.WidgetOpacityPercent / 100f);
+                    }
                     _nativeBackdrop.Show(0);
                     if (_tweaksForm != null && !_tweaksForm.IsDisposed && _tweaksForm.Visible)
                         _tweaksForm.AttachStageContext(_nativeBackdrop, _backdropHost, Handle);
@@ -2615,7 +3053,8 @@ namespace PcActivityMonitor
                         _spotlight.X, _spotlight.Y, _spotlight.Alpha,
                         _telemetryFrame, _displayConfig, _alertPolicy,
                         _closeRect, _hoverClose || _mouseDownOnClose,
-                        _tweaksRect, _hoverTweaks || _mouseDownOnTweaks, tweaksVisible);
+                        _tweaksRect, _hoverTweaks || _mouseDownOnTweaks, tweaksVisible,
+                        _uiState);
                 }
 
                 if (_glass.UseNativeBackdrop && !highContrast)
@@ -2648,6 +3087,15 @@ namespace PcActivityMonitor
         {
             try
             {
+                if (_displayConfig != null && _displayConfig.MonitorIndex >= 0)
+                {
+                    Screen[] all = Screen.AllScreens;
+                    if (all != null && _displayConfig.MonitorIndex < all.Length)
+                    {
+                        Rectangle targetWa = all[_displayConfig.MonitorIndex].WorkingArea;
+                        if (targetWa.Width > 0) return targetWa;
+                    }
+                }
                 if (preferSelfPosition && IsHandleCreated)
                 {
                     Screen selfScr = Screen.FromRectangle(ComputeCurrentPillRect());
@@ -2670,13 +3118,13 @@ namespace PcActivityMonitor
         private void ClampSpringTargetsToWorkingArea(Rectangle wa, bool snap)
         {
             if (wa.Width <= 0 || wa.Height <= 0) return;
-            int pad = Theme.S(4);
+            int inset = Theme.S(2);
             float halfW = _targetW * 0.5f;
             float halfH = _targetH * 0.5f;
-            float minCx = wa.Left + pad + halfW;
-            float maxCx = Math.Max(minCx, wa.Right - pad - halfW);
-            float minCy = wa.Top + pad + halfH;
-            float maxCy = Math.Max(minCy, wa.Bottom - pad - halfH);
+            float minCx = wa.Left - inset + halfW;
+            float maxCx = Math.Max(minCx, wa.Right + inset - halfW);
+            float minCy = wa.Top - inset + halfH;
+            float maxCy = Math.Max(minCy, wa.Bottom + inset - halfH);
             _targetCx = ClampF(_targetCx, minCx, maxCx);
             _targetCy = ClampF(_targetCy, minCy, maxCy);
             if (snap)
@@ -2724,7 +3172,7 @@ namespace PcActivityMonitor
         private void UpdateInputRegion()
         {
             if (Width <= 0 || Height <= 0) return;
-            float radius = HudOverlayMargins.GetCornerRadius(_expansionValue, Height);
+            float radius = HudOverlayMargins.GetCornerRadius(_expansionValue, Math.Min(Width, Height));
             using (GraphicsPath path = Theme.CreateRoundedRect(ClientRectangle, radius))
             {
                 Region oldRegion = Region;
@@ -2814,9 +3262,123 @@ namespace PcActivityMonitor
             base.OnMouseDown(e);
         }
 
+        protected override void OnMouseWheel(MouseEventArgs e)
+        {
+            base.OnMouseWheel(e);
+            if (_expansionValue >= 0.85f && e.Delta != 0)
+            {
+                int next = (_uiState.ActivePage + (e.Delta < 0 ? 1 : 2)) % 3;
+                if (next != _uiState.ActivePage)
+                {
+                    _uiState.ActivePage = next;
+                    RefreshReadout();
+                }
+            }
+        }
+
+        private bool TryHandleExpandedInteractiveClick(Point localPt)
+        {
+            if (_expansionValue < 0.85f) return false;
+            for (int i = 0; i < 3; i++)
+            {
+                if (_uiState.TabRects[i].Contains(localPt))
+                {
+                    if (_uiState.ActivePage != i)
+                    {
+                        _uiState.ActivePage = i;
+                        _uiState.HoverDotColumn = -1;
+                        _uiState.HoverBtRow = -1;
+                        RefreshReadout();
+                    }
+                    return true;
+                }
+            }
+            if (_uiState.ActivePage == 0)
+            {
+                if (_uiState.DotMatrixRect.Contains(localPt)) return true;
+            }
+            else if (_uiState.ActivePage == 1)
+            {
+                for (int i = 0; i < 3; i++)
+                {
+                    if (_uiState.BtRowRects[i].Contains(localPt) && !string.IsNullOrEmpty(_uiState.BtRowKeys[i]))
+                    {
+                        EventHandler<string> inspect = InspectPeripheralRequested;
+                        if (inspect != null) inspect(this, _uiState.BtRowKeys[i]);
+                        return true;
+                    }
+                }
+            }
+            else if (_uiState.ActivePage == 2)
+            {
+                if (_uiState.PausePillRect.Contains(localPt))
+                {
+                    if (TogglePauseRequested != null) TogglePauseRequested(this, EventArgs.Empty);
+                    return true;
+                }
+                if (_uiState.AwakePillRect.Contains(localPt))
+                {
+                    if (CycleKeepAwakeRequested != null) CycleKeepAwakeRequested(this, EventArgs.Empty);
+                    return true;
+                }
+                if (_uiState.EdgePillRect.Contains(localPt))
+                {
+                    if (_displayConfig != null)
+                    {
+                        _displayConfig.HudEdgeAutoHide = !_displayConfig.HudEdgeAutoHide;
+                        ApplyEdgeAutoHideState(true);
+                        if (DisplayConfigChangedByHud != null) DisplayConfigChangedByHud(this, EventArgs.Empty);
+                        RefreshReadout();
+                    }
+                    return true;
+                }
+                IList<ClipboardHistoryEntry> clips = _telemetryFrame != null ? _telemetryFrame.RecentClipboard : null;
+                int totalClips = clips != null ? Math.Min(6, clips.Count) : 0;
+                int totalPages = Math.Max(1, (totalClips + 1) / 2);
+                if (totalPages > 1)
+                {
+                    if (_uiState.ClipPrevRect.Contains(localPt))
+                    {
+                        _uiState.ClipPage = (_uiState.ClipPage + totalPages - 1) % totalPages;
+                        RefreshReadout();
+                        return true;
+                    }
+                    if (_uiState.ClipNextRect.Contains(localPt))
+                    {
+                        _uiState.ClipPage = (_uiState.ClipPage + 1) % totalPages;
+                        RefreshReadout();
+                        return true;
+                    }
+                }
+                if (clips != null)
+                {
+                    int startIdx = _uiState.ClipPage * 2;
+                    for (int i = 0; i < 2; i++)
+                    {
+                        int entryIdx = startIdx + i;
+                        if (entryIdx < totalClips && _uiState.ClipRowRects[i].Contains(localPt))
+                        {
+                            string txt = clips[entryIdx].Text;
+                            if (!string.IsNullOrEmpty(txt) && CopyClipboardRequested != null)
+                            {
+                                CopyClipboardRequested(this, txt);
+                                _uiState.CopiedFeedback = "已复制第 " + (entryIdx + 1) + " 条";
+                                _copiedClearTimer.Stop();
+                                _copiedClearTimer.Start();
+                                RefreshReadout();
+                            }
+                            return true;
+                        }
+                    }
+                }
+            }
+            return false;
+        }
+
         protected override void OnMouseMove(MouseEventArgs e)
         {
-            if (_mouseDown && !_mouseDownOnClose && !_mouseDownOnTweaks)
+            bool positionLocked = _displayConfig != null && _displayConfig.WidgetLockPosition;
+            if (_mouseDown && !_mouseDownOnClose && !_mouseDownOnTweaks && !positionLocked)
             {
                 Point cur = Cursor.Position;
                 int dx = cur.X - _dragStartScreen.X;
@@ -2839,13 +3401,13 @@ namespace PcActivityMonitor
                         _dragWorkArea = scr != null ? scr.WorkingArea : ResolveTargetWorkingArea(true);
                     }
                     Rectangle wa = _dragWorkArea;
-                    int pad = Theme.S(4);
+                    Rectangle mon = !_dragScreenBounds.IsEmpty ? _dragScreenBounds : wa;
                     float halfW = _springW * 0.5f;
                     float halfH = _springH * 0.5f;
-                    float minCx = wa.Left + pad + halfW;
-                    float maxCx = Math.Max(minCx, wa.Right - pad - halfW);
-                    float minCy = wa.Top + pad + halfH;
-                    float maxCy = Math.Max(minCy, wa.Bottom - pad - halfH);
+                    float minCx = mon.Left + halfW - Theme.S(2);
+                    float maxCx = Math.Max(minCx, mon.Right - halfW + Theme.S(2));
+                    float minCy = mon.Top + halfH - Theme.S(2);
+                    float maxCy = Math.Max(minCy, wa.Bottom - halfH + Theme.S(2));
 
                     if (_glass.UseNativeBackdrop)
                     {
@@ -2853,6 +3415,8 @@ namespace PcActivityMonitor
                         // ZERO per-move P/Invoke, ZERO SetWindowPos, ZERO UI-thread physics lag!
                         if (justStartedDrag)
                         {
+                            _stageExpandedForDrag = true;
+                            SyncStageBounds(true);
                             _nativeBackdrop.BeginDrag(_dragOffX, _dragOffY, minCx, minCy, maxCx, maxCy);
                             AnimationScheduler.Wake();
                         }
@@ -2876,10 +3440,55 @@ namespace PcActivityMonitor
 
             bool nextClose = _closeRect.Contains(e.Location);
             bool nextTweaks = _tweaksRect.Contains(e.Location);
-            if (nextClose != _hoverClose || nextTweaks != _hoverTweaks)
+            int nextTab = -1;
+            int nextDotCol = -1;
+            int nextBtRow = -1;
+            bool nextPause = false, nextAwake = false, nextEdge = false;
+            bool nextClipPrev = false, nextClipNext = false;
+            int nextClip = -1;
+            if (_expansionValue >= 0.85f)
+            {
+                for (int i = 0; i < 3; i++)
+                    if (_uiState.TabRects[i].Contains(e.Location)) { nextTab = i; break; }
+                if (_uiState.ActivePage == 0 && _uiState.DotMatrixRect.Contains(e.Location) && _uiState.DotMatrixRect.Width > 0)
+                {
+                    float frac = (e.Location.X - _uiState.DotMatrixRect.X) / (float)_uiState.DotMatrixRect.Width;
+                    nextDotCol = Math.Max(0, Math.Min(15, (int)Math.Floor(frac * 16f)));
+                }
+                else if (_uiState.ActivePage == 1)
+                {
+                    for (int i = 0; i < 3; i++)
+                        if (_uiState.BtRowRects[i].Contains(e.Location) && !string.IsNullOrEmpty(_uiState.BtRowKeys[i])) { nextBtRow = i; break; }
+                }
+                else if (_uiState.ActivePage == 2)
+                {
+                    nextPause = _uiState.PausePillRect.Contains(e.Location);
+                    nextAwake = _uiState.AwakePillRect.Contains(e.Location);
+                    nextEdge = _uiState.EdgePillRect.Contains(e.Location);
+                    nextClipPrev = _uiState.ClipPrevRect.Contains(e.Location);
+                    nextClipNext = _uiState.ClipNextRect.Contains(e.Location);
+                    for (int i = 0; i < 2; i++)
+                        if (_uiState.ClipRowRects[i].Contains(e.Location)) { nextClip = i; break; }
+                }
+            }
+            if (nextClose != _hoverClose || nextTweaks != _hoverTweaks ||
+                nextTab != _uiState.HoverTab || nextDotCol != _uiState.HoverDotColumn ||
+                nextBtRow != _uiState.HoverBtRow ||
+                nextPause != _uiState.HoverPausePill || nextAwake != _uiState.HoverAwakePill ||
+                nextEdge != _uiState.HoverEdgePill || nextClipPrev != _uiState.HoverClipPrev ||
+                nextClipNext != _uiState.HoverClipNext || nextClip != _uiState.HoverClipRow)
             {
                 _hoverClose = nextClose;
                 _hoverTweaks = nextTweaks;
+                _uiState.HoverTab = nextTab;
+                _uiState.HoverDotColumn = nextDotCol;
+                _uiState.HoverBtRow = nextBtRow;
+                _uiState.HoverPausePill = nextPause;
+                _uiState.HoverAwakePill = nextAwake;
+                _uiState.HoverEdgePill = nextEdge;
+                _uiState.HoverClipPrev = nextClipPrev;
+                _uiState.HoverClipNext = nextClipNext;
+                _uiState.HoverClipRow = nextClip;
                 RefreshReadout();
             }
             if (!_dragging)
@@ -2912,6 +3521,15 @@ namespace PcActivityMonitor
                         _springW = nw; _springH = nh;
                         _restingAnchor = new Point((int)Math.Round(_hudCx), (int)Math.Round(_hudCy - _springH * 0.5f));
                     }
+                    int releasedEdge = _nativeBackdrop.GetDockedEdge();
+                    _dockedEdge = releasedEdge;
+                    _uiState.DockedEdge = releasedEdge;
+                    if (_displayConfig != null && _displayConfig.HudDockedEdge != releasedEdge)
+                    {
+                        _displayConfig.HudDockedEdge = releasedEdge;
+                        if (DisplayConfigChangedByHud != null) DisplayConfigChangedByHud(this, EventArgs.Empty);
+                    }
+                    RefreshReadout();
                 }
                 // Sync invisible hit-target immediately on release so ContainsHudPoint is accurate
                 SyncHitTargetBounds(ComputeCurrentPillRect());
@@ -2932,8 +3550,11 @@ namespace PcActivityMonitor
                 }
                 else if (bodyPressed && !dragged && inside)
                 {
-                    EventHandler restore = RestoreMainRequested;
-                    if (restore != null) restore(this, EventArgs.Empty);
+                    if (!TryHandleExpandedInteractiveClick(localPt))
+                    {
+                        EventHandler restore = RestoreMainRequested;
+                        if (restore != null) restore(this, EventArgs.Empty);
+                    }
                 }
                 else
                 {
@@ -2977,12 +3598,28 @@ namespace PcActivityMonitor
         protected override void OnMouseLeave(EventArgs e)
         {
             ScheduleHover(false);
+            if (_displayConfig != null && _displayConfig.HudEdgeAutoHide && !_dragging)
+            {
+                _edgeRetractTimer.Stop();
+                _edgeRetractTimer.Start();
+            }
             _spotlight.OnLeave();
             AnimationScheduler.Wake();
-            if (_hoverClose || _hoverTweaks)
+            if (_hoverClose || _hoverTweaks || _uiState.HoverTab >= 0 || _uiState.HoverDotColumn >= 0 ||
+                _uiState.HoverBtRow >= 0 || _uiState.HoverPausePill || _uiState.HoverAwakePill ||
+                _uiState.HoverEdgePill || _uiState.HoverClipPrev || _uiState.HoverClipNext || _uiState.HoverClipRow >= 0)
             {
                 _hoverClose = false;
                 _hoverTweaks = false;
+                _uiState.HoverTab = -1;
+                _uiState.HoverDotColumn = -1;
+                _uiState.HoverBtRow = -1;
+                _uiState.HoverPausePill = false;
+                _uiState.HoverAwakePill = false;
+                _uiState.HoverEdgePill = false;
+                _uiState.HoverClipPrev = false;
+                _uiState.HoverClipNext = false;
+                _uiState.HoverClipRow = -1;
                 RefreshReadout();
             }
             if (!_dragging) Cursor = Cursors.Default;
@@ -3002,6 +3639,9 @@ namespace PcActivityMonitor
                 if (_overlay != null) { _overlay.Dispose(); _overlay = null; }
                 _glass.Dispose();
                 _hoverTimer.Dispose();
+                _edgeRetractTimer.Dispose();
+                _fullscreenWatchdog.Dispose();
+                _copiedClearTimer.Dispose();
                 AnimationScheduler.Unregister(this);
                 if (_readoutFrame != null) { _readoutFrame.Dispose(); _readoutFrame = null; }
                 if (oldRegion != null)

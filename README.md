@@ -6,7 +6,7 @@
 
 ### 方式一：免编译即开（推荐）
 
-前往 [GitHub Releases](https://github.com/jiuyang5354/pc-activity-monitor/releases) 下载最新 `Kora-v3.1.0-win-x64.zip`，解压后双击 `Kora.exe` 即可运行：
+前往 [GitHub Releases](https://github.com/jiuyang5354/pc-activity-monitor/releases) 下载最新 `Kora-v3.2.0-win-x64.zip`，解压后双击 `Kora.exe` 即可运行：
 
 - 保持 `Kora.exe`、`KoraLiquidGlassNative.dll` 与 `Shaders.hlsl` 位于同一目录，即可启用原生 GPU 实时桌面折射与液态融合动效；
 - 若仅单独拷贝 `Kora.exe` 运行，程序会自动无缝回退至内置 CPU 渲染层，所有监控功能均可正常使用。
@@ -31,13 +31,15 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-SensorsAndA
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-TaskbarBarLayout.ps1
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-AutoUpdater.ps1
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-BluetoothAndHomeUpgrade.ps1
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-TopNotchAndCustomization.ps1
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-ActivityHeatmapAndHysteresis.ps1
 ```
 
 ## 核心功能
 
 | 模块 | 说明 |
 | --- | --- |
-| 桌面监控：任务栏监控条 & 液态玻璃悬浮岛（v3.1） | 支持「**仅任务栏监控条（低侵入沉浸模式）**」「**仅液态玻璃悬浮岛**」「**双开**」与「**关闭**」四种模式。任务栏条自动贴附 Win10/11 托盘左侧、自适应深浅任务栏主题、全屏自动隐藏并支持 `Shift+拖动` 微调；迷你悬浮岛（`Ctrl+H`）基于 **DXGI + DX11 + DirectComposition** 实现 Snell 折射、RGB 色散、17-tap 磨砂与 Dock `smin` 有机融合。两者均支持自由配置显示指标槽位（CPU/GPU/频率/温度/功耗/显存/内存/网速/硬盘温度/本机及蓝牙外设电量）。 |
+| 桌面监控：3 页液态玻璃悬浮岛、四边融框 & 托盘监测面板（v3.2） | 原生 DX11 160Hz **液态玻璃悬浮岛**默认贴边液化融框，支持上/下/左/右四边吸附（左右边自动变形为竖向侧栏胶囊并向内展开），悬停弹簧展开 **遥测（点阵回溯）/ 电量 / 工具（剪贴板+唤醒+收纳）** 3 页控制中心；同时支持 **极简任务栏监控条（低侵入沉浸）**、**左键单击托盘弹出 Argus 风格实时监测面板**、全局 **`Ctrl+Alt+L`** 鼠标穿透、锁定位置、多显示器指定挂载、透明度/字号/网速单位调节与全屏自动隐藏。 |
 | 首页（核心硬件 × 外设拓扑双核心） | 顶部 4 格硬件 KPI 实时监测 **CPU（频率/温度）**、**GPU（负载/温度/功耗/显存）**、**内存** 与 **网络吞吐**，超阈值自动变色；下方空间拓扑以本机工作站为中心同时汇聚 **USB 有线外设**（`Hub #N / 端口 M`、协商速率与 Type-C）与 **蓝牙无线外设**（零驱动读取原生电量胶囊与充电状态），并集成 CPU/磁盘曲线、环形仪表、活跃进程与最近活动，支持右侧详情抽屉。 |
 | 零驱动硬件传感器与阈值预警 | 纯用户态读取 CPU 实时频率、NVIDIA GPU 温度/功耗/频率/显存/风扇（动态 `nvml.dll`）、磁盘温度与蓝牙外设电量，并支持自动零驱动桥接 `HWiNFO` 共享内存；自定义各指标预警/严重阈值，超预警自动变色（琥珀/红），连续 3 次超严重阈值弹出可关闭/静音的预警卡片。 |
 | 自动更新与更新公告 | 启动后台静默检查 GitHub Releases 新版本，支持查看完整更新公告、SHA-256 校验安全下载并自动解压替换重启；点击侧栏版本号徽章可随时回看更新公告或手动检查更新。 |
@@ -47,7 +49,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-BluetoothAn
 | 剪贴板历史（纯内存隐私模式） | 通过原生 `WM_CLIPBOARDUPDATE` 监听文本复制事件，自动分类为链接 / 路径 / 代码 / 文本，支持按分类筛选、关键词搜索、暂停记录、重新复制、置顶与删除。所有内容仅驻留本地内存，不落盘，退出应用自动清空。 |
 | 全局剪贴板与顺序粘贴 | 在目标应用中用全局快捷键打开面板，搜索并粘贴文本，也可把多条记录加入队列、调整顺序，然后在目标输入框中逐项粘贴。剪贴板内容及队列只保存在内存中。 |
 | 活动记录与持久化 | 记录 USB 插入/拔出与进程启动/退出事件，通过分段筛选器按全部 / USB / 进程过滤，并自动持久化最近 500 条记录到 `%LOCALAPPDATA%\PcActivityMonitor\events.log`，重启应用后自动恢复。 |
-| 时间分布与周报 | 选定日期，回看前台应用、窗口标题和每小时活跃时长。将活动归入项目后，可查看单日及最近七天的项目用时。在当前视图点击「导出 CSV」可保存对应时段的活动明细。 |
+| 时间分布、专注热力图与周报 | 选定日期回看前台应用、窗口标题与每小时活跃时长，支持项目归类评分、近七天汇总与 CSV 导出；新增 **近 49 天专注活动热力图（Activity Grid）**，支持悬停行列与 5 档图例联动高亮、方向键巡航、点击日期直达明细及连续专注天数统计。 |
 | 定时保持唤醒 | 右键托盘图标，在「保持唤醒」中选择 30 分钟、1 小时或直到手动结束。期间保持系统与显示器唤醒，迷你悬浮岛可查看剩余时间。退出程序时结束。 |
 | 纯平面主工作台设计系统 | 主窗口遵循零冗余装饰的纯平面现代极简风格：顶栏采用 `主机名 / 当前页面` 面包屑导航、`浅色 / 深色` 分段滑块切换器、带 `KBD` 键帽提示的操作按钮及窄屏自适应防重叠布局。 |
 | 系统托盘与一键诊断导出 | 默认启用系统托盘图标（右键支持显示主窗口、显示/隐藏迷你悬浮岛、光学预设与微调、导出诊断报告、暂停/继续监控及退出）；支持顶部 `导出`、`Ctrl+E`、托盘菜单及无窗口命令行导出完整 UTF-8 JSON 诊断报告。 |
@@ -62,6 +64,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-BluetoothAn
 | `Ctrl+Alt+V` / `Ctrl+Alt+N` | 默认全局快捷键，分别打开剪贴板面板和粘贴下一条队列内容 |
 | `Ctrl+,` | 在剪贴板页面修改全局快捷键，也可通过托盘的「剪贴板快捷键设置」打开 |
 | `Ctrl+H` | 显示或隐藏迷你悬浮岛（Mini HUD） |
+| `Ctrl+Alt+L` | 全局快捷键：一键切换悬浮岛鼠标穿透（`WS_EX_TRANSPARENT`） |
 | `Ctrl+F` | 在剪贴板页聚焦剪贴板搜索框；在其他页面跳转到后台进程页并聚焦进程搜索框 |
 | `Ctrl+E` | 导出 JSON 诊断报告 |
 | `Ctrl+P` | 暂停或继续实时监控 |
@@ -91,7 +94,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-BluetoothAn
 - `src/` — Kora C# 主程序源码（WinForms + Native Win32 / UIA3 / P/Invoke 桥接层）
 - `native/KoraLiquidGlass/` — 原生 C++17 / DirectX 11 / DirectComposition 液态玻璃与 `smin` 融合引擎（`KoraLiquidGlassNative.cpp`、`Shaders.hlsl`）
 - `assets/` — 应用多尺寸图标与 Windows 清单资源（`kora.ico`、`Kora.manifest`）
-- `tests/` — 自动化测试脚本（`Test-NativeTextBitmap.ps1`、`Test-SpatialOverviewLayout.ps1`、`Test-SensorsAndAlerts.ps1`、`Test-TaskbarBarLayout.ps1`、`Test-AutoUpdater.ps1`、`Test-BluetoothAndHomeUpgrade.ps1`）
+- `tests/` — 自动化测试脚本（共 8 组，覆盖文本位图、首页布局、传感器与预警、任务栏锚定、自动更新、蓝牙与双核心、顶边刘海与自定义、专注热力图与回差防抖）
 - `液态玻璃融合交互Demo_2026-12-01/` — WebGL2 液态玻璃光学与水滴融合参考原型
 
 ## 采样与局限说明

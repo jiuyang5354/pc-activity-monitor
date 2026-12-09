@@ -25,7 +25,7 @@ namespace PcActivityMonitor
 
     internal static class Program
     {
-        public const string AppVersion = "3.1.0";
+        public const string AppVersion = "3.2.0";
         private const string SingleInstanceMutexName = "Local\\KoraActivityMonitorSingleInstance";
         internal static readonly int WakeExistingMessage = RegisterWindowMessageSafe("KoraActivityMonitor_WakeExisting");
         private static int _crashDialogShown;

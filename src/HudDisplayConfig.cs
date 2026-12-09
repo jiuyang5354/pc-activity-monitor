@@ -11,7 +11,30 @@ namespace PcActivityMonitor
         Off = 0,
         FloatingIsland = 1,
         TaskbarBar = 2,
-        Both = 3
+        Both = 3,
+        TopNotch = 4,
+        TopNotchAndTaskbar = 5
+    }
+
+    internal enum TopNotchStyle
+    {
+        Notch = 0,
+        Capsule = 1,
+        Indicator = 2
+    }
+
+    internal enum WidgetDensity
+    {
+        Compact = 0,
+        Standard = 1,
+        Relaxed = 2
+    }
+
+    internal enum NetRateUnitMode
+    {
+        Auto = 0,
+        MegabytesPerSec = 1,
+        MegabitsPerSec = 2
     }
 
     internal sealed class HudDisplayConfig
@@ -19,7 +42,25 @@ namespace PcActivityMonitor
         public DesktopWidgetMode Mode = DesktopWidgetMode.Off;
         public DesktopWidgetMode PreferredMode = DesktopWidgetMode.FloatingIsland;
 
-        // Floating Island customizable slots
+        // Top-Edge Liquid Notch / Capsule (BrimDeck x OpenMotion 05-liquid-dock)
+        public TopNotchStyle NotchStyle = TopNotchStyle.Notch;
+        public List<MonitorMetricId> NotchMetrics = new List<MonitorMetricId>
+        {
+            MonitorMetricId.CpuUsage,
+            MonitorMetricId.GpuTemp,
+            MonitorMetricId.MemUsage,
+            MonitorMetricId.NetDown
+        };
+        public bool NotchHoverExpand = true;
+        public bool NotchAutoHideFullscreen = true;
+        public int NotchSmoothK = 24;
+        public int NotchDetachThreshold = 36;
+        public int NotchSnapThreshold = 24;
+
+        // Floating Island customizable slots & LiteMonitor-style low-intrusion edge auto-hide
+        public int HudDockedEdge = 1; // 0=Free, 1=Top, 2=Bottom, 3=Left, 4=Right
+        public bool HudEdgeAutoHide;
+        public bool HudAutoHideFullscreen = true;
         public MonitorMetricId HudHeroMetric = MonitorMetricId.CpuUsage;
         public MonitorMetricId HudSecondaryMetric = MonitorMetricId.MemUsage;
         public MonitorMetricId[] HudDetailMetrics = new MonitorMetricId[]
@@ -43,6 +84,21 @@ namespace PcActivityMonitor
         public bool TaskbarAutoHideFullscreen = true;
         public int TaskbarOffsetX;
 
+        // LiteMonitor-inspired granular customization
+        public bool WidgetClickThrough;
+        public bool WidgetLockPosition;
+        public int MonitorIndex = -1; // -1 = primary screen
+        public WidgetDensity Density = WidgetDensity.Standard;
+        public int WidgetOpacityPercent = 96; // 60..100
+        public int FontScalePercent = 100;    // 85..125
+        public NetRateUnitMode NetUnitMode = NetRateUnitMode.Auto;
+        public Dictionary<MonitorMetricId, string> CustomShortLabels = new Dictionary<MonitorMetricId, string>();
+
+        public bool WantsTopNotch
+        {
+            get { return Mode == DesktopWidgetMode.TopNotch || Mode == DesktopWidgetMode.TopNotchAndTaskbar; }
+        }
+
         public bool WantsFloatingIsland
         {
             get { return Mode == DesktopWidgetMode.FloatingIsland || Mode == DesktopWidgetMode.Both; }
@@ -50,7 +106,18 @@ namespace PcActivityMonitor
 
         public bool WantsTaskbarBar
         {
-            get { return Mode == DesktopWidgetMode.TaskbarBar || Mode == DesktopWidgetMode.Both; }
+            get { return Mode == DesktopWidgetMode.TaskbarBar || Mode == DesktopWidgetMode.Both || Mode == DesktopWidgetMode.TopNotchAndTaskbar; }
+        }
+
+        public string ResolveShortLabel(MonitorMetricId id, string fallback)
+        {
+            if (CustomShortLabels != null)
+            {
+                string custom;
+                if (CustomShortLabels.TryGetValue(id, out custom) && !string.IsNullOrEmpty(custom))
+                    return custom;
+            }
+            return fallback;
         }
 
         public static HudDisplayConfig CreateDefault()
@@ -64,13 +131,31 @@ namespace PcActivityMonitor
             {
                 Mode = Mode,
                 PreferredMode = PreferredMode,
+                NotchStyle = NotchStyle,
+                NotchMetrics = new List<MonitorMetricId>(NotchMetrics),
+                NotchHoverExpand = NotchHoverExpand,
+                NotchAutoHideFullscreen = NotchAutoHideFullscreen,
+                NotchSmoothK = NotchSmoothK,
+                NotchDetachThreshold = NotchDetachThreshold,
+                NotchSnapThreshold = NotchSnapThreshold,
+                HudDockedEdge = HudDockedEdge,
+                HudEdgeAutoHide = HudEdgeAutoHide,
+                HudAutoHideFullscreen = HudAutoHideFullscreen,
                 HudHeroMetric = HudHeroMetric,
                 HudSecondaryMetric = HudSecondaryMetric,
                 HudDetailMetrics = (MonitorMetricId[])HudDetailMetrics.Clone(),
                 TaskbarMetrics = new List<MonitorMetricId>(TaskbarMetrics),
                 TaskbarTwoLine = TaskbarTwoLine,
                 TaskbarAutoHideFullscreen = TaskbarAutoHideFullscreen,
-                TaskbarOffsetX = TaskbarOffsetX
+                TaskbarOffsetX = TaskbarOffsetX,
+                WidgetClickThrough = WidgetClickThrough,
+                WidgetLockPosition = WidgetLockPosition,
+                MonitorIndex = MonitorIndex,
+                Density = Density,
+                WidgetOpacityPercent = WidgetOpacityPercent,
+                FontScalePercent = FontScalePercent,
+                NetUnitMode = NetUnitMode,
+                CustomShortLabels = new Dictionary<MonitorMetricId, string>(CustomShortLabels)
             };
             copy.Normalize();
             return copy;
@@ -78,9 +163,39 @@ namespace PcActivityMonitor
 
         public void Normalize()
         {
+            // Unify legacy separate dark notch modes into the 3-page DX11 Liquid Glass Floating Island
+            if (Mode == DesktopWidgetMode.TopNotch) Mode = DesktopWidgetMode.FloatingIsland;
+            else if (Mode == DesktopWidgetMode.TopNotchAndTaskbar) Mode = DesktopWidgetMode.Both;
+            if (PreferredMode == DesktopWidgetMode.TopNotch) PreferredMode = DesktopWidgetMode.FloatingIsland;
+            else if (PreferredMode == DesktopWidgetMode.TopNotchAndTaskbar) PreferredMode = DesktopWidgetMode.Both;
             if (PreferredMode == DesktopWidgetMode.Off)
                 PreferredMode = DesktopWidgetMode.FloatingIsland;
 
+            if (NotchMetrics == null || NotchMetrics.Count == 0)
+            {
+                NotchMetrics = new List<MonitorMetricId>
+                {
+                    MonitorMetricId.CpuUsage,
+                    MonitorMetricId.GpuTemp,
+                    MonitorMetricId.MemUsage,
+                    MonitorMetricId.NetDown
+                };
+            }
+            else if (NotchMetrics.Count > 4)
+            {
+                NotchMetrics.RemoveRange(4, NotchMetrics.Count - 4);
+            }
+
+            if (NotchSmoothK < 12) NotchSmoothK = 12;
+            if (NotchSmoothK > 44) NotchSmoothK = 44;
+            if (NotchDetachThreshold < 24) NotchDetachThreshold = 24;
+            if (NotchDetachThreshold > 96) NotchDetachThreshold = 96;
+            if (NotchSnapThreshold < 10) NotchSnapThreshold = 10;
+            if (NotchSnapThreshold > 56) NotchSnapThreshold = 56;
+            if (NotchSnapThreshold >= NotchDetachThreshold)
+                NotchSnapThreshold = Math.Max(10, NotchDetachThreshold - 8);
+
+            if (HudDockedEdge < 0 || HudDockedEdge > 4) HudDockedEdge = 1;
             if (HudDetailMetrics == null || HudDetailMetrics.Length != 4)
             {
                 HudDetailMetrics = new MonitorMetricId[]
@@ -109,6 +224,12 @@ namespace PcActivityMonitor
 
             if (TaskbarOffsetX < -2400) TaskbarOffsetX = -2400;
             if (TaskbarOffsetX > 2400) TaskbarOffsetX = 2400;
+            if (WidgetOpacityPercent < 60) WidgetOpacityPercent = 60;
+            if (WidgetOpacityPercent > 100) WidgetOpacityPercent = 100;
+            if (FontScalePercent < 85) FontScalePercent = 85;
+            if (FontScalePercent > 125) FontScalePercent = 125;
+            if (MonitorIndex < -1) MonitorIndex = -1;
+            if (CustomShortLabels == null) CustomShortLabels = new Dictionary<MonitorMetricId, string>();
         }
 
         private static string GetSettingsPath()
@@ -152,6 +273,18 @@ namespace PcActivityMonitor
                     {
                         DesktopWidgetMode pm = ParseMode(val, DesktopWidgetMode.FloatingIsland);
                         if (pm != DesktopWidgetMode.Off) cfg.PreferredMode = pm;
+                    }
+                    else if (key == "HudDockedEdge" && int.TryParse(val, NumberStyles.Integer, CultureInfo.InvariantCulture, out iVal))
+                    {
+                        cfg.HudDockedEdge = iVal;
+                    }
+                    else if (key == "HudEdgeAutoHide" && bool.TryParse(val, out bVal))
+                    {
+                        cfg.HudEdgeAutoHide = bVal;
+                    }
+                    else if (key == "HudAutoHideFullscreen" && bool.TryParse(val, out bVal))
+                    {
+                        cfg.HudAutoHideFullscreen = bVal;
                     }
                     else if (key == "HudHeroMetric" && MonitorMetricCatalog.TryParseId(val, out mId))
                     {
@@ -203,6 +336,44 @@ namespace PcActivityMonitor
                     {
                         cfg.TaskbarOffsetX = iVal;
                     }
+                    else if (key == "NotchStyle")
+                    {
+                        cfg.NotchStyle = ParseEnum(val, cfg.NotchStyle);
+                    }
+                    else if (key == "NotchMetrics")
+                    {
+                        string[] parts = val.Split(',');
+                        var list = new List<MonitorMetricId>();
+                        for (int k = 0; k < parts.Length && list.Count < 4; k++)
+                        {
+                            MonitorMetricId item;
+                            if (MonitorMetricCatalog.TryParseId(parts[k], out item) && !list.Contains(item))
+                                list.Add(item);
+                        }
+                        if (list.Count > 0) cfg.NotchMetrics = list;
+                    }
+                    else if (key == "NotchHoverExpand" && bool.TryParse(val, out bVal)) cfg.NotchHoverExpand = bVal;
+                    else if (key == "NotchAutoHideFullscreen" && bool.TryParse(val, out bVal)) cfg.NotchAutoHideFullscreen = bVal;
+                    else if (key == "NotchSmoothK" && int.TryParse(val, NumberStyles.Integer, CultureInfo.InvariantCulture, out iVal)) cfg.NotchSmoothK = iVal;
+                    else if (key == "NotchDetachThreshold" && int.TryParse(val, NumberStyles.Integer, CultureInfo.InvariantCulture, out iVal)) cfg.NotchDetachThreshold = iVal;
+                    else if (key == "NotchSnapThreshold" && int.TryParse(val, NumberStyles.Integer, CultureInfo.InvariantCulture, out iVal)) cfg.NotchSnapThreshold = iVal;
+                    else if (key == "WidgetClickThrough" && bool.TryParse(val, out bVal)) cfg.WidgetClickThrough = bVal;
+                    else if (key == "WidgetLockPosition" && bool.TryParse(val, out bVal)) cfg.WidgetLockPosition = bVal;
+                    else if (key == "MonitorIndex" && int.TryParse(val, NumberStyles.Integer, CultureInfo.InvariantCulture, out iVal)) cfg.MonitorIndex = iVal;
+                    else if (key == "Density") cfg.Density = ParseEnum(val, cfg.Density);
+                    else if (key == "WidgetOpacityPercent" && int.TryParse(val, NumberStyles.Integer, CultureInfo.InvariantCulture, out iVal)) cfg.WidgetOpacityPercent = iVal;
+                    else if (key == "FontScalePercent" && int.TryParse(val, NumberStyles.Integer, CultureInfo.InvariantCulture, out iVal)) cfg.FontScalePercent = iVal;
+                    else if (key == "NetUnitMode") cfg.NetUnitMode = ParseEnum(val, cfg.NetUnitMode);
+                    else if (key.StartsWith("Label.", StringComparison.Ordinal))
+                    {
+                        MonitorMetricId lblId;
+                        string trimmed = val.Trim();
+                        if (MonitorMetricCatalog.TryParseId(key.Substring(6), out lblId) && !string.IsNullOrEmpty(trimmed))
+                        {
+                            if (trimmed.Length > 8) trimmed = trimmed.Substring(0, 8);
+                            cfg.CustomShortLabels[lblId] = trimmed;
+                        }
+                    }
                 }
                 cfg.Normalize();
             }
@@ -221,6 +392,22 @@ namespace PcActivityMonitor
                 var sb = new StringBuilder();
                 sb.AppendLine("Mode=" + Mode.ToString());
                 sb.AppendLine("PreferredMode=" + PreferredMode.ToString());
+                sb.AppendLine("NotchStyle=" + NotchStyle.ToString());
+                sb.Append("NotchMetrics=");
+                for (int i = 0; i < NotchMetrics.Count; i++)
+                {
+                    if (i > 0) sb.Append(',');
+                    sb.Append(NotchMetrics[i].ToString());
+                }
+                sb.AppendLine();
+                sb.AppendLine("NotchHoverExpand=" + NotchHoverExpand.ToString(CultureInfo.InvariantCulture));
+                sb.AppendLine("NotchAutoHideFullscreen=" + NotchAutoHideFullscreen.ToString(CultureInfo.InvariantCulture));
+                sb.AppendLine("NotchSmoothK=" + NotchSmoothK.ToString(CultureInfo.InvariantCulture));
+                sb.AppendLine("NotchDetachThreshold=" + NotchDetachThreshold.ToString(CultureInfo.InvariantCulture));
+                sb.AppendLine("NotchSnapThreshold=" + NotchSnapThreshold.ToString(CultureInfo.InvariantCulture));
+                sb.AppendLine("HudDockedEdge=" + HudDockedEdge.ToString(CultureInfo.InvariantCulture));
+                sb.AppendLine("HudEdgeAutoHide=" + HudEdgeAutoHide.ToString(CultureInfo.InvariantCulture));
+                sb.AppendLine("HudAutoHideFullscreen=" + HudAutoHideFullscreen.ToString(CultureInfo.InvariantCulture));
                 sb.AppendLine("HudHeroMetric=" + HudHeroMetric.ToString());
                 sb.AppendLine("HudSecondaryMetric=" + HudSecondaryMetric.ToString());
                 sb.Append("HudDetailMetrics=");
@@ -240,6 +427,20 @@ namespace PcActivityMonitor
                 sb.AppendLine("TaskbarTwoLine=" + TaskbarTwoLine.ToString(CultureInfo.InvariantCulture));
                 sb.AppendLine("TaskbarAutoHideFullscreen=" + TaskbarAutoHideFullscreen.ToString(CultureInfo.InvariantCulture));
                 sb.AppendLine("TaskbarOffsetX=" + TaskbarOffsetX.ToString(CultureInfo.InvariantCulture));
+                sb.AppendLine("WidgetClickThrough=" + WidgetClickThrough.ToString(CultureInfo.InvariantCulture));
+                sb.AppendLine("WidgetLockPosition=" + WidgetLockPosition.ToString(CultureInfo.InvariantCulture));
+                sb.AppendLine("MonitorIndex=" + MonitorIndex.ToString(CultureInfo.InvariantCulture));
+                sb.AppendLine("Density=" + Density.ToString());
+                sb.AppendLine("WidgetOpacityPercent=" + WidgetOpacityPercent.ToString(CultureInfo.InvariantCulture));
+                sb.AppendLine("FontScalePercent=" + FontScalePercent.ToString(CultureInfo.InvariantCulture));
+                sb.AppendLine("NetUnitMode=" + NetUnitMode.ToString());
+                foreach (KeyValuePair<MonitorMetricId, string> kv in CustomShortLabels)
+                {
+                    if (!string.IsNullOrEmpty(kv.Value))
+                    {
+                        sb.Append("Label.").Append(kv.Key.ToString()).Append('=').AppendLine(kv.Value);
+                    }
+                }
                 File.WriteAllText(path, sb.ToString(), new UTF8Encoding(false));
             }
             catch (Exception) { }
@@ -247,10 +448,15 @@ namespace PcActivityMonitor
 
         private static DesktopWidgetMode ParseMode(string text, DesktopWidgetMode fallback)
         {
+            return ParseEnum(text, fallback);
+        }
+
+        private static T ParseEnum<T>(string text, T fallback) where T : struct
+        {
             if (string.IsNullOrEmpty(text)) return fallback;
             try
             {
-                return (DesktopWidgetMode)Enum.Parse(typeof(DesktopWidgetMode), text.Trim(), true);
+                return (T)Enum.Parse(typeof(T), text.Trim(), true);
             }
             catch (Exception)
             {

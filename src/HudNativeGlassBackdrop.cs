@@ -166,6 +166,24 @@ namespace PcActivityMonitor
             Guard(() => NativeMethods.Klg_SetPillMargins(_panelId, _marginL, _marginT, _marginR, _marginB));
         }
 
+        public void SetEdgeDockConfig(bool enabled, float smoothKDip, float detachDip, float snapDip)
+        {
+            if (!_available) return;
+            Guard(() => NativeMethods.Klg_SetEdgeDockConfig(_panelId, enabled ? 1 : 0, smoothKDip, detachDip, snapDip));
+        }
+
+        public void SnapToEdge(int edge)
+        {
+            if (!_available) return;
+            Guard(() => NativeMethods.Klg_SnapToEdge(_panelId, edge));
+        }
+
+        public void SetEdgeAutoHide(bool enabled, bool revealed)
+        {
+            if (!_available) return;
+            Guard(() => NativeMethods.Klg_SetEdgeAutoHide(_panelId, enabled ? 1 : 0, revealed ? 1 : 0));
+        }
+
         public void SetSquash(float squashX, float squashY)
         {
             if (!_available) return;
@@ -227,6 +245,17 @@ namespace PcActivityMonitor
             catch (BadImageFormatException) { DisableNative(); }
             catch (SEHException) { DisableNative(); }
             return false;
+        }
+
+        public int GetDockedEdge()
+        {
+            if (!_available) return 0;
+            try { return NativeMethods.Klg_GetDockedEdge(_panelId); }
+            catch (DllNotFoundException) { DisableNative(); }
+            catch (EntryPointNotFoundException) { }
+            catch (BadImageFormatException) { DisableNative(); }
+            catch (SEHException) { DisableNative(); }
+            return 0;
         }
 
         public void SetOpticalParams(HudGlassSettings settings)
@@ -392,6 +421,12 @@ namespace PcActivityMonitor
             Guard(() => NativeMethods.Klg_Hide(_panelId, fadeMs));
         }
 
+        public void SetMaxOpacity(float maxOpacity)
+        {
+            if (!_available) return;
+            Guard(() => NativeMethods.Klg_SetMaxOpacity(_panelId, Math.Max(0.45f, Math.Min(1.0f, maxOpacity))));
+        }
+
         public void ReassertZOrderAndCapture()
         {
             if (!_available) return;
@@ -482,6 +517,18 @@ namespace PcActivityMonitor
                 out float outPillW, out float outPillH,
                 out float outSquashX, out float outSquashY);
 
+            [DllImport(Dll)] public static extern int Klg_GetDockedEdge(int panelId);
+
+            [DllImport(Dll)]
+            public static extern void Klg_SetEdgeDockConfig(
+                int panelId, int enabled, float smoothKDip, float detachDip, float snapDip);
+
+            [DllImport(Dll)]
+            public static extern void Klg_SnapToEdge(int panelId, int edge);
+
+            [DllImport(Dll)]
+            public static extern void Klg_SetEdgeAutoHide(int panelId, int enabled, int revealed);
+
             [DllImport(Dll)]
             public static extern void Klg_SetDockConfig(
                 int panelId, int enabled,
@@ -529,6 +576,8 @@ namespace PcActivityMonitor
             [DllImport(Dll)] public static extern void Klg_Show(int panelId, int fadeMs);
 
             [DllImport(Dll)] public static extern void Klg_Hide(int panelId, int fadeMs);
+
+            [DllImport(Dll)] public static extern void Klg_SetMaxOpacity(int panelId, float maxOpacity);
 
             [DllImport(Dll)] public static extern void Klg_ReassertZOrderAndCapture(int panelId);
         }

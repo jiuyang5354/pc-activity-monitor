@@ -95,6 +95,9 @@ KLG_API int Klg_GetMotionState(
     float* outPillW, float* outPillH,
     float* outSquashX, float* outSquashY);
 
+// Returns current 05-liquid-dock edge state (0=Free, 1=Top, 2=Bottom, 3=Left, 4=Right).
+KLG_API int Klg_GetDockedEdge(int panelId);
+
 // --- Desktop Liquid Glass Fusion Dock (same DComp stage + smin bridge) ---
 
 // Configures or disables the companion secondary Liquid Glass panel (e.g. Liquid Glass Tweaks
@@ -157,6 +160,8 @@ KLG_API void Klg_SetPointer(int panelId, float localX, float localY, float inten
 KLG_API void Klg_SpawnRipple(int panelId, float localX, float localY);
 KLG_API void Klg_Show(int panelId, int fadeMs);
 KLG_API void Klg_Hide(int panelId, int fadeMs);
+KLG_API void Klg_SetMaxOpacity(int panelId, float maxOpacity);
+KLG_API void Klg_SetEdgeAutoHide(int panelId, int enabled, int revealed);
 KLG_API void Klg_ReassertZOrderAndCapture(int panelId);
 
 KLG_API void Klg_GetDiagnostics(

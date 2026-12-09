@@ -23,7 +23,9 @@ namespace PcActivityMonitor
         Battery = 13,
         UsbCount = 14,
         FanRpm = 15,
-        BtPrimaryBattery = 16
+        BtPrimaryBattery = 16,
+        NetDailyTotal = 17,
+        DiskTotalRate = 18
     }
 
     internal enum MetricSeverity
@@ -70,6 +72,27 @@ namespace PcActivityMonitor
         public bool Paused;
         public string AwakeLabel;
         public IList<double> CpuHistory;
+        public IList<double> GpuHistory;
+        public IList<double> MemHistory;
+        public IList<double> NetDownHistory;
+        public IList<string> TimeHistory;
+        public ulong DailyNetDownBytes;
+        public ulong DailyNetUpBytes;
+        public NetRateUnitMode NetUnitMode;
+        public HudDisplayConfig DisplayConfig;
+        public List<UsbPort> ConnectedUsbPorts;
+        public List<ClipboardHistoryEntry> RecentClipboard;
+
+        public ulong DailyNetTotalBytes { get { return DailyNetDownBytes + DailyNetUpBytes; } }
+        public double? DiskTotalBps
+        {
+            get
+            {
+                if (Activity == null || (!Activity.DiskRead.HasValue && !Activity.DiskWrite.HasValue))
+                    return null;
+                return (double)((Activity.DiskRead ?? 0UL) + (Activity.DiskWrite ?? 0UL));
+            }
+        }
 
         public double? CpuPercent { get { return Activity != null ? Activity.Cpu : (double?)null; } }
         public double? MemPercent { get { return Activity != null ? Activity.Memory : (double?)null; } }
@@ -131,7 +154,9 @@ namespace PcActivityMonitor
             new MetricDefinition { Id = MonitorMetricId.Battery, DisplayName = "电池电量", ShortLabel = "BAT", Unit = "%", Alertable = true, LowerIsWorse = true, DefaultWarning = 20, DefaultCritical = 10, MinThreshold = 5, MaxThreshold = 60 },
             new MetricDefinition { Id = MonitorMetricId.UsbCount, DisplayName = "USB 外设", ShortLabel = "USB", Unit = "个", Alertable = false },
             new MetricDefinition { Id = MonitorMetricId.FanRpm, DisplayName = "主板风扇", ShortLabel = "RPM", Unit = "RPM", Alertable = false },
-            new MetricDefinition { Id = MonitorMetricId.BtPrimaryBattery, DisplayName = "蓝牙外设电量", ShortLabel = "BT", Unit = "%", Alertable = true, LowerIsWorse = true, DefaultWarning = 20, DefaultCritical = 10, MinThreshold = 5, MaxThreshold = 50 }
+            new MetricDefinition { Id = MonitorMetricId.BtPrimaryBattery, DisplayName = "蓝牙外设电量", ShortLabel = "BT", Unit = "%", Alertable = true, LowerIsWorse = true, DefaultWarning = 20, DefaultCritical = 10, MinThreshold = 5, MaxThreshold = 50 },
+            new MetricDefinition { Id = MonitorMetricId.NetDailyTotal, DisplayName = "今日流量", ShortLabel = "流量", Unit = "B", Alertable = false },
+            new MetricDefinition { Id = MonitorMetricId.DiskTotalRate, DisplayName = "磁盘读写", ShortLabel = "DISK", Unit = "B/s", Alertable = false }
         };
 
         private static readonly Dictionary<MonitorMetricId, MetricDefinition> ById = BuildLookup();
@@ -195,8 +220,14 @@ namespace PcActivityMonitor
                 }
             }
 
-            string valueText = FormatValue(id, numeric, false);
-            string compactText = FormatValue(id, numeric, true);
+            if (frame != null && frame.DisplayConfig != null)
+            {
+                shortLabel = frame.DisplayConfig.ResolveShortLabel(id, shortLabel);
+            }
+
+            NetRateUnitMode unitMode = frame != null ? frame.NetUnitMode : NetRateUnitMode.Auto;
+            string valueText = FormatValue(id, numeric, false, unitMode);
+            string compactText = FormatValue(id, numeric, true, unitMode);
 
             // Never alert on low battery while actively charging
             bool suppressAlert = (id == MonitorMetricId.Battery && frame != null && (frame.BatteryCharging || !frame.HasBattery));
@@ -253,11 +284,20 @@ namespace PcActivityMonitor
                         if (bt != null && bt.BatteryPercent.HasValue) return (double)bt.BatteryPercent.Value;
                     }
                     return null;
+                case MonitorMetricId.NetDailyTotal:
+                    return (double)frame.DailyNetTotalBytes;
+                case MonitorMetricId.DiskTotalRate:
+                    return frame.DiskTotalBps;
                 default: return null;
             }
         }
 
         public static string FormatValue(MonitorMetricId id, double? value, bool compact)
+        {
+            return FormatValue(id, value, compact, NetRateUnitMode.Auto);
+        }
+
+        public static string FormatValue(MonitorMetricId id, double? value, bool compact, NetRateUnitMode netUnitMode)
         {
             if (!value.HasValue || !Valid(value.Value)) return "—";
             double v = value.Value;
@@ -282,7 +322,11 @@ namespace PcActivityMonitor
                     return v.ToString(v >= 100.0 ? "0" : "0.0", CultureInfo.InvariantCulture) + "W";
                 case MonitorMetricId.NetDown:
                 case MonitorMetricId.NetUp:
+                    return FormatNetworkRate(v, compact, netUnitMode);
+                case MonitorMetricId.DiskTotalRate:
                     return compact ? FormatCompactRate(v) : FormatRate(v);
+                case MonitorMetricId.NetDailyTotal:
+                    return FormatTotalBytes(v, compact);
                 case MonitorMetricId.UsbCount:
                     return ((int)Math.Round(v)).ToString(CultureInfo.InvariantCulture);
                 case MonitorMetricId.FanRpm:
@@ -290,6 +334,34 @@ namespace PcActivityMonitor
                 default:
                     return v.ToString("0.#", CultureInfo.InvariantCulture);
             }
+        }
+
+        public static string FormatNetworkRate(double bytesPerSec, bool compact, NetRateUnitMode mode)
+        {
+            if (!Valid(bytesPerSec) || bytesPerSec < 0.0) return "—";
+            if (mode == NetRateUnitMode.MegabytesPerSec)
+            {
+                double mb = bytesPerSec / (1024.0 * 1024.0);
+                return mb.ToString(mb >= 100.0 ? "0" : (mb >= 10.0 ? "0.0" : "0.00"), CultureInfo.InvariantCulture)
+                    + (compact ? "M" : " MB/s");
+            }
+            if (mode == NetRateUnitMode.MegabitsPerSec)
+            {
+                double mbps = (bytesPerSec * 8.0) / 1000000.0;
+                return mbps.ToString(mbps >= 100.0 ? "0" : "0.0", CultureInfo.InvariantCulture)
+                    + (compact ? "Mb" : " Mbps");
+            }
+            return compact ? FormatCompactRate(bytesPerSec) : FormatRate(bytesPerSec);
+        }
+
+        public static string FormatTotalBytes(double bytes, bool compact)
+        {
+            if (!Valid(bytes) || bytes < 0.0) return "—";
+            string[] units = compact ? new string[] { "B", "K", "M", "G", "T" } : new string[] { "B", "KB", "MB", "GB", "TB" };
+            int u = 0;
+            while (bytes >= 1024.0 && u < units.Length - 1) { bytes /= 1024.0; u++; }
+            string fmt = (u == 0 || bytes >= 100.0) ? "0" : (bytes >= 10.0 ? "0.0" : "0.00");
+            return bytes.ToString(fmt, CultureInfo.InvariantCulture) + (compact ? "" : " ") + units[u];
         }
 
         public static Color PickSeverityColor(MetricSeverity severity, Color normalColor, bool darkBackdrop)

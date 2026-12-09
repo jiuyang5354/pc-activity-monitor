@@ -109,8 +109,10 @@ struct CbLayout
     float uDropB[4];            // Trailing satellite droplet center (viewport-local px), halfLen px, rad px
     float uDockOverlayScale[4]; // 1/dockOvCapW, 1/dockOvCapH, active dockOvW, active dockOvH
     float uOverlayOrigins[4];   // xy = HUD overlay origin (vp-local px), zw = Dock overlay origin (vp-local px)
+    float uEdgeWall[4];         // xy = screen wall rect center (vp-local px), zw = halfW, halfH px
+    float uEdgeParams[4];       // x = edgeSmoothK px, y = pullBoost, z = activeEdge (0..4), w = edgeBlend (0..1)
 };
-static_assert(sizeof(CbLayout) == 19 * 16, "CbLayout must match Shaders.hlsl GlassParams");
+static_assert(sizeof(CbLayout) == 21 * 16, "CbLayout must match Shaders.hlsl GlassParams");
 
 struct SwapSurface
 {
@@ -222,6 +224,16 @@ struct PanelSharedState
     float lightness = 0.08f;
     float mergeRadiusDip = 16.0f;
 
+    // 05-liquid-dock 4-edge screen-border liquid glass fusion config (enabled by default!)
+    bool edgeDockEnabled = true;
+    float edgeSmoothKDip = 24.0f;
+    float edgeDetachDip = 36.0f;
+    float edgeSnapDip = 24.0f;
+    bool edgeAutoHide = false;
+    bool edgeRevealed = true;
+    bool hasEdgeSnapCmd = false;
+    int cmdSnapEdge = 0; // 0=undock, 1=Top, 2=Bottom, 3=Left, 4=Right
+
     // Separate HUD & Dock hover pointers (pill-local coords)
     float hudPtrX = 0.0f, hudPtrY = 0.0f, hudPtrIntensity = 0.0f;
     float dockPtrX = 0.0f, dockPtrY = 0.0f, dockPtrIntensity = 0.0f;
@@ -258,6 +270,7 @@ struct PanelSharedState
     bool dockOverlayDirty = false;
 
     float targetOpacity = 0.0f;
+    float maxOpacity = 1.0f;
     float opacityStepPerMs = 1.0f;
 
     bool dirty = true;
@@ -274,6 +287,7 @@ struct PanelSharedState
     std::atomic<float> outSquashX{1.0f};
     std::atomic<float> outSquashY{1.0f};
     std::atomic<int>   outMoving{0};
+    std::atomic<int>   outDockedEdge{0};
 
     std::atomic<int> diagAdapter{-1};
     std::atomic<int> diagOutput{-1};
@@ -327,6 +341,19 @@ struct RenderPanelObj
 
     // Dynamic split/merged mode tracking
     bool isMerged = false;
+
+    // 05-liquid-dock 4-edge screen-border liquid glass fusion runtime state
+    int dockedEdge = 0;      // 0=None, 1=Top, 2=Bottom, 3=Left, 4=Right
+    int visualEdge = 0;      // Last active edge while edgeBlend springs back to 0
+    float edgeBlend = 0.0f;
+    float edgeBlendVel = 0.0f;
+    float edgePullRatio = 0.0f;
+    float dockPullOriginX = 0.0f;
+    float dockPullOriginY = 0.0f;
+    float collapsedHorizW = 0.0f;
+    float collapsedHorizH = 0.0f;
+    RECT edgeMonRect = { 0, 0, 1920, 1080 };
+    RECT edgeWorkRect = { 0, 0, 1920, 1040 };
 
     // Unified screen-space water ripples (propagate across smin fusion bridge!)
     Ripple ripples[4];
@@ -1513,7 +1540,7 @@ bool RenderOnePanelLockFree(RenderPanelObj& p, double nowMs, float dtSeconds, bo
     float refractDip, bevelDip, chromatic, frost, specular, bodyTint, lightness, mergeRadiusDip;
     float hudPtrX, hudPtrY, hudPtrIntensity;
     float dockPtrX, dockPtrY, dockPtrIntensity;
-    float targetOpacity, opacityStepPerMs;
+    float targetOpacity, maxOpacity, opacityStepPerMs;
     bool hudDirty, dockDirty, boundsChanged;
 
     bool spawnHudRip = false; float hudRipX = 0.0f, hudRipY = 0.0f;
@@ -1538,6 +1565,11 @@ bool RenderOnePanelLockFree(RenderPanelObj& p, double nowMs, float dtSeconds, bo
     bool hasDockSelectCmd = false;
     float cmdDockLocalCx = 0.0f, cmdDockLocalCy = 0.0f, cmdDockTabW = 64.0f, cmdDockTabH = 0.0f;
     bool cmdDockSnap = true;
+    bool edgeDockEnabled = true;
+    float edgeSmoothKDip = 24.0f, edgeDetachDip = 36.0f, edgeSnapDip = 24.0f;
+    bool edgeAutoHide = false, edgeRevealed = true;
+    bool hasEdgeSnapCmd = false;
+    int cmdSnapEdge = 0;
 
     {
         std::lock_guard<std::mutex> lock(g_mutex);
@@ -1551,9 +1583,21 @@ bool RenderOnePanelLockFree(RenderPanelObj& p, double nowMs, float dtSeconds, bo
         chromatic = st.chromatic; frost = st.frost;
         specular = st.specular; bodyTint = st.bodyTint; lightness = st.lightness;
         mergeRadiusDip = st.mergeRadiusDip;
+        edgeDockEnabled = st.edgeDockEnabled;
+        edgeSmoothKDip = st.edgeSmoothKDip;
+        edgeDetachDip = st.edgeDetachDip;
+        edgeSnapDip = st.edgeSnapDip;
+        edgeAutoHide = st.edgeAutoHide;
+        edgeRevealed = st.edgeRevealed;
+        if (st.hasEdgeSnapCmd)
+        {
+            hasEdgeSnapCmd = true;
+            cmdSnapEdge = st.cmdSnapEdge;
+            st.hasEdgeSnapCmd = false;
+        }
         hudPtrX = st.hudPtrX; hudPtrY = st.hudPtrY; hudPtrIntensity = st.hudPtrIntensity;
         dockPtrX = st.dockPtrX; dockPtrY = st.dockPtrY; dockPtrIntensity = st.dockPtrIntensity;
-        targetOpacity = st.targetOpacity; opacityStepPerMs = st.opacityStepPerMs;
+        targetOpacity = st.targetOpacity; maxOpacity = st.maxOpacity; opacityStepPerMs = st.opacityStepPerMs;
         hudDirty = st.dirty;
         dockDirty = st.dockDirty;
         boundsChanged = st.boundsDirty;
@@ -1637,8 +1681,16 @@ bool RenderOnePanelLockFree(RenderPanelObj& p, double nowMs, float dtSeconds, bo
     }
 
     float dpi = dpiScale > 0.25f ? dpiScale : 1.0f;
-    p.stageOriginX = reqStageX;
-    p.stageOriginY = reqStageY;
+    if (p.stageOriginX != reqStageX || p.stageOriginY != reqStageY)
+    {
+        p.stageOriginX = reqStageX;
+        p.stageOriginY = reqStageY;
+        p.hudSurf.lastOffsetX = -999999.0f;
+        p.dockSurf.lastOffsetX = -999999.0f;
+        p.fusionSurf.lastOffsetX = -999999.0f;
+        hudDirty = true;
+        dockDirty = true;
+    }
 
     if (hasNewHudOverlay)
     {
@@ -1731,6 +1783,11 @@ bool RenderOnePanelLockFree(RenderPanelObj& p, double nowMs, float dtSeconds, bo
     if (hasSpringCmd)
     {
         p.useNativePhysics = true;
+        if (cmdTargetH <= 64.0f * dpi && cmdTargetW >= 120.0f * dpi)
+        {
+            p.collapsedHorizW = cmdTargetW;
+            p.collapsedHorizH = cmdTargetH;
+        }
         if (springSnap)
         {
             p.curCx = p.targetCx = cmdTargetCx;
@@ -1764,6 +1821,12 @@ bool RenderOnePanelLockFree(RenderPanelObj& p, double nowMs, float dtSeconds, bo
             p.grabOffY = cmdGrabOffY;
             p.minCx = cmdMinCx; p.minCy = cmdMinCy;
             p.maxCx = cmdMaxCx; p.maxCy = cmdMaxCy;
+            POINT startPt = {};
+            if (GetCursorPos(&startPt))
+            {
+                p.dockPullOriginX = (float)startPt.x;
+                p.dockPullOriginY = (float)startPt.y;
+            }
         }
         hudDirty = true;
     }
@@ -1791,17 +1854,287 @@ bool RenderOnePanelLockFree(RenderPanelObj& p, double nowMs, float dtSeconds, bo
 
     if (p.useNativePhysics)
     {
+        auto refreshEdgeMonitor = [&](float sx, float sy) {
+            POINT mp = { (LONG)std::lround(sx), (LONG)std::lround(sy) };
+            HMONITOR hm = MonitorFromPoint(mp, MONITOR_DEFAULTTONEAREST);
+            MONITORINFO mi = {};
+            mi.cbSize = sizeof(mi);
+            if (hm && GetMonitorInfoW(hm, &mi))
+            {
+                p.edgeMonRect = mi.rcMonitor;
+                p.edgeWorkRect = mi.rcWork;
+            }
+        };
+
+        float halfWCur = p.curPillW * 0.5f;
+        float halfHCur = p.curPillH * 0.5f;
+        float horizW = (p.collapsedHorizW > 100.0f * dpi) ? p.collapsedHorizW : (174.0f * dpi);
+        float horizH = (p.collapsedHorizH > 32.0f * dpi) ? p.collapsedHorizH : (46.0f * dpi);
+        float vertW = 58.0f * dpi;
+        float vertH = 126.0f * dpi;
+        float detachPx = ClampF(edgeDetachDip, 20.0f, 96.0f) * dpi;
+        float snapPx = ClampF(edgeSnapDip, 8.0f, std::max(10.0f, edgeDetachDip - 6.0f)) * dpi;
+        float smoothKPx = ClampF(edgeSmoothKDip, 10.0f, 44.0f) * dpi;
+
+        if (!edgeDockEnabled)
+        {
+            p.dockedEdge = 0;
+            p.edgePullRatio = 0.0f;
+        }
+        else if (hasEdgeSnapCmd)
+        {
+            refreshEdgeMonitor(p.curCx, p.curCy);
+            float lw = (float)p.edgeMonRect.left;
+            float rw = (float)p.edgeMonRect.right;
+            float tw = (float)p.edgeMonRect.top;
+            float bw = (float)p.edgeWorkRect.bottom;
+            p.dockedEdge = (cmdSnapEdge >= 1 && cmdSnapEdge <= 4) ? cmdSnapEdge : 0;
+            p.edgePullRatio = 0.0f;
+
+            bool isExpandedNow = (p.targetPillW >= 280.0f * dpi && p.targetPillH >= 140.0f * dpi);
+            if (!isExpandedNow)
+            {
+                if (p.dockedEdge == 3 || p.dockedEdge == 4)
+                {
+                    p.targetPillW = vertW;
+                    p.targetPillH = vertH;
+                }
+                else
+                {
+                    p.targetPillW = horizW;
+                    p.targetPillH = horizH;
+                }
+            }
+            float snapHW = p.targetPillW * 0.5f;
+            float snapHH = p.targetPillH * 0.5f;
+
+            if (p.dockedEdge != 0)
+            {
+                p.visualEdge = p.dockedEdge;
+                if (p.dockedEdge == 1) { p.targetCx = (lw + rw) * 0.5f; p.targetCy = tw + snapHH - 2.0f * dpi; }
+                else if (p.dockedEdge == 2) { p.targetCx = (lw + rw) * 0.5f; p.targetCy = bw - snapHH + 2.0f * dpi; }
+                else if (p.dockedEdge == 3) { p.targetCx = lw + snapHW - 2.0f * dpi; p.targetCy = (tw + bw) * 0.5f; }
+                else if (p.dockedEdge == 4) { p.targetCx = rw - snapHW + 2.0f * dpi; p.targetCy = (tw + bw) * 0.5f; }
+                if (p.framesPresented == 0)
+                {
+                    p.curPillW = p.targetPillW;
+                    p.curPillH = p.targetPillH;
+                    p.curCx = p.targetCx;
+                    p.curCy = p.targetCy;
+                    p.velX = p.velY = p.velW = p.velH = 0.0f;
+                    p.edgeBlend = 1.0f;
+                    p.edgeBlendVel = 0.0f;
+                }
+                else
+                {
+                    PushScreenRipple(p, p.targetCx, p.targetCy, 0.95f);
+                }
+            }
+            else
+            {
+                p.targetCx = (lw + rw) * 0.5f;
+                p.targetCy = tw + snapHH + 28.0f * dpi;
+            }
+            hudDirty = true;
+        }
+
         if (p.dragging)
         {
             POINT pt = {};
             if (GetCursorPos(&pt))
             {
-                p.targetCx = ClampF((float)pt.x - p.grabOffX, p.minCx, p.maxCx);
-                p.targetCy = ClampF((float)pt.y - p.grabOffY, p.minCy, p.maxCy);
+                refreshEdgeMonitor((float)pt.x, (float)pt.y);
+                float lw = (float)p.edgeMonRect.left;
+                float rw = (float)p.edgeMonRect.right;
+                float tw = (float)p.edgeMonRect.top;
+                float bw = (float)p.edgeWorkRect.bottom;
+
+                float rawCx = (float)pt.x - p.grabOffX;
+                float rawCy = (float)pt.y - p.grabOffY;
+
+                if (edgeDockEnabled)
+                {
+                    float dTop = (rawCy - halfHCur) - tw;
+                    float dBottom = bw - (rawCy + halfHCur);
+                    float dLeft = (rawCx - halfWCur) - lw;
+                    float dRight = rw - (rawCx + halfWCur);
+
+                    if (p.dockedEdge == 0)
+                    {
+                        float minDist = dTop;
+                        int nearEdge = 1;
+                        if (dBottom < minDist) { minDist = dBottom; nearEdge = 2; }
+                        if (dLeft < minDist) { minDist = dLeft; nearEdge = 3; }
+                        if (dRight < minDist) { minDist = dRight; nearEdge = 4; }
+                        if (minDist <= snapPx)
+                        {
+                            p.dockedEdge = nearEdge;
+                            p.visualEdge = nearEdge;
+                            p.edgePullRatio = 0.0f;
+                            p.dockPullOriginX = (float)pt.x;
+                            p.dockPullOriginY = (float)pt.y;
+                            if (nearEdge == 3 || nearEdge == 4)
+                            {
+                                p.targetPillW = vertW;
+                                p.targetPillH = vertH;
+                                p.grabOffY = ClampF(p.grabOffY, -vertH * 0.35f, vertH * 0.35f);
+                                p.vSqX -= 0.75f;
+                                p.vSqY += 0.55f;
+                            }
+                            else
+                            {
+                                p.targetPillW = horizW;
+                                p.targetPillH = horizH;
+                                p.grabOffX = ClampF(p.grabOffX, -horizW * 0.35f, horizW * 0.35f);
+                                p.vSqY -= 0.75f;
+                                p.vSqX += 0.55f;
+                            }
+                            PushScreenRipple(p, ClampF(rawCx, lw, rw), ClampF(rawCy, tw, bw), 0.85f);
+                        }
+                    }
+                    else
+                    {
+                        // Ratchet pull-origin deeper toward the docked wall so pushing into or sliding along the edge never triggers jitter!
+                        if (p.dockedEdge == 1) p.dockPullOriginY = std::min(p.dockPullOriginY, (float)pt.y);
+                        else if (p.dockedEdge == 2) p.dockPullOriginY = std::max(p.dockPullOriginY, (float)pt.y);
+                        else if (p.dockedEdge == 3) p.dockPullOriginX = std::min(p.dockPullOriginX, (float)pt.x);
+                        else if (p.dockedEdge == 4) p.dockPullOriginX = std::max(p.dockPullOriginX, (float)pt.x);
+
+                        float pull = 0.0f;
+                        if (p.dockedEdge == 1) pull = (float)pt.y - p.dockPullOriginY;
+                        else if (p.dockedEdge == 2) pull = p.dockPullOriginY - (float)pt.y;
+                        else if (p.dockedEdge == 3) pull = (float)pt.x - p.dockPullOriginX;
+                        else if (p.dockedEdge == 4) pull = p.dockPullOriginX - (float)pt.x;
+
+                        if (pull >= detachPx)
+                        {
+                            // Liquid bridge snaps cleanly!
+                            int prevEdge = p.dockedEdge;
+                            p.dockedEdge = 0;
+                            p.edgePullRatio = 0.0f;
+                            if (prevEdge == 3 || prevEdge == 4)
+                            {
+                                p.targetPillW = horizW;
+                                p.targetPillH = horizH;
+                                p.grabOffX = 0.0f;
+                                p.grabOffY = 0.0f;
+                                rawCx = (float)pt.x;
+                                rawCy = (float)pt.y;
+                                p.vSqX += 1.65f;
+                            }
+                            else
+                            {
+                                p.vSqY += 1.65f;
+                            }
+                            PushScreenRipple(p, p.curCx, p.curCy, 1.0f);
+                        }
+                        else
+                        {
+                            float posPull = std::max(0.0f, pull);
+                            float ratio = ClampF(posPull / std::max(1.0f, detachPx), 0.0f, 1.0f);
+                            p.edgePullRatio = ratio;
+                            float tether = posPull * (0.38f + 0.28f * ratio);
+                            float inset = 2.0f * dpi;
+                            float targetHW = p.targetPillW * 0.5f;
+                            float targetHH = p.targetPillH * 0.5f;
+                            float safeMinX = lw + targetHW + smoothKPx * 0.6f;
+                            float safeMaxX = std::max(safeMinX, rw - targetHW - smoothKPx * 0.6f);
+                            float safeMinY = tw + targetHH + smoothKPx * 0.6f;
+                            float safeMaxY = std::max(safeMinY, bw - targetHH - smoothKPx * 0.6f);
+                            if (p.dockedEdge == 1) { rawCx = ClampF(rawCx, safeMinX, safeMaxX); rawCy = tw + targetHH - inset + tether; }
+                            else if (p.dockedEdge == 2) { rawCx = ClampF(rawCx, safeMinX, safeMaxX); rawCy = bw - targetHH + inset - tether; }
+                            else if (p.dockedEdge == 3) { rawCx = lw + targetHW - inset + tether; rawCy = ClampF(rawCy, safeMinY, safeMaxY); }
+                            else if (p.dockedEdge == 4) { rawCx = rw - targetHW + inset - tether; rawCy = ClampF(rawCy, safeMinY, safeMaxY); }
+                        }
+                    }
+                }
+
+                if (p.dockedEdge == 0)
+                {
+                    p.targetCx = ClampF(rawCx, p.minCx, p.maxCx);
+                    p.targetCy = ClampF(rawCy, p.minCy, p.maxCy);
+                }
+                else
+                {
+                    p.targetCx = rawCx;
+                    p.targetCy = rawCy;
+                }
                 targetPtrX = (float)pt.x;
                 targetPtrY = (float)pt.y;
                 targetPtrAlpha = 1.0f;
                 dragPtrActive = true;
+            }
+        }
+        else if (edgeDockEnabled && p.dockedEdge != 0)
+        {
+            // Keep docked pill seamlessly melted into its screen border even when hover-expanding,
+            // or tuck into a razor-slim 9 DIP translucent peek lip when LiteMonitor-style edgeAutoHide is active!
+            refreshEdgeMonitor(p.curCx, p.curCy);
+            float lw = (float)p.edgeMonRect.left;
+            float rw = (float)p.edgeMonRect.right;
+            float tw = (float)p.edgeMonRect.top;
+            float bw = (float)p.edgeWorkRect.bottom;
+            bool tucked = edgeAutoHide && !edgeRevealed;
+            float inset = 2.0f * dpi;
+            float peekPx = 9.0f * dpi;
+            float targetHW = p.targetPillW * 0.5f;
+            float targetHH = p.targetPillH * 0.5f;
+            float safeMinX = lw + targetHW + smoothKPx * 0.6f;
+            float safeMaxX = std::max(safeMinX, rw - targetHW - smoothKPx * 0.6f);
+            float safeMinY = tw + targetHH + smoothKPx * 0.6f;
+            float safeMaxY = std::max(safeMinY, bw - targetHH - smoothKPx * 0.6f);
+            p.edgePullRatio = 0.0f;
+            if (p.dockedEdge == 1)
+            {
+                p.targetCx = ClampF(p.targetCx, safeMinX, safeMaxX);
+                p.targetCy = tucked ? (tw - targetHH + peekPx) : (tw + targetHH - inset);
+            }
+            else if (p.dockedEdge == 2)
+            {
+                p.targetCx = ClampF(p.targetCx, safeMinX, safeMaxX);
+                p.targetCy = tucked ? (bw + targetHH - peekPx) : (bw - targetHH + inset);
+            }
+            else if (p.dockedEdge == 3)
+            {
+                p.targetCx = tucked ? (lw - targetHW + peekPx) : (lw + targetHW - inset);
+                p.targetCy = ClampF(p.targetCy, safeMinY, safeMaxY);
+            }
+            else if (p.dockedEdge == 4)
+            {
+                p.targetCx = tucked ? (rw + targetHW - peekPx) : (rw - targetHW + inset);
+                p.targetCy = ClampF(p.targetCy, safeMinY, safeMaxY);
+            }
+        }
+
+        // Compute smooth target for GPU edgeBlend (pre-wets gently when hovering close before snapping!)
+        float targetEdgeBlend = 0.0f;
+        if (edgeDockEnabled)
+        {
+            if (p.dockedEdge != 0)
+            {
+                targetEdgeBlend = 1.0f;
+                p.visualEdge = p.dockedEdge;
+            }
+            else if (p.dragging)
+            {
+                float lw = (float)p.edgeMonRect.left;
+                float rw = (float)p.edgeMonRect.right;
+                float tw = (float)p.edgeMonRect.top;
+                float bw = (float)p.edgeWorkRect.bottom;
+                float dTop = (p.curCy - halfHCur) - tw;
+                float dBottom = bw - (p.curCy + halfHCur);
+                float dLeft = (p.curCx - halfWCur) - lw;
+                float dRight = rw - (p.curCx + halfWCur);
+                float minD = dTop; int nearE = 1;
+                if (dBottom < minD) { minD = dBottom; nearE = 2; }
+                if (dLeft < minD) { minD = dLeft; nearE = 3; }
+                if (dRight < minD) { minD = dRight; nearE = 4; }
+                float preWetZone = smoothKPx * 1.4f;
+                if (minD < preWetZone)
+                {
+                    targetEdgeBlend = ClampF(1.0f - (minD / std::max(1.0f, preWetZone)), 0.0f, 0.65f);
+                    p.visualEdge = nearE;
+                }
             }
         }
 
@@ -1819,6 +2152,10 @@ bool RenderOnePanelLockFree(RenderPanelObj& p, double nowMs, float dtSeconds, bo
             p.curCx += p.velX * step;
             p.curCy += p.velY * step;
 
+            // 05-liquid-dock edge fusion spring (stiffness=360, damping=26)
+            p.edgeBlendVel += ((targetEdgeBlend - p.edgeBlend) * 360.0f - p.edgeBlendVel * 26.0f) * step;
+            p.edgeBlend = ClampF(p.edgeBlend + p.edgeBlendVel * step, 0.0f, 1.05f);
+
             float speedX = std::min(1.0f, std::fabs(p.velX) / (900.0f * dpi));
             float speedY = std::min(1.0f, std::fabs(p.velY) / (900.0f * dpi));
             float targetSqX = 1.0f + speedX * 0.085f - speedY * 0.045f;
@@ -1828,29 +2165,34 @@ bool RenderOnePanelLockFree(RenderPanelObj& p, double nowMs, float dtSeconds, bo
             p.sqX = ClampF(p.sqX + p.vSqX * step, 0.86f, 1.14f);
             p.sqY = ClampF(p.sqY + p.vSqY * step, 0.86f, 1.14f);
 
-            if (!p.dragging)
-            {
-                p.velW += ((p.targetPillW - p.curPillW) * 240.0f - p.velW * 24.0f) * step;
-                p.velH += ((p.targetPillH - p.curPillH) * 240.0f - p.velH * 24.0f) * step;
-                p.curPillW = std::max(60.0f * dpi, p.curPillW + p.velW * step);
-                p.curPillH = std::max(28.0f * dpi, p.curPillH + p.velH * step);
-            }
+            // Always allow width/height spring to run (including live horiz <-> vert morph on side-edge drag!)
+            p.velW += ((p.targetPillW - p.curPillW) * 260.0f - p.velW * 25.0f) * step;
+            p.velH += ((p.targetPillH - p.curPillH) * 260.0f - p.velH * 25.0f) * step;
+            p.curPillW = std::max(44.0f * dpi, p.curPillW + p.velW * step);
+            p.curPillH = std::max(28.0f * dpi, p.curPillH + p.velH * step);
         }
 
         float posEps = 0.08f * dpi;
         float velEps = 0.6f * dpi;
         bool posM = std::fabs(p.curCx - p.targetCx) > posEps || std::fabs(p.curCy - p.targetCy) > posEps
                  || std::fabs(p.velX) > velEps || std::fabs(p.velY) > velEps;
-        bool sizeM = !p.dragging && (std::fabs(p.curPillW - p.targetPillW) > posEps || std::fabs(p.curPillH - p.targetPillH) > posEps
-                 || std::fabs(p.velW) > velEps || std::fabs(p.velH) > velEps);
+        bool sizeM = std::fabs(p.curPillW - p.targetPillW) > posEps || std::fabs(p.curPillH - p.targetPillH) > posEps
+                  || std::fabs(p.velW) > velEps || std::fabs(p.velH) > velEps;
         bool sqM = std::fabs(p.sqX - 1.0f) > 0.0004f || std::fabs(p.sqY - 1.0f) > 0.0004f
                  || std::fabs(p.vSqX) > 0.004f || std::fabs(p.vSqY) > 0.004f;
+        bool edgeM = std::fabs(p.edgeBlend - targetEdgeBlend) > 0.002f || std::fabs(p.edgeBlendVel) > 0.01f;
 
         if (!posM && !p.dragging) { p.curCx = p.targetCx; p.curCy = p.targetCy; p.velX = p.velY = 0.0f; }
-        if (!sizeM && !p.dragging) { p.curPillW = p.targetPillW; p.curPillH = p.targetPillH; p.velW = p.velH = 0.0f; }
+        if (!sizeM) { p.curPillW = p.targetPillW; p.curPillH = p.targetPillH; p.velW = p.velH = 0.0f; }
         if (!sqM && !p.dragging) { p.sqX = p.sqY = 1.0f; p.vSqX = p.vSqY = 0.0f; }
+        if (!edgeM && !p.dragging)
+        {
+            p.edgeBlend = targetEdgeBlend;
+            p.edgeBlendVel = 0.0f;
+            if (p.edgeBlend < 0.002f) p.visualEdge = 0;
+        }
 
-        physMoving = p.dragging || posM || sizeM || sqM;
+        physMoving = p.dragging || posM || sizeM || sqM || edgeM;
         activeSqX = p.sqX;
         activeSqY = p.sqY;
 
@@ -1866,8 +2208,9 @@ bool RenderOnePanelLockFree(RenderPanelObj& p, double nowMs, float dtSeconds, bo
         if (reqX != p.curX || reqY != p.curY || reqW != p.curW || reqH != p.curH)
             boundsChanged = true;
 
-        float expVal = ClampF((p.curPillH - 46.0f * dpi) / (58.0f * dpi), 0.0f, 1.0f);
-        cornerRadiusPx = std::min((23.0f + 3.0f * expVal) * dpi, p.curPillH * 0.5f);
+        float minHalf = std::min(p.curPillW, p.curPillH) * 0.5f;
+        float expandFrac = ClampF((minHalf - 29.0f * dpi) / (55.0f * dpi), 0.0f, 1.0f);
+        cornerRadiusPx = std::min(minHalf, minHalf + (26.0f * dpi - minHalf) * expandFrac);
 
         p.shared->outPillCx.store(p.curCx, std::memory_order_relaxed);
         p.shared->outPillCy.store(p.curCy, std::memory_order_relaxed);
@@ -1876,6 +2219,7 @@ bool RenderOnePanelLockFree(RenderPanelObj& p, double nowMs, float dtSeconds, bo
         p.shared->outSquashX.store(p.sqX, std::memory_order_relaxed);
         p.shared->outSquashY.store(p.sqY, std::memory_order_relaxed);
         p.shared->outMoving.store(physMoving ? 1 : 0, std::memory_order_relaxed);
+        p.shared->outDockedEdge.store(p.dockedEdge, std::memory_order_relaxed);
 
         if (physMoving) hudDirty = true;
     }
@@ -1983,17 +2327,18 @@ bool RenderOnePanelLockFree(RenderPanelObj& p, double nowMs, float dtSeconds, bo
     }
 
     // Panel-wide fade opacity on rootVisual
+    float effTargetOpacity = targetOpacity * ClampF(maxOpacity, 0.45f, 1.0f);
     bool opacityChanging = false;
     float opacityDelta = opacityStepPerMs * (dtSeconds * 1000.0f);
-    if (p.currentOpacity < targetOpacity)
+    if (p.currentOpacity < effTargetOpacity)
     {
-        p.currentOpacity = std::min(targetOpacity, p.currentOpacity + opacityDelta);
-        opacityChanging = (p.currentOpacity < targetOpacity);
+        p.currentOpacity = std::min(effTargetOpacity, p.currentOpacity + opacityDelta);
+        opacityChanging = (p.currentOpacity < effTargetOpacity);
     }
-    else if (p.currentOpacity > targetOpacity)
+    else if (p.currentOpacity > effTargetOpacity)
     {
-        p.currentOpacity = std::max(targetOpacity, p.currentOpacity - opacityDelta);
-        opacityChanging = (p.currentOpacity > targetOpacity);
+        p.currentOpacity = std::max(effTargetOpacity, p.currentOpacity - opacityDelta);
+        opacityChanging = (p.currentOpacity > effTargetOpacity);
     }
 
     if (p.rootVisual && std::fabs(p.currentOpacity - p.lastCommittedOpacity) > 0.001f)
@@ -2003,7 +2348,7 @@ bool RenderOnePanelLockFree(RenderPanelObj& p, double nowMs, float dtSeconds, bo
         dcompNeedsCommit = true;
     }
 
-    if (p.currentOpacity <= 0.001f && targetOpacity <= 0.001f)
+    if (p.currentOpacity <= 0.001f && effTargetOpacity <= 0.001f)
         return false;
 
     // HUD pill geometry in screen coordinates
@@ -2132,6 +2477,23 @@ bool RenderOnePanelLockFree(RenderPanelObj& p, double nowMs, float dtSeconds, bo
         cb.uOverlayOrigins[1] = (float)(p.curY - vpY);
         cb.uOverlayOrigins[2] = (float)(p.dockX - vpX);
         cb.uOverlayOrigins[3] = (float)(p.dockY - vpY);
+
+        // 05-liquid-dock screen-border SDF parameters aligned strictly to the physical monitor border
+        float wallL = (float)p.edgeMonRect.left;
+        float wallR = (float)p.edgeMonRect.right;
+        float wallT = (float)p.edgeMonRect.top;
+        float wallB = std::min((float)p.edgeWorkRect.bottom, (float)p.edgeMonRect.bottom);
+        cb.uEdgeWall[0] = (wallL + wallR) * 0.5f - (float)vpX;
+        cb.uEdgeWall[1] = (wallT + wallB) * 0.5f - (float)vpY;
+        cb.uEdgeWall[2] = std::max(1.0f, (wallR - wallL) * 0.5f);
+        cb.uEdgeWall[3] = std::max(1.0f, (wallB - wallT) * 0.5f);
+
+        float baseK = ClampF(edgeSmoothKDip, 10.0f, 44.0f) * dpi;
+        float stretchedK = baseK * (1.0f + 0.45f * p.edgePullRatio);
+        cb.uEdgeParams[0] = (hasHud && edgeDockEnabled && p.visualEdge != 0) ? stretchedK : 0.0f;
+        cb.uEdgeParams[1] = p.edgePullRatio;
+        cb.uEdgeParams[2] = (hasHud && edgeDockEnabled) ? (float)p.visualEdge : 0.0f;
+        cb.uEdgeParams[3] = (hasHud && edgeDockEnabled) ? ClampF(p.edgeBlend, 0.0f, 1.0f) : 0.0f;
     };
 
     if (wantMerged)
@@ -2186,19 +2548,68 @@ bool RenderOnePanelLockFree(RenderPanelObj& p, double nowMs, float dtSeconds, bo
     // =========================================================================
     // PASS A & B: Separated Independent Visuals (0-draw idle skip per visual!)
     // =========================================================================
-    bool hudDesktopTouched = DoesDesktopUpdateTouchSurface(p.hudSurf, p.curX, p.curY, p.curW, p.curH, desktopUpdated, nowMs);
-    bool hudRippleTouched = activeRipples && RippleTouchesRect(p, p.curX, p.curY, p.curW, p.curH, dpi);
+    // Expand HUD viewport smoothly toward active screen border so 05-liquid-dock concave
+    // glass fillets & stretched liquid neck bridge NEVER clip at the swapchain edge!
+    int hudVpX = p.curX;
+    int hudVpY = p.curY;
+    int hudVpR = p.curX + p.curW;
+    int hudVpB = p.curY + p.curH;
+    if (edgeDockEnabled && p.visualEdge != 0 && p.edgeBlend > 0.005f)
+    {
+        int earPad = (int)std::ceil(ClampF(edgeSmoothKDip, 10.0f, 44.0f) * dpi * 1.65f);
+        int stageTop = std::max((int)p.edgeMonRect.top, p.stageOriginY);
+        int stageLeft = std::max((int)p.edgeMonRect.left, p.stageOriginX);
+        int stageRight = (int)p.edgeMonRect.right;
+        int stageBottom = std::min((int)p.edgeWorkRect.bottom, (int)p.edgeMonRect.bottom);
+        if (p.visualEdge == 1)
+        {
+            hudVpY = std::min(hudVpY, stageTop);
+            hudVpX = std::max(stageLeft, hudVpX - earPad);
+            hudVpR = std::min(stageRight, hudVpR + earPad);
+        }
+        else if (p.visualEdge == 2)
+        {
+            hudVpB = std::max(hudVpB, stageBottom);
+            hudVpX = std::max(stageLeft, hudVpX - earPad);
+            hudVpR = std::min(stageRight, hudVpR + earPad);
+        }
+        else if (p.visualEdge == 3)
+        {
+            hudVpX = std::min(hudVpX, stageLeft);
+            hudVpY = std::max(stageTop, hudVpY - earPad);
+            hudVpB = std::min(stageBottom, hudVpB + earPad);
+        }
+        else if (p.visualEdge == 4)
+        {
+            hudVpR = std::max(hudVpR, stageRight);
+            hudVpY = std::max(stageTop, hudVpY - earPad);
+            hudVpB = std::min(stageBottom, hudVpB + earPad);
+        }
+    }
+    int hudVpW = std::max(1, hudVpR - hudVpX);
+    int hudVpH = std::max(1, hudVpB - hudVpY);
+    if (hudVpW > p.hudSurf.capW || hudVpH > p.hudSurf.capH)
+    {
+        if (EnsureSwapSurface(p.hudSurf, p.rootVisual.Get(), hudVpW, hudVpH, std::max(p.hudSurf.capW, hudVpW), std::max(p.hudSurf.capH, hudVpH), 64, 32))
+        {
+            dcompNeedsCommit = true;
+            hudDirty = true;
+        }
+    }
+
+    bool hudDesktopTouched = DoesDesktopUpdateTouchSurface(p.hudSurf, hudVpX, hudVpY, hudVpW, hudVpH, desktopUpdated, nowMs);
+    bool hudRippleTouched = activeRipples && RippleTouchesRect(p, hudVpX, hudVpY, hudVpW, hudVpH, dpi);
     bool needHudDraw = modeSwitched || hudDirty || boundsChanged || physMoving ||
                        hudDesktopTouched || hudRippleTouched || opacityChanging || !p.hudSurf.hasCropContent;
 
     if (needHudDraw)
     {
-        if (hudDesktopTouched || boundsChanged || modeSwitched || !p.hudSurf.hasCropContent)
-            UpdateSurfaceCrop(p.hudSurf, p.curX, p.curY, p.curW, p.curH);
+        if (hudDesktopTouched || boundsChanged || modeSwitched || physMoving || !p.hudSurf.hasCropContent)
+            UpdateSurfaceCrop(p.hudSurf, hudVpX, hudVpY, hudVpW, hudVpH);
 
         CbLayout cb;
-        fillCommonCb(cb, p.hudSurf, p.curX, p.curY, p.curW, p.curH, true, false);
-        if (!DrawGlassPass(p, p.hudSurf, p.cbuffer.Get(), cb, p.curX, p.curY, p.curW, p.curH, nowMs, dcompNeedsCommit, deviceLost))
+        fillCommonCb(cb, p.hudSurf, hudVpX, hudVpY, hudVpW, hudVpH, true, false);
+        if (!DrawGlassPass(p, p.hudSurf, p.cbuffer.Get(), cb, hudVpX, hudVpY, hudVpW, hudVpH, nowMs, dcompNeedsCommit, deviceLost))
             return false;
 
         ProbeLumaRingAsync(p.hudLuma, p.hudSurf.hasCropContent, p.hudSurf.cropSrv.Get(),
@@ -2342,6 +2753,17 @@ int CreatePanelOnRenderThread(const CreatePanelReq& req)
     p->curPillH = p->targetPillH = (float)h;
     p->adapterIndex = g_deviceAdapterIndex;
     p->outputIndex = outputIdx;
+    {
+        POINT initPt = { req.x + w / 2, req.y + h / 2 };
+        HMONITOR hm = MonitorFromPoint(initPt, MONITOR_DEFAULTTONEAREST);
+        MONITORINFO mi = {};
+        mi.cbSize = sizeof(mi);
+        if (hm && GetMonitorInfoW(hm, &mi))
+        {
+            p->edgeMonRect = mi.rcMonitor;
+            p->edgeWorkRect = mi.rcWork;
+        }
+    }
 
     if (!CreatePanelGpuResources(*p, w, h, dpiScale))
     {
@@ -2956,6 +3378,55 @@ extern "C" KLG_API int Klg_GetMotionState(
     return st->outMoving.load(std::memory_order_relaxed);
 }
 
+extern "C" KLG_API int Klg_GetDockedEdge(int panelId)
+{
+    if (panelId == 0) return 0;
+    std::shared_ptr<PanelSharedState> st;
+    {
+        std::lock_guard<std::mutex> lock(g_mutex);
+        auto it = g_sharedPanels.find(panelId);
+        if (it != g_sharedPanels.end()) st = it->second;
+    }
+    if (!st) return 0;
+    return st->outDockedEdge.load(std::memory_order_relaxed);
+}
+
+// --- 05-liquid-dock 4-Edge Screen-Border Liquid Glass Fusion exports ---
+
+extern "C" KLG_API void Klg_SetEdgeDockConfig(
+    int panelId, int enabled, float smoothKDip, float detachDip, float snapDip)
+{
+    if (panelId == 0) return;
+    {
+        std::lock_guard<std::mutex> lock(g_mutex);
+        auto it = g_sharedPanels.find(panelId);
+        if (it == g_sharedPanels.end()) return;
+        PanelSharedState& st = *it->second;
+        st.edgeDockEnabled = (enabled != 0);
+        st.edgeSmoothKDip = ClampF(smoothKDip, 10.0f, 44.0f);
+        st.edgeDetachDip = ClampF(detachDip, 20.0f, 96.0f);
+        st.edgeSnapDip = ClampF(snapDip, 8.0f, std::max(10.0f, st.edgeDetachDip - 6.0f));
+        st.dirty = true;
+    }
+    if (g_wakeEvent) SetEvent(g_wakeEvent);
+}
+
+extern "C" KLG_API void Klg_SnapToEdge(int panelId, int edge)
+{
+    if (panelId == 0) return;
+    {
+        std::lock_guard<std::mutex> lock(g_mutex);
+        auto it = g_sharedPanels.find(panelId);
+        if (it == g_sharedPanels.end()) return;
+        PanelSharedState& st = *it->second;
+        st.cmdSnapEdge = edge;
+        st.hasEdgeSnapCmd = true;
+        st.dirty = true;
+        st.outMoving.store(1, std::memory_order_relaxed);
+    }
+    if (g_wakeEvent) SetEvent(g_wakeEvent);
+}
+
 // --- Desktop Liquid Glass Fusion Dock exports ---
 
 extern "C" KLG_API void Klg_SetDockConfig(
@@ -3214,6 +3685,35 @@ extern "C" KLG_API void Klg_Hide(int panelId, int fadeMs)
         it->second->opacityStepPerMs = fadeMs <= 0 ? 1.0f : (1.0f / (float)fadeMs);
         it->second->dirty = true;
         it->second->dockDirty = true;
+    }
+    if (g_wakeEvent) SetEvent(g_wakeEvent);
+}
+
+extern "C" KLG_API void Klg_SetMaxOpacity(int panelId, float maxOpacity)
+{
+    if (panelId == 0) return;
+    {
+        std::lock_guard<std::mutex> lock(g_mutex);
+        auto it = g_sharedPanels.find(panelId);
+        if (it == g_sharedPanels.end()) return;
+        it->second->maxOpacity = ClampF(maxOpacity, 0.45f, 1.0f);
+        it->second->opacityStepPerMs = 1.0f;
+        it->second->dirty = true;
+    }
+    if (g_wakeEvent) SetEvent(g_wakeEvent);
+}
+
+extern "C" KLG_API void Klg_SetEdgeAutoHide(int panelId, int enabled, int revealed)
+{
+    if (panelId == 0) return;
+    {
+        std::lock_guard<std::mutex> lock(g_mutex);
+        auto it = g_sharedPanels.find(panelId);
+        if (it == g_sharedPanels.end()) return;
+        PanelSharedState& st = *it->second;
+        st.edgeAutoHide = (enabled != 0);
+        st.edgeRevealed = (revealed != 0);
+        st.dirty = true;
     }
     if (g_wakeEvent) SetEvent(g_wakeEvent);
 }
