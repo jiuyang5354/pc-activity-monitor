@@ -63,12 +63,12 @@ namespace PcActivityMonitor
 
         internal static Color GetMenuBackground()
         {
-            return Theme.IsDark ? Color.FromArgb(22, 24, 30) : Color.FromArgb(255, 255, 255);
+            return Theme.IsDark ? Color.FromArgb(24, 23, 20) : Color.FromArgb(250, 249, 245);
         }
 
         internal static Color GetMenuBorderColor()
         {
-            return Theme.IsDark ? Color.FromArgb(52, 56, 68) : Color.FromArgb(218, 220, 226);
+            return Theme.IsDark ? Color.FromArgb(52, 49, 43) : Color.FromArgb(228, 224, 214);
         }
 
         internal static bool IsDestructiveItem(ToolStripItem item)
@@ -81,8 +81,8 @@ namespace PcActivityMonitor
         {
             if (items == null) return;
             int itemPadH = Theme.S(6);
-            int itemPadV = Theme.S(5);
-            int minItemH = Theme.S(30);
+            int itemPadV = Theme.S(6);
+            int minItemH = Theme.S(34);
             int sepH = Theme.S(11);
 
             for (int i = 0; i < items.Count; i++)
@@ -295,7 +295,7 @@ namespace PcActivityMonitor
                 padY,
                 Math.Max(8f, (menuRightLocal - menuLeftLocal) - padX * 2f - 1f),
                 Math.Max(8f, item.Height - padY * 2f - 1f));
-            float radius = Theme.Sf(6f);
+            float radius = Theme.Sf(10f);
 
             Color fill;
             Color border = Color.Empty;
@@ -304,24 +304,18 @@ namespace PcActivityMonitor
             {
                 if (destructive)
                 {
-                    fill = Theme.IsDark ? Color.FromArgb(52, 220, 38, 38) : Color.FromArgb(24, 220, 38, 38);
-                    border = Theme.IsDark ? Color.FromArgb(95, 248, 113, 113) : Color.FromArgb(64, 220, 38, 38);
-                }
-                else if (checkedItem)
-                {
-                    fill = Theme.IsDark ? Color.FromArgb(46, 59, 130, 246) : Color.FromArgb(232, 241, 255);
-                    border = Theme.IsDark ? Color.FromArgb(90, 96, 165, 250) : Color.FromArgb(182, 210, 252);
+                    // Kora v2.4: destructive item fills full Signal Orange pill on hover
+                    fill = Theme.Signal;
                 }
                 else
                 {
-                    fill = Theme.IsDark ? Color.FromArgb(35, 39, 49) : Color.FromArgb(242, 244, 247);
-                    border = Theme.IsDark ? Color.FromArgb(54, 60, 74) : Color.FromArgb(228, 231, 236);
+                    fill = Theme.IsDark ? Color.FromArgb(44, 41, 36) : Color.FromArgb(236, 232, 223);
                 }
             }
             else
             {
-                // Subtle resting tint for active checked row so current mode stands out cleanly
-                fill = Theme.IsDark ? Color.FromArgb(26, 59, 130, 246) : Color.FromArgb(243, 248, 255);
+                // Subtle warm tint for checked row
+                fill = Theme.IsDark ? Color.FromArgb(20, 205, 242, 60) : Color.FromArgb(22, 124, 160, 0);
             }
 
             using (GraphicsPath gp = Theme.CreateRoundedRect(pill, radius))
@@ -346,11 +340,18 @@ namespace PcActivityMonitor
             Rectangle box = e.ImageRectangle;
             float cx = box.X + box.Width * 0.5f + Theme.Sf(2f);
             float cy = box.Y + box.Height * 0.5f;
-            float s = Theme.Sf(5.2f);
+            float r = Theme.Sf(8.5f);
 
-            // Clean vector checkmark (zero legacy square outline box)
-            Color ink = e.Item != null && !e.Item.Enabled ? Theme.TextMuted : Theme.Accent;
-            using (var pen = new Pen(ink, Theme.Sf(1.75f)))
+            // Kora v2.4: crisp circular Lime badge with OnLime vector checkmark
+            bool disabled = e.Item != null && !e.Item.Enabled;
+            Color badgeFill = disabled ? Theme.Well : Theme.Lime;
+            Color checkInk = disabled ? Theme.TextMuted : Theme.OnLime;
+            using (var br = new SolidBrush(badgeFill))
+            {
+                g.FillEllipse(br, cx - r, cy - r, r * 2f, r * 2f);
+            }
+            float s = Theme.Sf(4.2f);
+            using (var pen = new Pen(checkInk, Theme.Sf(1.85f)))
             {
                 pen.StartCap = LineCap.Round;
                 pen.EndCap = LineCap.Round;
@@ -374,14 +375,15 @@ namespace PcActivityMonitor
             var mi = item as ToolStripMenuItem;
             bool checkedItem = mi != null && mi.Checked;
             bool destructive = KoraContextMenuStrip.IsDestructiveItem(item);
+            bool highlighted = item.Enabled && (item.Selected || item.Pressed);
 
             Color ink;
             if (!item.Enabled)
                 ink = Theme.TextMuted;
             else if (destructive)
-                ink = Theme.Red;
+                ink = highlighted ? Theme.OnSignal : Theme.Signal;
             else if (checkedItem)
-                ink = Theme.Accent;
+                ink = Theme.TextPrimary;
             else
                 ink = Theme.TextPrimary;
 

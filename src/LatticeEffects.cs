@@ -556,11 +556,13 @@ namespace PcActivityMonitor
         {
             if (bounds.Width < 4 || bounds.Height < 4) return;
             var rect = new RectangleF(bounds.X, bounds.Y, bounds.Width - 1f, bounds.Height - 1f);
-            float radius = Theme.Sf(cornerRadiusDip);
+            // Kora v2.4 Bento rounded tile radius (16 DIP unified floor for clean rounded Bento cards)
+            float bentoDip = cornerRadiusDip <= 6f ? 16f : cornerRadiusDip;
+            float radius = Theme.Sf(bentoDip);
 
             using (GraphicsPath path = Theme.CreateRoundedRect(rect, radius))
             {
-                Color sheen = Theme.IsDark ? Color.FromArgb(active ? 20 : 10, active ? spotlightColor : Color.White) : Color.Transparent;
+                Color sheen = Theme.IsDark ? Color.FromArgb(active ? 16 : 6, active ? spotlightColor : Color.White) : Color.Transparent;
                 DrawCardSurface(g, bounds, radius, fill, sheen);
 
                 // Springy pointer-following surface radial spotlight (#47560 + #26797)
@@ -576,10 +578,11 @@ namespace PcActivityMonitor
                     }
                 }
 
-                // Base 1px architectural hairline border
+                // Subtle Bento hairline border
                 if (border.A > 0)
                 {
-                    using (var pen = new Pen(border, active ? Theme.Sf(1.25f) : 1f))
+                    Color softBorder = active ? border : Theme.WithAlpha(border, Theme.IsDark ? 150 : 190);
+                    using (var pen = new Pen(softBorder, active ? Theme.Sf(1.25f) : 1f))
                     {
                         g.DrawPath(pen, path);
                     }
@@ -592,16 +595,10 @@ namespace PcActivityMonitor
                 }
             }
 
-            if (drawCrosshairs)
+            // Rounded Bento cards omit legacy sharp-corner + crosshairs for clean tactile geometry
+            if (drawCrosshairs && cornerRadiusDip > 999f)
             {
-                float arm = Theme.Sf(3.0f);
-                bool nearCursor = spotlight != null && spotlight.Alpha > 0.02f &&
-                    bounds.Contains((int)Math.Round(spotlight.X), (int)Math.Round(spotlight.Y));
-                Color chColor = active
-                    ? Theme.AccentBright
-                    : (nearCursor ? Theme.LerpColor(Theme.Crosshair, spotlightColor, spotlight.Alpha * 0.85f) : Theme.Crosshair);
-                float glow = active ? 0.55f : (nearCursor ? spotlight.Alpha * 0.35f : 0f);
-                DrawCornerCrosshairs(g, rect, arm, chColor, glow);
+                DrawCornerCrosshairs(g, rect, Theme.Sf(3.0f), Theme.Crosshair, 0f);
             }
         }
 
@@ -613,12 +610,13 @@ namespace PcActivityMonitor
             var glow = new RectangleF(spot.X - radius, spot.Y - radius, radius * 2, radius * 2);
             if (!glow.IntersectsWith(bounds)) return;
             var rect = new RectangleF(bounds.X, bounds.Y, bounds.Width - 1f, bounds.Height - 1f);
-            using (var path = Theme.CreateRoundedRect(rect, Theme.Sf(cornerRadiusDip)))
+            float cardRadius = Theme.Sf(cornerRadiusDip <= 6f ? 16f : cornerRadiusDip);
+            using (var path = Theme.CreateRoundedRect(rect, cardRadius))
             {
                 DrawSurfaceSpotlightClipped(g, path, spot.X, spot.Y, radius, color, spot.Alpha);
                 DrawBorderSpotlight(g, path, spot.X, spot.Y, Theme.Sf(145f), color, spot.Alpha);
             }
-            if (crosshairs && bounds.Contains((int)spot.X, (int)spot.Y))
+            if (crosshairs && cornerRadiusDip > 999f && bounds.Contains((int)spot.X, (int)spot.Y))
                 DrawCornerCrosshairs(g, rect, Theme.Sf(3), Theme.LerpColor(Theme.Crosshair, color, spot.Alpha * .85f), spot.Alpha * .35f);
         }
 

@@ -905,7 +905,7 @@ namespace PcActivityMonitor
             trayEdgeAutoHideItem.Checked = hudDisplayConfig.HudEdgeAutoHide;
             trayEdgeAutoHideItem.Click += delegate { ToggleHudEdgeAutoHide(); };
 
-            trayTaskbarMenuItem = new ToolStripMenuItem("极简任务栏监控条");
+            trayTaskbarMenuItem = new ToolStripMenuItem("任务栏快捷监测图标");
             trayTaskbarMenuItem.Checked = false;
             trayTaskbarMenuItem.Click += delegate { ToggleTaskbarBarDirectly(); };
 
@@ -1076,8 +1076,17 @@ namespace PcActivityMonitor
                     if (!paused) await Tick();
                     UpdateTrayFlyoutData();
                 };
-                trayFlyout.OpenConfigRequested += delegate { OpenDesktopMonitorConfig(); };
-                trayFlyout.ToggleEdgeAutoHideRequested += delegate { ToggleHudEdgeAutoHide(); };
+                trayFlyout.ToggleAwakeRequested += delegate
+                {
+                    if (keepAwake.Active) keepAwake.Stop();
+                    else StartKeepAwake(null);
+                    UpdateTrayFlyoutData();
+                };
+                trayFlyout.ToggleClickThroughRequested += delegate
+                {
+                    ToggleClickThroughMode();
+                    UpdateTrayFlyoutData();
+                };
                 trayFlyout.OpenMoreMenuRequested += delegate(object sender, Point screenPt)
                 {
                     if (trayMenu == null || trayFlyout == null || trayFlyout.IsDisposed) return;
@@ -1100,7 +1109,6 @@ namespace PcActivityMonitor
                     selectionKeys[PageProcesses] = procKey;
                     SwitchPage(PageProcesses);
                 };
-                trayFlyout.ExitAppRequested += delegate { ExitApplication(); };
             }
 
             UpdateTrayFlyoutData();
@@ -1404,6 +1412,7 @@ namespace PcActivityMonitor
             if (taskbarBar == null || taskbarBar.IsDisposed)
             {
                 taskbarBar = new TaskbarMonitorBar(hudDisplayConfig, alertPolicy);
+                taskbarBar.ToggleFlyoutRequested += delegate(object s, Point anchor) { ToggleTrayMonitorFlyout(anchor); };
                 taskbarBar.RestoreMainRequested += delegate { RestoreFromTray(); };
                 taskbarBar.OpenConfigRequested += delegate { OpenDesktopMonitorConfig(); };
                 taskbarBar.SwitchToFloatingIslandRequested += delegate { ApplyDesktopWidgetMode(DesktopWidgetMode.FloatingIsland, true, true); };
@@ -1420,12 +1429,6 @@ namespace PcActivityMonitor
                     hudDisplayConfig.TaskbarOffsetX = offsetX;
                     hudDisplayConfig.SaveToDisk();
                 };
-                taskbarBar.LayoutStyleChanged += delegate(bool twoLine)
-                {
-                    hudDisplayConfig.TaskbarTwoLine = twoLine;
-                    hudDisplayConfig.SaveToDisk();
-                    taskbarBar.UpdateConfig(hudDisplayConfig, alertPolicy);
-                };
             }
             else
             {
@@ -1434,7 +1437,7 @@ namespace PcActivityMonitor
             UpdateDesktopWidgetsTelemetry();
             taskbarBar.ShowBar();
             SyncDesktopWidgetToggleStates();
-            if (showToast) ShowToastNotification("已开启极简任务栏监控条（右键可自定义指标）", IconKind.Hud, false);
+            if (showToast) ShowToastNotification("已在任务栏显示 Kora 快捷监测图标（左键弹出面板，Shift+拖动微调位置）", IconKind.Hud, false);
         }
 
         private void EnsureTopNotchVisible(bool showToast)
@@ -1541,11 +1544,11 @@ namespace PcActivityMonitor
                 string msg;
                 switch (nextMode)
                 {
-                    case DesktopWidgetMode.TopNotch: msg = "已切换为顶边液态刘海（悬停展开控制中心）"; break;
-                    case DesktopWidgetMode.TopNotchAndTaskbar: msg = "已同时开启顶边液态刘海与任务栏监控条"; break;
+                    case DesktopWidgetMode.TopNotch: msg = "已切换为液态玻璃悬浮岛"; break;
+                    case DesktopWidgetMode.TopNotchAndTaskbar: msg = "已同时开启液态玻璃悬浮岛与任务栏快捷监测图标"; break;
                     case DesktopWidgetMode.FloatingIsland: msg = "已切换为液态玻璃悬浮岛"; break;
-                    case DesktopWidgetMode.TaskbarBar: msg = "已切换为极简任务栏监控条"; break;
-                    case DesktopWidgetMode.Both: msg = "已同时开启悬浮岛与任务栏监控条"; break;
+                    case DesktopWidgetMode.TaskbarBar: msg = "已切换为任务栏快捷监测图标（左键点击弹出实时面板）"; break;
+                    case DesktopWidgetMode.Both: msg = "已开启液态玻璃悬浮岛 + 任务栏快捷监测图标"; break;
                     default: msg = "已关闭桌面监控组件"; break;
                 }
                 ShowToastNotification(msg, IconKind.Hud, false);
@@ -1610,17 +1613,17 @@ namespace PcActivityMonitor
             if (hudButtonMenu != null) { hudButtonMenu.Dispose(); hudButtonMenu = null; }
             hudButtonMenu = new KoraContextMenuStrip();
 
-            var islandItem = new ToolStripMenuItem("液态玻璃悬浮岛（贴边三页控制中心）");
+            var islandItem = new ToolStripMenuItem("液态玻璃悬浮岛（四边融框 · 3页控制中心）");
             islandItem.Checked = hudDisplayConfig.Mode == DesktopWidgetMode.FloatingIsland;
             islandItem.Click += delegate { ApplyDesktopWidgetMode(DesktopWidgetMode.FloatingIsland, true, true); };
             hudButtonMenu.Items.Add(islandItem);
 
-            var bothItem = new ToolStripMenuItem("液态玻璃悬浮岛 + 任务栏监控条（推荐）");
+            var bothItem = new ToolStripMenuItem("液态玻璃悬浮岛 + 任务栏快捷图标（推荐）");
             bothItem.Checked = hudDisplayConfig.Mode == DesktopWidgetMode.Both;
             bothItem.Click += delegate { ApplyDesktopWidgetMode(DesktopWidgetMode.Both, true, true); };
             hudButtonMenu.Items.Add(bothItem);
 
-            var barItem = new ToolStripMenuItem("仅极简任务栏监控条（低侵入）");
+            var barItem = new ToolStripMenuItem("仅任务栏快捷图标（低侵入 · 点击弹出面板）");
             barItem.Checked = hudDisplayConfig.Mode == DesktopWidgetMode.TaskbarBar;
             barItem.Click += delegate { ApplyDesktopWidgetMode(DesktopWidgetMode.TaskbarBar, true, true); };
             hudButtonMenu.Items.Add(barItem);

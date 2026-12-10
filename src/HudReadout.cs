@@ -105,24 +105,25 @@ namespace PcActivityMonitor
                 glass.Draw(g, canvasSize, pillBounds, p, highContrast, pointerX, pointerY, pointerAlpha);
             }
 
+            // Kora v2.4 Desktop Liquid Glass Palette: Warm Stone / Charcoal + Acid Lime + Signal Orange
             Color ink = highContrast
                 ? SystemColors.WindowText
-                : (darkBackdrop ? Color.FromArgb(248, 250, 252) : Color.FromArgb(15, 23, 42));
+                : (darkBackdrop ? Color.FromArgb(246, 244, 238) : Color.FromArgb(23, 22, 15));
             Color muted = highContrast
                 ? ink
-                : (darkBackdrop ? Color.FromArgb(204, 218, 234) : Color.FromArgb(62, 76, 98));
+                : (darkBackdrop ? Color.FromArgb(182, 178, 168) : Color.FromArgb(94, 90, 80));
             Color teal = highContrast
                 ? ink
-                : (darkBackdrop ? Color.FromArgb(94, 234, 212) : Color.FromArgb(13, 116, 109));
+                : (darkBackdrop ? Color.FromArgb(205, 242, 60) : Color.FromArgb(92, 124, 0));
             Color accent = highContrast
                 ? ink
-                : (darkBackdrop ? Color.FromArgb(96, 165, 250) : Color.FromArgb(37, 99, 235));
+                : (darkBackdrop ? Color.FromArgb(205, 242, 60) : Color.FromArgb(92, 124, 0));
             Color pauseInk = highContrast
                 ? ink
-                : (darkBackdrop ? Color.FromArgb(251, 208, 127) : Color.FromArgb(146, 64, 14));
+                : (darkBackdrop ? Color.FromArgb(255, 106, 43) : Color.FromArgb(232, 84, 15));
             Color halo = highContrast
                 ? Color.Empty
-                : (darkBackdrop ? Color.FromArgb(152, 3, 7, 14) : Color.FromArgb(108, 255, 255, 255));
+                : (darkBackdrop ? Color.FromArgb(148, 12, 11, 9) : Color.FromArgb(116, 250, 249, 245));
 
             MetricReading hero = MonitorMetricCatalog.Evaluate(cfg.HudHeroMetric, frame, alertPolicy);
             Color heroInk = highContrast ? ink : MonitorMetricCatalog.PickSeverityColor(hero.Severity, ink, darkBackdrop);
@@ -159,47 +160,69 @@ namespace PcActivityMonitor
                         if (verticalRail)
                         {
                             float wDip = pillBounds.Width / Math.Max(1f, Theme.DpiScale);
+                            // Kora v2.4: Acid Lime live status dot (with subtle halo; muted grey when paused)
+                            float dotD = Theme.Sf(6.5f);
+                            float dotX = (pillBounds.Width - dotD) * 0.5f;
+                            float dotY = Theme.Sf(5.5f);
+                            if (!paused)
+                            {
+                                using (var haloBr = new SolidBrush(Fade(teal, collapsedAlpha * 0.24f)))
+                                    g.FillEllipse(haloBr, dotX - Theme.Sf(2.5f), dotY - Theme.Sf(2.5f), dotD + Theme.Sf(5f), dotD + Theme.Sf(5f));
+                            }
+                            using (var dotBr = new SolidBrush(Fade(paused ? muted : teal, collapsedAlpha)))
+                                g.FillEllipse(dotBr, dotX, dotY, dotD, dotD);
+
                             MetricReading sec = MonitorMetricCatalog.Evaluate(cfg.HudSecondaryMetric, frame, alertPolicy);
                             string secShort = cfg.ResolveShortLabel(cfg.HudSecondaryMetric, sec.ShortLabel);
                             Color secInk = highContrast ? cInk : Fade(MonitorMetricCatalog.PickSeverityColor(sec.Severity, ink, darkBackdrop), collapsedAlpha);
                             using (StringFormat centerFmt = (StringFormat)format.Clone())
                             {
                                 centerFmt.Alignment = StringAlignment.Center;
-                                Label(g, heroShort, ScaleFont(Theme.FontMicro, fsPct), cMuted, cHalo, 4, 14f, wDip - 8f, 13, centerFmt);
-                                Label(g, hero.CompactValueText, ScaleFont(Theme.FontMonoDisk, fsPct), cInk, cHalo, 2, 27f, wDip - 4f, 22, centerFmt);
-                                DrawTrace(g, Rect(9, 55, Math.Max(20f, wDip - 18f), 13), cTrace, cHalo, darkBackdrop, highContrast, cpuHistory, cpu);
+                                Label(g, heroShort, ScaleFont(Theme.FontMicro, fsPct), cMuted, cHalo, 4, 16f, wDip - 8f, 13, centerFmt);
+                                Label(g, hero.CompactValueText, ScaleFont(Theme.FontMonoDisk, fsPct), cInk, cHalo, 2, 29f, wDip - 4f, 22, centerFmt);
+                                DrawTrace(g, Rect(9, 57, Math.Max(20f, wDip - 18f), 13), cTrace, cHalo, darkBackdrop, highContrast, cpuHistory, cpu);
                                 if (!highContrast)
-                                    DrawTaperedDivider(g, Theme.Sf(10f), Theme.Sf(74.5f), Theme.Sf(Math.Max(16f, wDip - 20f)), darkBackdrop, collapsedAlpha * 0.85f);
-                                Label(g, secShort, ScaleFont(Theme.FontMicro, fsPct), cMuted, cHalo, 4, 81f, wDip - 8f, 13, centerFmt);
-                                Label(g, sec.CompactValueText, ScaleFont(Theme.FontMonoDisk, fsPct), secInk, cHalo, 2, 94f, wDip - 4f, 22, centerFmt);
-                            }
-                            if (paused)
-                            {
-                                using (var brush = new SolidBrush(Fade(pauseInk, collapsedAlpha)))
-                                {
-                                    float cx = wDip * 0.5f;
-                                    g.FillRectangle(brush, Rect(cx - 3.5f, 6f, 2, 5));
-                                    g.FillRectangle(brush, Rect(cx + 1.5f, 6f, 2, 5));
-                                }
+                                    DrawTaperedDivider(g, Theme.Sf(10f), Theme.Sf(76.5f), Theme.Sf(Math.Max(16f, wDip - 20f)), darkBackdrop, collapsedAlpha * 0.85f);
+                                Label(g, secShort, ScaleFont(Theme.FontMicro, fsPct), cMuted, cHalo, 4, 83f, wDip - 8f, 13, centerFmt);
+                                Label(g, sec.CompactValueText, ScaleFont(Theme.FontMonoDisk, fsPct), secInk, cHalo, 2, 96f, wDip - 4f, 22, centerFmt);
                             }
                         }
                         else
                         {
-                            Label(g, heroShort, ScaleFont(Theme.FontMicro, fsPct), cMuted, cHalo, 18, 6f, 44, 14, format);
-                            Label(g, hero.CompactValueText, ScaleFont(Theme.FontMonoDisk, fsPct), cInk, cHalo, 17, 17f, 72, 22, format);
-                            if (paused)
+                            // Kora v2.4: Acid Lime live status dot on left of horizontal capsule
+                            float dotD = Theme.Sf(7f);
+                            float dotX = Theme.Sf(11f);
+                            float dotY = (pillBounds.Height - dotD) * 0.5f;
+                            if (!paused)
                             {
-                                using (var brush = new SolidBrush(Fade(pauseInk, collapsedAlpha)))
-                                {
-                                    g.FillRectangle(brush, Rect(48, 10f, 2, 6));
-                                    g.FillRectangle(brush, Rect(52, 10f, 2, 6));
-                                }
+                                using (var haloBr = new SolidBrush(Fade(teal, collapsedAlpha * 0.24f)))
+                                    g.FillEllipse(haloBr, dotX - Theme.Sf(2.8f), dotY - Theme.Sf(2.8f), dotD + Theme.Sf(5.6f), dotD + Theme.Sf(5.6f));
                             }
-                            DrawTrace(g, Rect(82, 13, 72, 20), cTrace, cHalo, darkBackdrop, highContrast, cpuHistory, cpu);
+                            using (var dotBr = new SolidBrush(Fade(paused ? muted : teal, collapsedAlpha)))
+                                g.FillEllipse(dotBr, dotX, dotY, dotD, dotD);
+
+                            Label(g, heroShort, ScaleFont(Theme.FontMicro, fsPct), cMuted, cHalo, 24, 6f, 44, 14, format);
+                            Label(g, hero.CompactValueText, ScaleFont(Theme.FontMonoDisk, fsPct), cInk, cHalo, 23, 17f, 70, 22, format);
+                            DrawTrace(g, Rect(88, 13, 68, 20), cTrace, cHalo, darkBackdrop, highContrast, cpuHistory, cpu);
 
                             if (!string.IsNullOrEmpty(awakeLabel) && pillBounds.Width >= Theme.S(200))
                             {
                                 Label(g, "唤醒 " + awakeLabel, ScaleFont(Theme.FontSmall, fsPct), Fade(ink, collapsedAlpha), cHalo, 164, 12, 86, 22, format);
+                            }
+                        }
+
+                        // Kora v2.4 §6.4: 1.5 DIP dashed LimeInk outline when Ctrl+Alt+L click-through is enabled
+                        if (cfg.WidgetClickThrough && !highContrast)
+                        {
+                            float inset = Theme.Sf(4.5f);
+                            var dashRect = new RectangleF(inset, inset, Math.Max(8f, pillBounds.Width - inset * 2f), Math.Max(8f, pillBounds.Height - inset * 2f));
+                            float dashRad = Math.Max(Theme.Sf(6f), radius - inset);
+                            using (GraphicsPath dp = Theme.CreateRoundedRect(dashRect, dashRad))
+                            using (var dpen = new Pen(Fade(teal, collapsedAlpha * 0.85f), Theme.Sf(1.5f)))
+                            {
+                                dpen.DashStyle = DashStyle.Dash;
+                                dpen.DashPattern = new float[] { 4f, 3f };
+                                g.DrawPath(dpen, dp);
                             }
                         }
                     }
@@ -299,24 +322,22 @@ namespace PcActivityMonitor
                     bool hovered = (uiState != null && uiState.HoverTab == i);
                     if (active || hovered)
                     {
+                        // Kora v2.4 §1.2: Active glass tab fills solid high-contrast GlassText with inverted ink
                         Color fill = active
-                            ? Color.FromArgb((int)Math.Round(alpha * (darkBackdrop ? 56f : 42f)), active ? accent : ink)
-                            : Color.FromArgb((int)Math.Round(alpha * (darkBackdrop ? 28f : 20f)), darkBackdrop ? Color.White : Color.FromArgb(15, 23, 42));
+                            ? Color.FromArgb((int)Math.Round(alpha * 242f), darkBackdrop ? Color.FromArgb(246, 244, 238) : Color.FromArgb(23, 22, 15))
+                            : Color.FromArgb((int)Math.Round(alpha * (darkBackdrop ? 32f : 22f)), darkBackdrop ? Color.White : Color.FromArgb(23, 22, 15));
                         using (GraphicsPath gp = Theme.CreateRoundedRect(tr, tr.Height * 0.5f))
                         using (var br = new SolidBrush(fill))
                         {
                             g.FillPath(br, gp);
-                            if (active && !highContrast)
-                            {
-                                using (var pen = new Pen(Color.FromArgb((int)Math.Round(alpha * (darkBackdrop ? 96f : 72f)), accent), 1f))
-                                    g.DrawPath(pen, gp);
-                            }
                         }
                     }
 
-                    Color tCol = active ? ink : (hovered ? ink : muted);
+                    Color tCol = active
+                        ? Color.FromArgb((int)Math.Round(alpha * 255f), darkBackdrop ? Color.FromArgb(15, 14, 12) : Color.FromArgb(255, 255, 255))
+                        : (hovered ? ink : muted);
                     Font tFont = active ? Theme.FontBodyMedium : Theme.FontMicro;
-                    if (!halo.IsEmpty && halo.A > 2)
+                    if (!active && !halo.IsEmpty && halo.A > 2)
                     {
                         using (var hb = new SolidBrush(Fade(halo, 0.75f)))
                             g.DrawString(TabLabels[i], tFont, hb, new RectangleF(tr.X, tr.Y + Theme.Sf(0.7f), tr.Width, tr.Height), centerFmt);
@@ -594,28 +615,32 @@ namespace PcActivityMonitor
         {
             if (rect.IsEmpty) return;
             var rf = new RectangleF(rect.X, rect.Y + Theme.Sf(driftDip), rect.Width, rect.Height);
-            float baseA = active ? (darkBackdrop ? 52f : 38f) : (hovered ? (darkBackdrop ? 38f : 26f) : (darkBackdrop ? 20f : 14f));
-            Color fillCol = active ? ink : (darkBackdrop ? Color.White : Color.FromArgb(15, 23, 42));
-            using (GraphicsPath gp = Theme.CreateRoundedRect(rf, Theme.Sf(7f)))
-            using (var br = new SolidBrush(Color.FromArgb((int)Math.Round(alpha * baseA), fillCol)))
+            // Kora v2.4 §6.3: Active tool pills fill solid Acid Lime (#CDF23C) with crisp OnLime dark text
+            Color fillCol = active
+                ? Color.FromArgb((int)Math.Round(alpha * 242f), Theme.Lime)
+                : Color.FromArgb((int)Math.Round(alpha * (hovered ? (darkBackdrop ? 42f : 32f) : (darkBackdrop ? 22f : 16f))),
+                    darkBackdrop ? Color.White : Color.FromArgb(23, 22, 15));
+            using (GraphicsPath gp = Theme.CreateRoundedRect(rf, rf.Height * 0.5f))
+            using (var br = new SolidBrush(fillCol))
             {
                 g.FillPath(br, gp);
-                if (!highContrast)
+                if (!active && !highContrast)
                 {
-                    using (var pen = new Pen(Color.FromArgb((int)Math.Round(alpha * (active ? 86f : 36f)), fillCol), 1f))
+                    using (var pen = new Pen(Color.FromArgb((int)Math.Round(alpha * 36f), darkBackdrop ? Color.White : Color.FromArgb(23, 22, 15)), 1f))
                         g.DrawPath(pen, gp);
                 }
             }
             using (StringFormat centerFmt = (StringFormat)format.Clone())
             {
                 centerFmt.Alignment = StringAlignment.Center;
-                if (!halo.IsEmpty && halo.A > 2)
+                Color labelInk = active ? Color.FromArgb((int)Math.Round(alpha * 255f), Theme.OnLime) : ink;
+                if (!active && !halo.IsEmpty && halo.A > 2)
                 {
                     using (var hb = new SolidBrush(Fade(halo, 0.7f)))
                         g.DrawString(text, Theme.FontMicro, hb, new RectangleF(rf.X, rf.Y + Theme.Sf(0.7f), rf.Width, rf.Height), centerFmt);
                 }
-                using (var tb = new SolidBrush(ink))
-                    g.DrawString(text, Theme.FontMicro, tb, rf, centerFmt);
+                using (var tb = new SolidBrush(labelInk))
+                    g.DrawString(text, active ? Theme.FontBodyMedium : Theme.FontMicro, tb, rf, centerFmt);
             }
         }
 

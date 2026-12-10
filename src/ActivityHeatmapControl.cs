@@ -231,23 +231,24 @@ namespace PcActivityMonitor
 
         private Color LevelColor(int level)
         {
+            // Kora v2.4 exact 5-level Acid Lime focus heatmap ramp
             if (level <= 0) return Theme.Well;
             if (Theme.IsDark)
             {
                 switch (level)
                 {
-                    case 1: return Color.FromArgb(30, 58, 138);
-                    case 2: return Color.FromArgb(37, 99, 235);
-                    case 3: return Color.FromArgb(59, 130, 246);
-                    default: return Color.FromArgb(96, 165, 250);
+                    case 1: return Color.FromArgb(62, 68, 30);    // rgba(205,242,60,.20) over #1B1A17
+                    case 2: return Color.FromArgb(101, 117, 39);  // rgba(205,242,60,.42)
+                    case 3: return Color.FromArgb(153, 179, 49);  // rgba(205,242,60,.70)
+                    default: return Color.FromArgb(205, 242, 60); // #CDF23C
                 }
             }
             switch (level)
             {
-                case 1: return Color.FromArgb(219, 234, 254);
-                case 2: return Color.FromArgb(147, 197, 253);
-                case 3: return Color.FromArgb(59, 130, 246);
-                default: return Color.FromArgb(29, 78, 216);
+                case 1: return Color.FromArgb(238, 246, 200);     // #EEF6C8
+                case 2: return Color.FromArgb(221, 239, 138);     // #DDEF8A
+                case 3: return Color.FromArgb(205, 242, 60);      // #CDF23C
+                default: return Color.FromArgb(143, 179, 0);      // #8FB300
             }
         }
 

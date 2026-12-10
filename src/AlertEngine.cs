@@ -457,53 +457,68 @@ namespace PcActivityMonitor
 
         private void ApplyThemeAndLayout()
         {
-            Size = Theme.SSize(348, 128);
-            BackColor = Theme.CardSurface;
-            ForeColor = Theme.TextPrimary;
+            // Kora v2.4 Signal Orange full-card critical alert (340 x 146 DIP, rounded 22 DIP)
+            Size = Theme.SSize(352, 146);
+            BackColor = Theme.Signal;
+            ForeColor = Theme.OnSignal;
 
-            int pad = Theme.S(14);
+            int pad = Theme.S(18);
             _titleLabel.Font = Theme.FontSection;
-            _titleLabel.ForeColor = Theme.Red;
+            _titleLabel.ForeColor = Theme.OnSignal;
             _titleLabel.BackColor = Color.Transparent;
-            _titleLabel.Bounds = new Rectangle(pad, Theme.S(12), Width - pad * 2, Theme.S(22));
+            _titleLabel.Bounds = new Rectangle(pad, Theme.S(16), Width - pad * 2 - Theme.S(64), Theme.S(24));
 
             _detailLabel.Font = Theme.FontBody;
-            _detailLabel.ForeColor = Theme.TextPrimary;
+            _detailLabel.ForeColor = Theme.WithAlpha(Theme.OnSignal, 232);
             _detailLabel.BackColor = Color.Transparent;
-            _detailLabel.Bounds = new Rectangle(pad, Theme.S(38), Width - pad * 2, Theme.S(42));
+            _detailLabel.Bounds = new Rectangle(pad, Theme.S(46), Width - pad * 2, Theme.S(46));
 
-            int btnY = Height - Theme.S(38);
-            int btnH = Theme.S(26);
-            int gap = Theme.S(6);
+            int btnY = Height - Theme.S(44);
+            int btnH = Theme.S(30);
+            int gap = Theme.S(8);
             int wDisable = Theme.S(102);
-            int wMute = Theme.S(76);
-            int wOk = Theme.S(68);
+            int wMute = Theme.S(80);
+            int wOk = Theme.S(76);
 
-            _dismissBtn.Bounds = new Rectangle(Width - pad - wOk, btnY, wOk, btnH);
-            _muteSessionBtn.Bounds = new Rectangle(_dismissBtn.Left - gap - wMute, btnY, wMute, btnH);
-            _disableAllBtn.Bounds = new Rectangle(_muteSessionBtn.Left - gap - wDisable, btnY, wDisable, btnH);
+            _dismissBtn.Bounds = new Rectangle(pad, btnY, wOk, btnH);
+            _muteSessionBtn.Bounds = new Rectangle(_dismissBtn.Right + gap, btnY, wMute, btnH);
+            _disableAllBtn.Bounds = new Rectangle(Width - pad - wDisable, btnY, wDisable, btnH);
+
+            Color primaryFill = Theme.IsDark ? Color.FromArgb(24, 20, 16) : Color.FromArgb(23, 22, 15);
+            Color primaryInk = Color.FromArgb(246, 244, 238);
+            Color secondaryFill = Theme.WithAlpha(Theme.OnSignal, 36);
 
             Button[] all = { _dismissBtn, _muteSessionBtn, _disableAllBtn };
             for (int i = 0; i < all.Length; i++)
             {
-                all[i].Font = Theme.FontSmall;
-                all[i].BackColor = i == 0 ? Theme.RedFill : Theme.Well;
-                all[i].ForeColor = i == 0 ? Theme.Red : Theme.TextSecondary;
-                all[i].FlatAppearance.BorderSize = 1;
-                all[i].FlatAppearance.BorderColor = i == 0 ? Theme.RedBorder : Theme.Hairline;
+                all[i].Font = i == 0 ? Theme.FontBodyMedium : Theme.FontSmall;
+                all[i].BackColor = i == 0 ? primaryFill : secondaryFill;
+                all[i].ForeColor = i == 0 ? primaryInk : Theme.OnSignal;
+                all[i].FlatAppearance.BorderSize = 0;
             }
+
+            try
+            {
+                using (var gp = Theme.CreateRoundedRect(new RectangleF(0f, 0f, Width, Height), Theme.Sf(22f)))
+                {
+                    Region prev = Region;
+                    Region = new Region(gp);
+                    if (prev != null) prev.Dispose();
+                }
+            }
+            catch (Exception) { }
         }
 
         public void ShowNotification(AlertNotification note)
         {
             if (note == null || IsDisposed) return;
             ApplyThemeAndLayout();
-            _titleLabel.Text = "▲ " + note.Title;
+            _titleLabel.Text = note.Title;
             _detailLabel.Text = note.Detail;
 
             Rectangle wa = Screen.PrimaryScreen != null ? Screen.PrimaryScreen.WorkingArea : new Rectangle(0, 0, 1280, 720);
-            int margin = Theme.S(14);
-            Location = new Point(wa.Right - Width - margin, wa.Bottom - Height - margin);
+            int margin = Theme.S(16);
+            Location = new Point(wa.Right - Width - margin, wa.Top + margin);
             if (!Visible) Show();
             Invalidate();
             _autoCloseTimer.Stop();
@@ -513,13 +528,25 @@ namespace PcActivityMonitor
         protected override void OnPaint(PaintEventArgs e)
         {
             base.OnPaint(e);
-            using (var border = new Pen(Theme.RedBorder, 1f))
+            Graphics g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+
+            // Kora v2.4 3-segment debounce indicator bar (top-right of Signal Orange card)
+            int segW = Theme.S(16);
+            int segH = Theme.S(5);
+            int segGap = Theme.S(4);
+            int totalW = segW * 3 + segGap * 2;
+            int sx = Width - Theme.S(18) - totalW;
+            int sy = Theme.S(25);
+            using (var segBrush = new SolidBrush(Theme.OnSignal))
             {
-                e.Graphics.DrawRectangle(border, 0, 0, Width - 1, Height - 1);
-            }
-            using (var bar = new SolidBrush(Theme.Red))
-            {
-                e.Graphics.FillRectangle(bar, 0, 0, Width, Theme.S(3));
+                for (int i = 0; i < 3; i++)
+                {
+                    using (var sp = Theme.CreateRoundedRect(new RectangleF(sx + i * (segW + segGap), sy, segW, segH), segH * 0.5f))
+                    {
+                        g.FillPath(segBrush, sp);
+                    }
+                }
             }
         }
 

@@ -366,10 +366,9 @@ namespace PcActivityMonitor
 
         public static Color PickSeverityColor(MetricSeverity severity, Color normalColor, bool darkBackdrop)
         {
-            if (severity == MetricSeverity.Critical)
-                return darkBackdrop ? Color.FromArgb(252, 129, 129) : Color.FromArgb(220, 38, 38);
-            if (severity == MetricSeverity.Warning)
-                return darkBackdrop ? Color.FromArgb(251, 191, 36) : Color.FromArgb(217, 119, 6);
+            // Kora v2.4 2-accent discipline: both Warning & Critical use Signal Orange
+            if (severity == MetricSeverity.Critical || severity == MetricSeverity.Warning)
+                return darkBackdrop ? Color.FromArgb(255, 106, 43) : Color.FromArgb(232, 84, 15);
             return normalColor;
         }
 

@@ -12,19 +12,18 @@ using Microsoft.Win32;
 namespace PcActivityMonitor
 {
     /// <summary>
-    /// Low-intrusion Taskbar Monitor Strip compatible with both Windows 10 and Windows 11.
-    /// Renders crisp premultiplied alpha glyphs docked cleanly over the empty taskbar band
-    /// immediately to the left of the notification tray, adapts automatically to the system
-    /// taskbar light/dark theme, supports Shift+Drag horizontal fine-tuning, and auto-hides
-    /// whenever a fullscreen game or video is active.
+    /// Always-visible Kora v2.4 Acid-Lime circular "K" taskbar trigger button docked immediately
+    /// to the left of the Windows 10/11 tray chevron (^). Left-click opens the v2.4 Tray Monitor
+    /// Flyout anchored directly above the button; right-click opens quick actions; Shift+Drag
+    /// fine-tunes horizontal position; auto-hides during true fullscreen apps or auto-hidden taskbars.
+    /// Intentionally never applies WS_EX_TRANSPARENT so the trigger remains clickable even when
+    /// Floating Island click-through (Ctrl+Alt+L) is enabled.
     /// </summary>
     internal sealed class TaskbarMonitorBar : Form
     {
         private const int WS_EX_LAYERED = 0x00080000;
         private const int WS_EX_TOOLWINDOW = 0x00000080;
         private const int WS_EX_NOACTIVATE = 0x08000000;
-        private const int WS_EX_TRANSPARENT = 0x00000020;
-        private const int GWL_EXSTYLE = -20;
         private const int WM_DPICHANGED = 0x02E0;
         private const int WM_SETTINGCHANGE = 0x001A;
 
@@ -56,13 +55,13 @@ namespace PcActivityMonitor
         private IntPtr _oldObj;
         private Size _dibSize;
 
+        public event EventHandler<Point> ToggleFlyoutRequested;
         public event EventHandler RestoreMainRequested;
         public event EventHandler OpenConfigRequested;
         public event EventHandler SwitchToFloatingIslandRequested;
         public event EventHandler CloseBarRequested;
         public event EventHandler ExitAppRequested;
         public event Action<int> OffsetChanged;
-        public event Action<bool> LayoutStyleChanged;
 
         protected override bool ShowWithoutActivation { get { return true; } }
 
@@ -72,8 +71,6 @@ namespace PcActivityMonitor
             {
                 CreateParams cp = base.CreateParams;
                 cp.ExStyle |= WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
-                if (_config != null && _config.WidgetClickThrough)
-                    cp.ExStyle |= WS_EX_TRANSPARENT;
                 return cp;
             }
         }
@@ -88,8 +85,8 @@ namespace PcActivityMonitor
             TopMost = true;
             StartPosition = FormStartPosition.Manual;
             AutoScaleMode = AutoScaleMode.None;
-            Text = BrandAsset.AppName + " 任务栏监控条";
-            AccessibleName = "任务栏硬件监控条";
+            Text = BrandAsset.AppName + " 任务栏监测图标";
+            AccessibleName = "Kora 任务栏实时监测图标";
             Cursor = Cursors.Hand;
 
             _taskbarIsLight = ReadSystemTaskbarIsLight();
@@ -108,20 +105,10 @@ namespace PcActivityMonitor
         {
             if (config != null) _config = config;
             if (alertPolicy != null) _alertPolicy = alertPolicy;
-            ApplyClickThroughStyle();
             if (_userVisible && !IsDisposed)
             {
                 RepositionAndRender(true);
             }
-        }
-
-        private void ApplyClickThroughStyle()
-        {
-            if (!IsHandleCreated || IsDisposed) return;
-            int ex = GetWindowLong(Handle, GWL_EXSTYLE);
-            bool want = _config != null && _config.WidgetClickThrough;
-            int next = want ? (ex | WS_EX_TRANSPARENT) : (ex & ~WS_EX_TRANSPARENT);
-            if (next != ex) SetWindowLong(Handle, GWL_EXSTYLE, next);
         }
 
         public void UpdateTelemetry(MonitorTelemetryFrame frame)
@@ -151,7 +138,6 @@ namespace PcActivityMonitor
             }
             RepositionAndRender(true);
             if (!Visible) Show();
-            ApplyClickThroughStyle();
             ReassertTopmost();
         }
 
@@ -277,30 +263,10 @@ namespace PcActivityMonitor
 
         private Size ComputeDesiredStripSize(int taskbarHeight)
         {
-            List<MonitorMetricId> list = _config.TaskbarMetrics;
-            int count = list != null ? list.Count : 0;
-            if (count <= 0) count = 4;
-
-            int h = Math.Max(Theme.S(26), Math.Min(taskbarHeight - Theme.S(4), Theme.S(38)));
-            float fontScale = (_config != null ? _config.FontScalePercent : 100) / 100f;
-            float densityMult = (_config != null && _config.Density == WidgetDensity.Compact) ? 0.88f
-                : ((_config != null && _config.Density == WidgetDensity.Relaxed) ? 1.14f : 1.0f);
-            int padX = (int)Math.Round(Theme.S(8) * densityMult);
-            int colGap = (int)Math.Round(Theme.S(10) * densityMult);
-
-            if (_config.TaskbarTwoLine && count >= 2)
-            {
-                int cols = (count + 1) / 2;
-                int colW = (int)Math.Round(Theme.S(80) * fontScale * densityMult);
-                int w = padX * 2 + cols * colW + Math.Max(0, cols - 1) * colGap;
-                return new Size(w, h);
-            }
-            else
-            {
-                int itemW = (int)Math.Round(Theme.S(76) * fontScale * densityMult);
-                int w = padX * 2 + count * itemW + Math.Max(0, count - 1) * (int)Math.Round(Theme.S(8) * densityMult);
-                return new Size(w, h);
-            }
+            // Kora v2.4 compact always-visible Acid-Lime circular "K" trigger button next to tray ^ chevron
+            int h = Math.Max(Theme.S(28), Math.Min(taskbarHeight - Theme.S(4), Theme.S(38)));
+            int w = Math.Max(Theme.S(32), Math.Min(h + Theme.S(2), Theme.S(38)));
+            return new Size(w, h);
         }
 
         private void RepositionAndRender(bool forceLayout)
@@ -332,17 +298,24 @@ namespace PcActivityMonitor
 
             bool highContrast = SystemInformation.HighContrast;
             bool darkBar = !_taskbarIsLight;
+            bool paused = _frame != null && _frame.Paused;
 
-            Color ink = highContrast
-                ? SystemColors.WindowText
-                : (darkBar ? Color.FromArgb(245, 247, 250) : Color.FromArgb(20, 23, 28));
-            Color muted = highContrast
-                ? ink
-                : (darkBar ? Color.FromArgb(164, 174, 190) : Color.FromArgb(88, 96, 110));
+            // Check if any key sensor is in Critical state so we can show a subtle Signal Orange alert dot
+            bool hasCritical = false;
+            if (_frame != null && _alertPolicy != null)
+            {
+                MetricReading rCpu = MonitorMetricCatalog.Evaluate(MonitorMetricId.CpuUsage, _frame, _alertPolicy);
+                MetricReading rGpuT = MonitorMetricCatalog.Evaluate(MonitorMetricId.GpuTemp, _frame, _alertPolicy);
+                MetricReading rMem = MonitorMetricCatalog.Evaluate(MonitorMetricId.MemUsage, _frame, _alertPolicy);
+                hasCritical = rCpu.Severity == MetricSeverity.Critical
+                    || rGpuT.Severity == MetricSeverity.Critical
+                    || rMem.Severity == MetricSeverity.Critical;
+            }
+
             Color hoverBg = highContrast
                 ? Color.FromArgb(40, SystemColors.Highlight)
-                : (darkBar ? Color.FromArgb(34, 255, 255, 255) : Color.FromArgb(22, 15, 23, 42));
-            // Subtle near-invisible hit plate (alpha=1) ensures mouse hover/click/right-click works across the entire strip!
+                : (darkBar ? Color.FromArgb(30, 255, 255, 255) : Color.FromArgb(20, 23, 22, 15));
+            // Alpha=1 hit plate ensures mouse clicks register cleanly across the full button bounds
             Color hitPlate = _hovered
                 ? hoverBg
                 : (highContrast ? SystemColors.Window : Color.FromArgb(1, darkBar ? 255 : 0, darkBar ? 255 : 0, darkBar ? 255 : 0));
@@ -350,91 +323,52 @@ namespace PcActivityMonitor
             using (Graphics g = Graphics.FromImage(bmp))
             {
                 g.Clear(Color.Transparent);
-                g.SmoothingMode = SmoothingMode.AntiAlias;
+                g.SmoothingMode = SmoothingMode.HighQuality;
                 g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
+                g.PixelOffsetMode = PixelOffsetMode.HighQuality;
 
-                Rectangle plateRect = new Rectangle(0, 0, w, h);
-                using (GraphicsPath rp = Theme.CreateRoundedRect(new RectangleF(0.5f, 0.5f, w - 1f, h - 1f), Theme.Sf(6f)))
+                using (GraphicsPath rp = Theme.CreateRoundedRect(new RectangleF(1f, 1f, Math.Max(4f, w - 2f), Math.Max(4f, h - 2f)), Theme.Sf(8f)))
                 using (var bg = new SolidBrush(hitPlate))
                 {
                     g.FillPath(bg, rp);
                     if (_hovered && !highContrast)
                     {
-                        using (var pen = new Pen(darkBar ? Color.FromArgb(42, 255, 255, 255) : Color.FromArgb(36, 15, 23, 42), 1f))
+                        using (var pen = new Pen(darkBar ? Color.FromArgb(44, 255, 255, 255) : Color.FromArgb(32, 23, 22, 15), 1f))
                             g.DrawPath(pen, rp);
                     }
                 }
 
-                List<MonitorMetricId> metrics = _config.TaskbarMetrics;
-                if (metrics == null || metrics.Count == 0) return;
+                // Reconstructed Kora Warm Obsidian + Ceramic Ivory Mobius + Acid-Lime core icon
+                float iconS = Math.Max(Theme.Sf(20f), Math.Min(Math.Min(w, h) - Theme.Sf(6f), Theme.Sf(26f)));
+                float ix = (w - iconS) * 0.5f;
+                float iy = (h - iconS) * 0.5f;
+                var iconRect = new RectangleF(ix, iy, iconS, iconS);
 
-                using (var fmtLeft = (StringFormat)StringFormat.GenericTypographic.Clone())
-                using (var fmtRight = (StringFormat)StringFormat.GenericTypographic.Clone())
+                if (highContrast)
                 {
-                    fmtLeft.Alignment = StringAlignment.Near;
-                    fmtLeft.LineAlignment = StringAlignment.Center;
-                    fmtLeft.FormatFlags |= StringFormatFlags.NoWrap;
-                    fmtLeft.Trimming = StringTrimming.EllipsisCharacter;
+                    using (var cbr = new SolidBrush(SystemColors.Highlight))
+                        g.FillEllipse(cbr, iconRect);
+                    using (var kFont = new Font(Theme.NumberFamily, Math.Max(8f, iconS * 0.55f), FontStyle.Bold, GraphicsUnit.Pixel))
+                    using (var kBr = new SolidBrush(SystemColors.HighlightText))
+                    using (var cf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
+                        g.DrawString("K", kFont, kBr, iconRect, cf);
+                }
+                else
+                {
+                    BrandAsset.DrawLogo(g, iconRect, false, paused ? 0.52f : 1.0f);
+                }
 
-                    fmtRight.Alignment = StringAlignment.Far;
-                    fmtRight.LineAlignment = StringAlignment.Center;
-                    fmtRight.FormatFlags |= StringFormatFlags.NoWrap;
-                    fmtRight.Trimming = StringTrimming.EllipsisCharacter;
-
-                    int padX = Theme.S(8);
-                    int innerW = Math.Max(20, w - padX * 2);
-
-                    if (_config.TaskbarTwoLine && metrics.Count >= 2)
+                // Subtle Signal Orange critical alert badge dot on top-right corner of the icon
+                if (hasCritical && !paused)
+                {
+                    float dotD = Theme.Sf(6.5f);
+                    float dx = iconRect.Right - dotD * 0.65f;
+                    float dy = iconRect.Top - dotD * 0.12f;
+                    using (var halo = new SolidBrush(darkBar ? Color.FromArgb(220, 20, 20, 20) : Color.FromArgb(220, 244, 244, 244)))
+                    using (var dbr = new SolidBrush(Color.FromArgb(255, 106, 43))) // #FF6A2B
                     {
-                        int cols = (metrics.Count + 1) / 2;
-                        int colGap = Theme.S(10);
-                        float colW = Math.Max(30f, (innerW - colGap * Math.Max(0, cols - 1)) / (float)cols);
-                        float rowH = h * 0.5f;
-
-                        for (int i = 0; i < metrics.Count; i++)
-                        {
-                            int col = i / 2;
-                            int row = i % 2;
-                            float x = padX + col * (colW + colGap);
-                            float y = row * rowH;
-
-                            MetricReading rd = MonitorMetricCatalog.Evaluate(metrics[i], _frame, _alertPolicy);
-                            Color valColor = highContrast
-                                ? ink
-                                : MonitorMetricCatalog.PickSeverityColor(rd.Severity, ink, darkBar);
-
-                            float labelW = Math.Min(colW * 0.44f, Theme.Sf(34f));
-                            var lblRect = new RectangleF(x, y, labelW, rowH);
-                            var valRect = new RectangleF(x + labelW, y, Math.Max(14f, colW - labelW), rowH);
-
-                            using (var mb = new SolidBrush(muted))
-                                g.DrawString(rd.ShortLabel, Theme.FontMicro, mb, lblRect, fmtLeft);
-                            using (var vb = new SolidBrush(valColor))
-                                g.DrawString(rd.CompactValueText, Theme.FontMonoSmall, vb, valRect, fmtRight);
-                        }
-                    }
-                    else
-                    {
-                        int count = metrics.Count;
-                        int gap = Theme.S(8);
-                        float itemW = Math.Max(30f, (innerW - gap * Math.Max(0, count - 1)) / (float)count);
-                        for (int i = 0; i < count; i++)
-                        {
-                            float x = padX + i * (itemW + gap);
-                            MetricReading rd = MonitorMetricCatalog.Evaluate(metrics[i], _frame, _alertPolicy);
-                            Color valColor = highContrast
-                                ? ink
-                                : MonitorMetricCatalog.PickSeverityColor(rd.Severity, ink, darkBar);
-
-                            float labelW = Math.Min(itemW * 0.42f, Theme.Sf(30f));
-                            var lblRect = new RectangleF(x, 0, labelW, h);
-                            var valRect = new RectangleF(x + labelW, 0, Math.Max(14f, itemW - labelW), h);
-
-                            using (var mb = new SolidBrush(muted))
-                                g.DrawString(rd.ShortLabel, Theme.FontMicro, mb, lblRect, fmtLeft);
-                            using (var vb = new SolidBrush(valColor))
-                                g.DrawString(rd.CompactValueText, Theme.FontMonoSmall, vb, valRect, fmtRight);
-                        }
+                        g.FillEllipse(halo, dx - 1.2f, dy - 1.2f, dotD + 2.4f, dotD + 2.4f);
+                        g.FillEllipse(dbr, dx, dy, dotD, dotD);
                     }
                 }
             }
@@ -468,7 +402,7 @@ namespace PcActivityMonitor
                     shown++;
                 }
             }
-            sb.Append("左键打开主界面 | Shift+拖动微调位置 | 右键配置");
+            sb.Append("左键弹出监测面板 | Shift+拖动微调位置 | 右键菜单");
 
             string next = sb.ToString();
             if (next != _lastTooltipText)
@@ -544,7 +478,10 @@ namespace PcActivityMonitor
             }
             else if (e.Button == MouseButtons.Left)
             {
-                if (RestoreMainRequested != null) RestoreMainRequested(this, EventArgs.Empty);
+                Point anchor = new Point(_lastDockBounds.Left + _lastDockBounds.Width / 2, _lastDockBounds.Top);
+                if (_lastDockBounds.IsEmpty) anchor = PointToScreen(new Point(Width / 2, 0));
+                if (ToggleFlyoutRequested != null) ToggleFlyoutRequested(this, anchor);
+                else if (RestoreMainRequested != null) RestoreMainRequested(this, EventArgs.Empty);
             }
         }
 
@@ -553,19 +490,20 @@ namespace PcActivityMonitor
             if (_menu != null) { _menu.Dispose(); _menu = null; }
             _menu = new KoraContextMenuStrip();
 
+            var openFlyoutItem = new ToolStripMenuItem("弹出托盘实时监测面板");
+            openFlyoutItem.Click += delegate
+            {
+                Point anchor = new Point(_lastDockBounds.Left + _lastDockBounds.Width / 2, _lastDockBounds.Top);
+                if (_lastDockBounds.IsEmpty) anchor = PointToScreen(new Point(Width / 2, 0));
+                if (ToggleFlyoutRequested != null) ToggleFlyoutRequested(this, anchor);
+            };
+            _menu.Items.Add(openFlyoutItem);
+
             var cfgItem = new ToolStripMenuItem("自定义显示指标与预警...");
             cfgItem.Click += delegate { if (OpenConfigRequested != null) OpenConfigRequested(this, EventArgs.Empty); };
             _menu.Items.Add(cfgItem);
 
-            var twoLineItem = new ToolStripMenuItem("双行紧凑排版");
-            twoLineItem.Checked = _config.TaskbarTwoLine;
-            twoLineItem.Click += delegate
-            {
-                if (LayoutStyleChanged != null) LayoutStyleChanged(!_config.TaskbarTwoLine);
-            };
-            _menu.Items.Add(twoLineItem);
-
-            var resetPosItem = new ToolStripMenuItem("重置任务栏停靠位置");
+            var resetPosItem = new ToolStripMenuItem("重置任务栏图标位置");
             resetPosItem.Click += delegate
             {
                 _config.TaskbarOffsetX = 0;
@@ -584,7 +522,7 @@ namespace PcActivityMonitor
             openMainItem.Click += delegate { if (RestoreMainRequested != null) RestoreMainRequested(this, EventArgs.Empty); };
             _menu.Items.Add(openMainItem);
 
-            var hideItem = new ToolStripMenuItem("关闭任务栏监控条");
+            var hideItem = new ToolStripMenuItem("隐藏任务栏快捷图标");
             hideItem.Click += delegate { if (CloseBarRequested != null) CloseBarRequested(this, EventArgs.Empty); };
             _menu.Items.Add(hideItem);
 
@@ -904,8 +842,6 @@ namespace PcActivityMonitor
         private static extern bool SetWindowPos(IntPtr hwnd, IntPtr insertAfter, int x, int y, int cx, int cy, uint flags);
         [DllImport("user32.dll")]
         private static extern int GetWindowLong(IntPtr hwnd, int index);
-        [DllImport("user32.dll")]
-        private static extern int SetWindowLong(IntPtr hwnd, int index, int newValue);
         [DllImport("user32.dll")]
         private static extern IntPtr GetDC(IntPtr hwnd);
         [DllImport("user32.dll")]

@@ -311,7 +311,7 @@ namespace PcActivityMonitor
             int w = ClientSize.Width - Theme.S(68);
             int halfW = (w - Theme.S(14)) / 2;
 
-            AddSectionHeader(page, "桌面常驻形态（液态玻璃三页控制中心 / 任务栏监控条）", x, y);
+            AddSectionHeader(page, "桌面常驻形态（液态玻璃三页悬浮岛 / 任务栏快捷监测图标）", x, y);
             y += Theme.S(24);
 
             AddLabel(page, "显示模式：", x, y + Theme.S(3), Theme.S(84));
@@ -321,8 +321,8 @@ namespace PcActivityMonitor
             {
                 "关闭桌面监控",
                 "液态玻璃悬浮岛（默认贴顶融框 · 3页控制中心）",
-                "液态玻璃悬浮岛 + 任务栏监控条（推荐）",
-                "仅极简任务栏监控条（低侵入沉浸）"
+                "液态玻璃悬浮岛 + 任务栏快捷图标（推荐）",
+                "仅任务栏快捷图标（低侵入 · 点击弹出面板）"
             });
             page.Controls.Add(_modeCombo);
             y += Theme.S(34);

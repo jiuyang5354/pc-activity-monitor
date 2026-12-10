@@ -1540,11 +1540,11 @@ namespace PcActivityMonitor
             }
 
             bool drawFocus = Focused && ShowFocusCues;
-            float rowRadius = Theme.Sf(6f);
+            float rowRadius = Math.Max(Theme.Sf(10f), NavRowH() * 0.5f);
 
-            // Pure flat neutral architectural fills (#14941 Dashboard Sidebar)
-            Color selectedNavFill = Theme.IsDark ? Color.FromArgb(24, 255, 255, 255) : Color.FromArgb(14, 15, 23, 42);
-            Color hoverNavFill = Theme.IsDark ? Color.FromArgb(14, 255, 255, 255) : Color.FromArgb(8, 15, 23, 42);
+            // Kora v2.4 high-contrast capsule pill selection (TextPrimary fill + Canvas inverted ink)
+            Color selectedNavFill = Theme.TextPrimary;
+            Color hoverNavFill = Theme.IsDark ? Color.FromArgb(20, 243, 241, 234) : Color.FromArgb(14, 23, 22, 15);
 
             // 1. Architectural Workspace Header (58 DIP)
             int brandH = BrandHeight();
@@ -1578,13 +1578,13 @@ namespace PcActivityMonitor
                         bool hasUpd = !string.IsNullOrEmpty(_availableUpdateVersion);
                         string badgeLabel = hasUpd ? ("↑ v" + _availableUpdateVersion) : ("v" + Program.AppVersion);
                         Color bFill = hasUpd
-                            ? (_hoveredUpdateBadge ? Theme.Accent : Theme.AccentFill)
+                            ? (_hoveredUpdateBadge ? Theme.Signal : Theme.SignalSoft)
                             : (_hoveredUpdateBadge ? Theme.RaisedHover : Theme.Well);
-                        Color bBorder = hasUpd ? Theme.AccentBorder : Theme.Hairline;
+                        Color bBorder = hasUpd ? Theme.AmberBorder : Theme.Hairline;
                         Color bInk = hasUpd
-                            ? (_hoveredUpdateBadge ? Color.White : Theme.Accent)
+                            ? (_hoveredUpdateBadge ? Theme.OnSignal : Theme.Signal)
                             : (_hoveredUpdateBadge ? Theme.TextPrimary : Theme.TextMuted);
-                        using (GraphicsPath bp = Theme.CreateRoundedRect(badgeRect, Theme.Sf(5f)))
+                        using (GraphicsPath bp = Theme.CreateRoundedRect(badgeRect, badgeRect.Height * 0.5f))
                         using (var bb = new SolidBrush(bFill))
                         using (var bpen = new Pen(bBorder, 1f))
                         {
@@ -1688,8 +1688,8 @@ namespace PcActivityMonitor
                         }
                     }
 
-                    // Crisp 2.5px vertical Accent left bar on active nav row
-                    if (activeNavRect.Width > 0f && activeNavRect.Height > 0f)
+                    // Kora v2.4 active capsule uses full solid TextPrimary fill (no extra left accent bar needed)
+                    if (activeNavRect.Width > 0f && activeNavRect.Height > 0f && _compactMode)
                     {
                         DrawVerticalAccentBar(g, activeNavRect, activeNavAlpha);
                     }
@@ -1712,8 +1712,8 @@ namespace PcActivityMonitor
                         DrawFocusRing(g, rowRect);
                     }
 
-                    Color iconInk = selected ? Theme.Accent : (hovered ? Theme.TextPrimary : Theme.TextSecondary);
-                    Color textInk = selected ? Theme.TextPrimary : (hovered ? Theme.TextPrimary : Theme.TextSecondary);
+                    Color iconInk = selected ? Theme.Canvas : (hovered ? Theme.TextPrimary : Theme.TextSecondary);
+                    Color textInk = selected ? Theme.Canvas : (hovered ? Theme.TextPrimary : Theme.TextSecondary);
                     float iconS = Theme.Sf(_compactMode ? 16f : 15f);
                     if (_compactMode)
                     {

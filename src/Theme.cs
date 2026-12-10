@@ -103,6 +103,18 @@ namespace PcActivityMonitor
         public static Color RedFill;
         public static Color RedBorder;
 
+        // Kora v2.4 Warm Bento + 2-Accent System (Acid Lime + Signal Orange)
+        public static Color Lime;
+        public static Color OnLime;
+        public static Color LimeInk;
+        public static Color LimeSoft;
+        public static Color LimeArea;
+        public static Color Signal;
+        public static Color OnSignal;
+        public static Color SignalSoft;
+        public static Color TileHover;
+        public static Color GlassTint;
+
         public static Color MutedFill;
         public static Color MutedBorder;
 
@@ -113,8 +125,13 @@ namespace PcActivityMonitor
         public static float DpiScale { get; private set; }
         public static readonly string UiFamily = ResolveUiFamily();
         public static readonly string MonoFamily = ResolveMonoFamily();
+        public static readonly string NumberFamily = ResolveNumberFamily();
 
         public static Font FontDisplay { get; private set; }
+        public static Font FontPageConclusion { get; private set; }
+        public static Font FontNumberHero { get; private set; }
+        public static Font FontNumberLarge { get; private set; }
+        public static Font FontNumberMedium { get; private set; }
         public static Font FontAppTitle { get; private set; }
         public static Font FontCardTitle { get; private set; }
         public static Font FontSection { get; private set; }
@@ -197,6 +214,10 @@ namespace PcActivityMonitor
             // Swap references atomically without eagerly disposing previous fonts so any
             // in-flight paint frames or Control.Font references remain valid until GC.
             FontDisplay = MakeFont(UiFamily, 15.5f, FontStyle.Bold);
+            FontPageConclusion = MakeFont(UiFamily, 16.5f, FontStyle.Bold);
+            FontNumberHero = MakeFont(NumberFamily, 30f, FontStyle.Bold);
+            FontNumberLarge = MakeFont(NumberFamily, 21f, FontStyle.Bold);
+            FontNumberMedium = MakeFont(NumberFamily, 15.5f, FontStyle.Bold);
             FontAppTitle = MakeFont(UiFamily, 12.5f, FontStyle.Bold);
             FontCardTitle = MakeFont(UiFamily, 9.5f, FontStyle.Regular);
             FontSection = MakeFont(UiFamily, 10.5f, FontStyle.Bold);
@@ -250,103 +271,129 @@ namespace PcActivityMonitor
             IsDark = dark;
             if (!dark)
             {
-                // 21st.dev Dashboard 10 (#1604) + Feature 08 (#26797) Warm Architectural Paper Light Mode
-                Chrome = Color.FromArgb(247, 247, 245);         // #F7F7F5 (Warm paper sidebar)
-                Canvas = Color.FromArgb(242, 242, 238);         // #F2F2EE (Architectural lattice canvas)
-                Well = Color.FromArgb(238, 238, 234);           // #EEEEEA (Recessed surface)
-                Card = Color.FromArgb(250, 250, 248);           // #FAFAF8
-                CardSurface = Color.FromArgb(255, 255, 255);    // #FFFFFF (Crisp flat lattice cell)
+                // Kora v2.4 Warm Stone Bento Light Mode (Strictly 2-Accent: Acid Lime + Signal Orange)
+                Chrome = Color.FromArgb(246, 244, 239);         // #F6F4EF (Warm Stone sidebar & window)
+                Canvas = Color.FromArgb(246, 244, 239);         // #F6F4EF (Warm Stone Bento canvas)
+                Well = Color.FromArgb(239, 236, 229);           // #EFECE5 (TileInner / pill track)
+                Card = Color.FromArgb(255, 255, 255);           // #FFFFFF
+                CardSurface = Color.FromArgb(255, 255, 255);    // #FFFFFF (Crisp Bento tile)
                 Raised = Color.FromArgb(255, 255, 255);         // #FFFFFF
-                RaisedHover = Color.FromArgb(244, 244, 240);    // #F4F4F0
-                SelectedRow = Color.FromArgb(238, 245, 255);    // #EEF5FF
-                RowHover = Color.FromArgb(245, 246, 248);       // #F5F6F8
-                Field = Color.FromArgb(232, 233, 230);          // #E8E9E6
-                Picked = Color.FromArgb(228, 230, 233);         // #E4E6E9
-                Hairline = Color.FromArgb(223, 223, 217);       // #DFDFD9 (Crisp 1px lattice rail)
-                HairlineStrong = Color.FromArgb(196, 196, 188); // #C4C4BC
-                GutterBg = Color.FromArgb(234, 234, 228);       // #EAEAE4 (4px double-line gutter)
-                Crosshair = Color.FromArgb(148, 150, 143);      // #94968F (+ survey mark)
+                RaisedHover = Color.FromArgb(228, 224, 214);    // #E4E0D6 (Hover)
+                TileHover = Color.FromArgb(248, 247, 243);      // #F8F7F3
+                SelectedRow = Color.FromArgb(239, 236, 229);    // #EFECE5
+                RowHover = Color.FromArgb(244, 241, 235);       // #F4F1EB
+                Field = Color.FromArgb(239, 236, 229);          // #EFECE5
+                Picked = Color.FromArgb(228, 224, 214);         // #E4E0D6
+                Hairline = Color.FromArgb(230, 226, 217);       // #E6E2D9 (Divider)
+                HairlineStrong = Color.FromArgb(209, 204, 193); // #D1CCC1
+                GutterBg = Color.FromArgb(246, 244, 239);       // #F6F4EF
+                Crosshair = Color.FromArgb(182, 177, 166);      // #B6B1A6
                 TopHighlight = Color.FromArgb(0, 255, 255, 255);
-                DotGrid = Color.FromArgb(212, 214, 210);        // #D4D6D2
+                DotGrid = Color.FromArgb(222, 218, 209);        // #DEDAD1
 
-                TextPrimary = Color.FromArgb(20, 21, 25);       // #141519
-                TextSecondary = Color.FromArgb(74, 80, 92);     // #4A505C
-                TextMuted = Color.FromArgb(110, 116, 128);      // #6E7480
+                TextPrimary = Color.FromArgb(23, 22, 15);       // #17160F
+                TextSecondary = Color.FromArgb(94, 90, 80);     // #5E5A50
+                TextMuted = Color.FromArgb(154, 149, 138);      // #9A958A
 
-                Accent = Color.FromArgb(37, 99, 235);           // #2563EB (Kora Cobalt)
-                AccentBright = Color.FromArgb(96, 165, 250);    // #60A5FA (Beam core highlight)
-                AccentSoft = Color.FromArgb(238, 245, 255);     // #EEF5FF
-                AccentDim = Color.FromArgb(191, 219, 254);      // #BFDBFE
-                AccentFill = Color.FromArgb(22, 37, 99, 235);
-                AccentBorder = Color.FromArgb(72, 37, 99, 235);
+                Lime = Color.FromArgb(205, 242, 60);            // #CDF23C (Solid fills / primary CTA / active tiles)
+                OnLime = Color.FromArgb(21, 23, 5);             // #151705
+                LimeInk = Color.FromArgb(92, 124, 0);           // #5C7C00 (High-contrast olive-lime ink on white)
+                LimeSoft = Color.FromArgb(31, 124, 160, 0);     // rgba(124,160,0,.12)
+                LimeArea = Color.FromArgb(22, 124, 160, 0);     // rgba(124,160,0,.085)
 
-                Emerald = Color.FromArgb(22, 163, 74);          // #16A34A
-                EmeraldFill = Color.FromArgb(22, 22, 163, 74);
-                EmeraldBorder = Color.FromArgb(68, 22, 163, 74);
+                Signal = Color.FromArgb(232, 84, 15);           // #E8540F (Signal Orange)
+                OnSignal = Color.FromArgb(255, 255, 255);       // #FFFFFF
+                SignalSoft = Color.FromArgb(36, 232, 84, 15);
 
-                Amber = Color.FromArgb(217, 119, 6);            // #D97706
-                AmberFill = Color.FromArgb(24, 217, 119, 6);
-                AmberBorder = Color.FromArgb(74, 217, 119, 6);
+                GlassTint = Color.FromArgb(250, 249, 245);
 
-                Red = Color.FromArgb(220, 38, 38);              // #DC2626
-                RedFill = Color.FromArgb(22, 220, 38, 38);
-                RedBorder = Color.FromArgb(68, 220, 38, 38);
+                Accent = LimeInk;                               // #5C7C00
+                AccentBright = Color.FromArgb(124, 166, 0);     // #7CA600
+                AccentSoft = Color.FromArgb(242, 248, 220);     // #F2F8DC
+                AccentDim = Color.FromArgb(205, 242, 60);       // #CDF23C
+                AccentFill = LimeSoft;
+                AccentBorder = Color.FromArgb(78, 92, 124, 0);
 
-                MutedFill = Color.FromArgb(16, 15, 23, 42);
-                MutedBorder = Color.FromArgb(38, 15, 23, 42);
+                Emerald = LimeInk;                              // #5C7C00
+                EmeraldFill = LimeSoft;
+                EmeraldBorder = Color.FromArgb(78, 92, 124, 0);
 
-                WireNormal = Color.FromArgb(198, 206, 216);     // #C6CED8
-                WireSlow = Color.FromArgb(217, 119, 6);         // #D97706
+                Amber = Signal;                                 // #E8540F
+                AmberFill = SignalSoft;
+                AmberBorder = Color.FromArgb(84, 232, 84, 15);
+
+                Red = Signal;                                   // #E8540F (Unified Signal Orange)
+                RedFill = SignalSoft;
+                RedBorder = Color.FromArgb(96, 232, 84, 15);
+
+                MutedFill = Color.FromArgb(18, 23, 22, 15);
+                MutedBorder = Color.FromArgb(40, 23, 22, 15);
+
+                WireNormal = Color.FromArgb(209, 204, 193);     // #D1CCC1
+                WireSlow = Signal;                              // #E8540F
             }
             else
             {
-                // 21st.dev Dashboard 10 (#1604) Obsidian Architectural Lattice Dark Mode
-                Chrome = Color.FromArgb(13, 14, 17);            // #0D0E11 (Sidebar obsidian)
-                Canvas = Color.FromArgb(10, 11, 14);            // #0A0B0E (Deep observability black)
-                Well = Color.FromArgb(21, 23, 28);              // #15171C (Recessed panel)
-                Card = Color.FromArgb(16, 17, 21);              // #101115
-                CardSurface = Color.FromArgb(17, 18, 22);       // #111216 (Crisp flat lattice cell)
-                Raised = Color.FromArgb(26, 28, 34);            // #1A1C22
-                RaisedHover = Color.FromArgb(33, 36, 44);       // #21242C
-                SelectedRow = Color.FromArgb(21, 35, 58);       // #15233A
-                RowHover = Color.FromArgb(25, 27, 33);          // #191B21
-                Field = Color.FromArgb(32, 34, 41);             // #202229
-                Picked = Color.FromArgb(38, 41, 49);            // #262931
-                Hairline = Color.FromArgb(35, 38, 46);          // #23262E (Crisp 1px lattice rail)
-                HairlineStrong = Color.FromArgb(54, 59, 72);    // #363B48
-                GutterBg = Color.FromArgb(7, 8, 10);            // #07080A (4px double-line gutter)
-                Crosshair = Color.FromArgb(78, 86, 104);        // #4E5668 (+ survey mark)
-                TopHighlight = Color.FromArgb(16, 255, 255, 255);
-                DotGrid = Color.FromArgb(36, 39, 48);           // #242730
+                // Kora v2.4 Warm Charcoal Bento Dark Mode (Strictly 2-Accent: Acid Lime + Signal Orange)
+                Chrome = Color.FromArgb(15, 14, 12);            // #0F0E0C (Warm Charcoal window & sidebar)
+                Canvas = Color.FromArgb(15, 14, 12);            // #0F0E0C (Warm Charcoal Bento canvas)
+                Well = Color.FromArgb(38, 36, 31);              // #26241F (TileInner / pill track)
+                Card = Color.FromArgb(27, 26, 23);              // #1B1A17 (Bento tile)
+                CardSurface = Color.FromArgb(27, 26, 23);       // #1B1A17 (Bento tile)
+                Raised = Color.FromArgb(38, 36, 31);            // #26241F
+                RaisedHover = Color.FromArgb(49, 46, 40);       // #312E28 (Hover)
+                TileHover = Color.FromArgb(34, 32, 28);         // #22201C
+                SelectedRow = Color.FromArgb(44, 42, 36);       // #2C2A24
+                RowHover = Color.FromArgb(38, 36, 31);          // #26241F
+                Field = Color.FromArgb(38, 36, 31);             // #26241F
+                Picked = Color.FromArgb(49, 46, 40);            // #312E28
+                Hairline = Color.FromArgb(48, 45, 40);          // #302D28 (Divider)
+                HairlineStrong = Color.FromArgb(68, 64, 56);    // #444038
+                GutterBg = Color.FromArgb(15, 14, 12);          // #0F0E0C
+                Crosshair = Color.FromArgb(78, 74, 66);         // #4E4A42
+                TopHighlight = Color.FromArgb(14, 255, 255, 255);
+                DotGrid = Color.FromArgb(44, 41, 36);           // #2C2924
 
-                TextPrimary = Color.FromArgb(244, 245, 247);    // #F4F5F7
-                TextSecondary = Color.FromArgb(164, 170, 182);  // #A4AAB6
-                TextMuted = Color.FromArgb(112, 118, 132);      // #707684
+                TextPrimary = Color.FromArgb(243, 241, 234);    // #F3F1EA
+                TextSecondary = Color.FromArgb(169, 164, 152);  // #A9A498
+                TextMuted = Color.FromArgb(111, 107, 98);       // #6F6B62
 
-                Accent = Color.FromArgb(59, 130, 246);          // #3B82F6 (Kora Cobalt)
-                AccentBright = Color.FromArgb(147, 197, 253);   // #93C5FD (Beam core white-blue)
-                AccentSoft = Color.FromArgb(21, 35, 58);        // #15233A
-                AccentDim = Color.FromArgb(30, 58, 138);        // #1E3A8A
-                AccentFill = Color.FromArgb(30, 59, 130, 246);
-                AccentBorder = Color.FromArgb(88, 59, 130, 246);
+                Lime = Color.FromArgb(205, 242, 60);            // #CDF23C
+                OnLime = Color.FromArgb(21, 23, 5);             // #151705
+                LimeInk = Color.FromArgb(205, 242, 60);         // #CDF23C
+                LimeSoft = Color.FromArgb(34, 205, 242, 60);    // rgba(205,242,60,.13)
+                LimeArea = Color.FromArgb(24, 205, 242, 60);    // rgba(205,242,60,.095)
 
-                Emerald = Color.FromArgb(34, 197, 94);          // #22C55E
-                EmeraldFill = Color.FromArgb(26, 34, 197, 94);
-                EmeraldBorder = Color.FromArgb(74, 34, 197, 94);
+                Signal = Color.FromArgb(255, 106, 43);          // #FF6A2B (Signal Orange)
+                OnSignal = Color.FromArgb(28, 10, 2);           // #1C0A02
+                SignalSoft = Color.FromArgb(41, 255, 106, 43);  // rgba(255,106,43,.16)
 
-                Amber = Color.FromArgb(245, 158, 11);           // #F59E0B
-                AmberFill = Color.FromArgb(28, 245, 158, 11);
-                AmberBorder = Color.FromArgb(78, 245, 158, 11);
+                GlassTint = Color.FromArgb(14, 13, 11);
 
-                Red = Color.FromArgb(239, 68, 68);              // #EF4444
-                RedFill = Color.FromArgb(28, 239, 68, 68);
-                RedBorder = Color.FromArgb(78, 239, 68, 68);
+                Accent = LimeInk;                               // #CDF23C
+                AccentBright = Color.FromArgb(222, 250, 102);   // #DEFA66
+                AccentSoft = Color.FromArgb(38, 43, 22);        // #262B16
+                AccentDim = Color.FromArgb(116, 138, 28);
+                AccentFill = LimeSoft;
+                AccentBorder = Color.FromArgb(88, 205, 242, 60);
 
-                MutedFill = Color.FromArgb(26, 161, 161, 170);
-                MutedBorder = Color.FromArgb(52, 161, 161, 170);
+                Emerald = LimeInk;                              // #CDF23C
+                EmeraldFill = LimeSoft;
+                EmeraldBorder = Color.FromArgb(88, 205, 242, 60);
 
-                WireNormal = Color.FromArgb(56, 61, 74);        // #383D4A
-                WireSlow = Color.FromArgb(245, 158, 11);        // #F59E0B
+                Amber = Signal;                                 // #FF6A2B
+                AmberFill = SignalSoft;
+                AmberBorder = Color.FromArgb(92, 255, 106, 43);
+
+                Red = Signal;                                   // #FF6A2B (Unified Signal Orange)
+                RedFill = SignalSoft;
+                RedBorder = Color.FromArgb(105, 255, 106, 43);
+
+                MutedFill = Color.FromArgb(26, 169, 164, 152);
+                MutedBorder = Color.FromArgb(52, 169, 164, 152);
+
+                WireNormal = Color.FromArgb(62, 58, 50);        // #3E3A32
+                WireSlow = Signal;                              // #FF6A2B
             }
 
             if (ThemeChanged != null) ThemeChanged(null, EventArgs.Empty);
@@ -391,6 +438,11 @@ namespace PcActivityMonitor
         private static string ResolveMonoFamily()
         {
             return ResolveFirstInstalledFamily(new string[] { "Cascadia Mono", "Consolas", "Courier New" }, "Consolas");
+        }
+
+        private static string ResolveNumberFamily()
+        {
+            return ResolveFirstInstalledFamily(new string[] { "Bahnschrift", "Segoe UI", "Microsoft YaHei UI" }, "Segoe UI");
         }
 
         private static string ResolveFirstInstalledFamily(string[] preferred, string fallback)
