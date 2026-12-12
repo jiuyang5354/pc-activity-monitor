@@ -2,6 +2,22 @@
 
 本文件记录本项目所有值得关注的改动，格式遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)。
 
+## [3.3.2] - 2026-12-12
+
+### 修复与增强
+
+- **修复开启桌面监控后阻止 N 卡录屏（Issue #3）**：
+  - 根因：DX11 液态玻璃宿主窗口设置的 `SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)` 会被 NVIDIA ShadowPlay / NVIDIA App 识别为受保护内容并自动拦截录屏；
+  - 修复：新增 `CaptureCompatMode`（`Auto / AlwaysCompatible / ForceDx11Refraction`，默认 `Auto`）与 `CaptureCompatDetector`，实时检测 `NVIDIA Share` / `NVIDIA Overlay` / `nvsphelper64`，自动撤除 `WDA_EXCLUDEFROMCAPTURE` 并无缝回落至无反捕获半透明毛玻璃层，同时在「桌面监控」右键/下拉菜单提供「录屏兼容模式」一键开关。
+- **修复「硬件与电源」页面重绘触发 `gdiplus.dll` 内存访问异常 `0xC0000005`（Issue #1）**：
+  - 根因：Windows 11 26H2 的 `gdiplus.dll (10.0.26100.*)` 在对 `OnPaint` 的 `Graphics` 连续执行 `g.SetClip(GraphicsPath, CombineMode.Intersect)` + `g.Restore()` 后再调用 `g.Save()`（`GdipGetClip`）可能触发 `AccessViolationException`；
+  - 修复：重构 `LatticeChrome.PaintCardSurface`、`DrawSurfaceSpotlightClipped` 与 `DrawBorderSpotlight`，改用 `ColorBlend` + 带 1px 透明边界的 `TextureBrush(WrapMode.Clamp)` 直接填充与绘制，完全消除卡片高光路径上的 `GraphicsPath` 裁剪与 `GdipGetClip` 调用，并增加坐标 `NaN/Infinity` 与空矩形防护。
+- **全面增强 CPU 与硬盘温度多协议采集（Issue #2）**：
+  - CPU 温度新增纯用户态免管理员 Windows 热区采样（`Win32_PerfFormattedData_Counters_ThermalZoneInformation`）与管理员 `MSAcpi_ThermalZoneTemperature` 回退；
+  - 硬盘温度升级为 4 级多协议探测：扫描 `PhysicalDrive0..7` 的 `StorageDeviceTemperatureProperty`（提权优先 `GENERIC_READ`）+ **NVMe Health Info Log (Log Page `0x02`)** + Windows 原生 **`MSFT_StorageReliabilityCounter`** + 传统 SATA **`MSStorageDriver_ATAPISmartData` (SMART `0xC2/0xBE`)**；
+  - 新增 **`LibreHardwareMonitor` / `OpenHardwareMonitor` WMI 自动桥接**，并补全 HWiNFO 共享内存的磁盘/NVMe 温度提取；
+  - 「桌面监控配置 → 传感器源」页新增权限状态说明与一键「以管理员身份重启（`--elevated-restart` 平滑交接互斥锁）」按钮。
+
 ## [3.3.1] - 2026-12-12
 
 ### 修复

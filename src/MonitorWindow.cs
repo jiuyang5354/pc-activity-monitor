@@ -1645,6 +1645,26 @@ namespace PcActivityMonitor
             ctItem.Click += delegate { ToggleClickThroughMode(); };
             hudButtonMenu.Items.Add(ctItem);
 
+            var capCompatItem = new ToolStripMenuItem("录屏兼容模式（防拦截 N 卡 ShadowPlay 录屏）");
+            capCompatItem.Checked = hudDisplayConfig.CaptureCompat == CaptureCompatMode.AlwaysCompatible ||
+                (hudDisplayConfig.CaptureCompat == CaptureCompatMode.Auto && CaptureCompatDetector.IsShadowPlayOverlayRunning());
+            capCompatItem.Click += delegate
+            {
+                if (hudDisplayConfig.CaptureCompat == CaptureCompatMode.AlwaysCompatible)
+                    hudDisplayConfig.CaptureCompat = CaptureCompatMode.Auto;
+                else
+                    hudDisplayConfig.CaptureCompat = CaptureCompatMode.AlwaysCompatible;
+                hudDisplayConfig.SaveToDisk();
+                if (miniHud != null && !miniHud.IsDisposed)
+                    miniHud.SetDisplayOptions(hudDisplayConfig, alertPolicy);
+                ShowToastNotification(
+                    hudDisplayConfig.CaptureCompat == CaptureCompatMode.AlwaysCompatible
+                        ? "已开启录屏兼容模式（关闭反捕获，不拦截 N 卡录屏）"
+                        : "已切换为自动检测 N 卡录屏模式",
+                    IconKind.Hud, false);
+            };
+            hudButtonMenu.Items.Add(capCompatItem);
+
             var cfgItem = new ToolStripMenuItem("自定义显示指标、外观与预警阈值...");
             cfgItem.Click += delegate { OpenDesktopMonitorConfig(); };
             hudButtonMenu.Items.Add(cfgItem);

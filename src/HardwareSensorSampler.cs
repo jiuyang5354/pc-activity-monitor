@@ -3,7 +3,9 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.IO.MemoryMappedFiles;
+using System.Management;
 using System.Runtime.InteropServices;
+using System.Security.Principal;
 using System.Text;
 using Microsoft.Win32.SafeHandles;
 
@@ -31,7 +33,10 @@ namespace PcActivityMonitor
         public int? SystemFanRpm;
 
         public bool NvmlActive;
+        public bool AcpiThermalActive;
+        public bool LibreHmActive;
         public bool HwInfoActive;
+        public bool RunningAsAdmin;
         public string SourceSummary;
 
         public double? GpuVramPercent
@@ -58,11 +63,35 @@ namespace PcActivityMonitor
         private readonly object _lock = new object();
         private readonly NvmlProbe _nvml = new NvmlProbe();
         private readonly CpuFrequencyProbe _cpuFreq = new CpuFrequencyProbe();
+        private readonly AcpiThermalProbe _acpiThermal = new AcpiThermalProbe();
         private readonly DiskTempProbe _diskTemp = new DiskTempProbe();
+        private readonly LibreHmWmiProbe _libreHm = new LibreHmWmiProbe();
         private readonly HwInfoShmProbe _hwInfo = new HwInfoShmProbe();
         private bool _disposed;
         private long _lastDiskTempTick;
         private double? _cachedDiskTemp;
+        private static readonly bool CachedIsAdmin = DetectAdministrator();
+
+        public static bool IsRunningAsAdministrator()
+        {
+            return CachedIsAdmin;
+        }
+
+        private static bool DetectAdministrator()
+        {
+            try
+            {
+                using (WindowsIdentity id = WindowsIdentity.GetCurrent())
+                {
+                    if (id == null) return false;
+                    return new WindowsPrincipal(id).IsInRole(WindowsBuiltInRole.Administrator);
+                }
+            }
+            catch (Exception)
+            {
+                return false;
+            }
+        }
 
         public HardwareSensorSnapshot Capture(double? fallbackGpuPercent)
         {
@@ -73,7 +102,8 @@ namespace PcActivityMonitor
                 var snap = new HardwareSensorSnapshot
                 {
                     CapturedAt = DateTime.Now,
-                    GpuUsagePercent = fallbackGpuPercent
+                    GpuUsagePercent = fallbackGpuPercent,
+                    RunningAsAdmin = CachedIsAdmin
                 };
 
                 // 1. CPU real-time frequency (pure user-mode, works on all Windows 10/11)
@@ -88,26 +118,46 @@ namespace PcActivityMonitor
                     snap.NvmlActive = true;
                 }
 
-                // 3. Disk temperature (refreshed every 10s, zero-admin best effort)
-                long nowTick = Stopwatch.GetTimestamp();
-                if (_lastDiskTempTick == 0 || (nowTick - _lastDiskTempTick) / (double)Stopwatch.Frequency >= 10.0)
-                {
-                    _cachedDiskTemp = _diskTemp.SamplePrimaryDiskTempC();
-                    _lastDiskTempTick = nowTick;
-                }
-                snap.DiskTempC = _cachedDiskTemp;
-
-                // 4. Optional zero-driver HWiNFO Shared Memory enrichment (CPU temp, CPU watts, board fans, AMD GPU)
+                // 3. Highest-precision bridges first (HWiNFO SHM, then LibreHardwareMonitor / OpenHardwareMonitor WMI)
                 if (_hwInfo.TryEnrich(snap))
                 {
                     snap.HwInfoActive = true;
+                }
+                if (_libreHm.TryEnrich(snap))
+                {
+                    snap.LibreHmActive = true;
+                }
+
+                // 4. Native Windows CPU Thermal Zone fallback (pure user-mode, zero admin / zero driver!)
+                if (!snap.CpuTempC.HasValue)
+                {
+                    double? acpiTemp = _acpiThermal.SampleCpuTempC();
+                    if (acpiTemp.HasValue)
+                    {
+                        snap.CpuTempC = acpiTemp;
+                        snap.AcpiThermalActive = true;
+                    }
+                }
+
+                // 5. Native Disk temperature (IOCTL DeviceTemp + NVMe Health Log + MSFT_StorageReliabilityCounter + SMART WMI)
+                if (!snap.DiskTempC.HasValue)
+                {
+                    long nowTick = Stopwatch.GetTimestamp();
+                    if (_lastDiskTempTick == 0 || (nowTick - _lastDiskTempTick) / (double)Stopwatch.Frequency >= 10.0)
+                    {
+                        _cachedDiskTemp = _diskTemp.SamplePrimaryDiskTempC();
+                        _lastDiskTempTick = nowTick;
+                    }
+                    snap.DiskTempC = _cachedDiskTemp;
                 }
 
                 // Compose concise honest source summary
                 var sources = new List<string>();
                 if (snap.CpuFreqGhz.HasValue) sources.Add("CPU 频率");
+                if (snap.AcpiThermalActive) sources.Add("ACPI 热区");
                 if (snap.NvmlActive) sources.Add("NVML");
-                if (snap.DiskTempC.HasValue) sources.Add("SMART");
+                if (snap.DiskTempC.HasValue) sources.Add("SMART/NVMe");
+                if (snap.LibreHmActive) sources.Add("LibreHM");
                 if (snap.HwInfoActive) sources.Add("HWiNFO");
                 if (sources.Count == 0 && snap.GpuUsagePercent.HasValue) sources.Add("PDH");
                 snap.SourceSummary = sources.Count > 0 ? string.Join(" + ", sources.ToArray()) : "基础遥测";
@@ -528,17 +578,143 @@ namespace PcActivityMonitor
             private static extern bool FreeLibrary(IntPtr hModule);
         }
 
-        // ----------------------------------------------------------- Disk Temp Probe (Zero-Admin Best Effort)
+        // ----------------------------------------------------------- Native Windows ACPI Thermal Zone Probe (Zero-Admin + Admin)
+        private sealed class AcpiThermalProbe
+        {
+            private long _lastSampleTick;
+            private double? _cachedTempC;
+            private bool _cimUnavailable;
+
+            public double? SampleCpuTempC()
+            {
+                long now = Stopwatch.GetTimestamp();
+                if (_lastSampleTick != 0 && (now - _lastSampleTick) / (double)Stopwatch.Frequency < 2.0)
+                    return _cachedTempC;
+                _lastSampleTick = now;
+
+                double? result = null;
+                if (!_cimUnavailable)
+                {
+                    result = QueryPerfThermalZones();
+                }
+                if (!result.HasValue && CachedIsAdmin)
+                {
+                    result = QueryWmiAcpiThermalZones();
+                }
+
+                _cachedTempC = result;
+                return result;
+            }
+
+            private double? QueryPerfThermalZones()
+            {
+                try
+                {
+                    double? preferred = null;
+                    double? hottest = null;
+                    using (var searcher = new ManagementObjectSearcher(@"root\cimv2",
+                        "SELECT Name, Temperature, HighPrecisionTemperature FROM Win32_PerfFormattedData_Counters_ThermalZoneInformation"))
+                    using (ManagementObjectCollection results = searcher.Get())
+                    {
+                        foreach (ManagementObject obj in results)
+                        {
+                            try
+                            {
+                                string name = Convert.ToString(obj["Name"] ?? "").ToLowerInvariant();
+                                double? tempC = null;
+                                object hpObj = obj["HighPrecisionTemperature"];
+                                if (hpObj != null)
+                                {
+                                    double hp = Convert.ToDouble(hpObj);
+                                    if (hp > 2732.0 && hp < 3950.0) tempC = Math.Round((hp / 10.0) - 273.15, 1);
+                                }
+                                if (!tempC.HasValue)
+                                {
+                                    object tObj = obj["Temperature"];
+                                    if (tObj != null)
+                                    {
+                                        double tk = Convert.ToDouble(tObj);
+                                        if (tk > 273.0 && tk < 395.0) tempC = Math.Round(tk - 273.15, 1);
+                                    }
+                                }
+                                if (!tempC.HasValue || tempC.Value < 15.0 || tempC.Value > 118.0) continue;
+
+                                bool isCpuZone = name.Contains("cpu") || name.Contains("thrm") || name.Contains("tz0") ||
+                                                 name.Contains("pkg") || name.Contains("proc") || name.Contains("tzd");
+                                if (isCpuZone && (!preferred.HasValue || tempC.Value > preferred.Value))
+                                    preferred = tempC.Value;
+                                if (!hottest.HasValue || tempC.Value > hottest.Value)
+                                    hottest = tempC.Value;
+                            }
+                            finally
+                            {
+                                obj.Dispose();
+                            }
+                        }
+                    }
+                    return preferred.HasValue ? preferred : hottest;
+                }
+                catch (ManagementException)
+                {
+                    _cimUnavailable = true;
+                    return null;
+                }
+                catch (Exception)
+                {
+                    return null;
+                }
+            }
+
+            private static double? QueryWmiAcpiThermalZones()
+            {
+                try
+                {
+                    double? hottest = null;
+                    using (var searcher = new ManagementObjectSearcher(@"root\wmi", "SELECT CurrentTemperature FROM MSAcpi_ThermalZoneTemperature"))
+                    using (ManagementObjectCollection results = searcher.Get())
+                    {
+                        foreach (ManagementObject obj in results)
+                        {
+                            try
+                            {
+                                object raw = obj["CurrentTemperature"];
+                                if (raw == null) continue;
+                                double tenthsK = Convert.ToDouble(raw);
+                                double c = Math.Round((tenthsK / 10.0) - 273.15, 1);
+                                if (c >= 15.0 && c <= 118.0 && (!hottest.HasValue || c > hottest.Value))
+                                    hottest = c;
+                            }
+                            finally
+                            {
+                                obj.Dispose();
+                            }
+                        }
+                    }
+                    return hottest;
+                }
+                catch (Exception)
+                {
+                    return null;
+                }
+            }
+        }
+
+        // ----------------------------------------------------------- Disk Temp Probe (Multi-Protocol NVMe/SATA + WMI)
         private sealed class DiskTempProbe
         {
             private const uint IOCTL_STORAGE_QUERY_PROPERTY = 0x002D1400;
+            private const uint StorageDeviceProtocolSpecificProperty = 49;
             private const uint StorageDeviceTemperatureProperty = 54;
             private const uint PropertyStandardQuery = 0;
+            private const uint GENERIC_READ = 0x80000000;
+            private const uint GENERIC_WRITE = 0x40000000;
 
             public double? SamplePrimaryDiskTempC()
             {
                 double? hottest = null;
-                for (int driveIdx = 0; driveIdx < 4; driveIdx++)
+
+                // 1. Direct IOCTL probe across PhysicalDrive0..7 (DeviceTemp + NVMe Health Log)
+                for (int driveIdx = 0; driveIdx < 8; driveIdx++)
                 {
                     double? t = QueryDriveTemp(@"\\.\PhysicalDrive" + driveIdx);
                     if (t.HasValue && (!hottest.HasValue || t.Value > hottest.Value))
@@ -546,43 +722,191 @@ namespace PcActivityMonitor
                         hottest = t.Value;
                     }
                 }
-                return hottest;
+                if (hottest.HasValue) return hottest;
+
+                // 2. Windows Storage Management WMI (MSFT_StorageReliabilityCounter — NVMe + SATA when elevated)
+                hottest = QueryStorageReliabilityWmi();
+                if (hottest.HasValue) return hottest;
+
+                // 3. Classic ATA SMART WMI fallback (MSStorageDriver_ATAPISmartData — SATA SSD/HDD when elevated)
+                return QueryAtaSmartWmi();
             }
 
             private static double? QueryDriveTemp(string devicePath)
             {
+                // Prefer GENERIC_READ|GENERIC_WRITE when running elevated (required by most Win10/11 NVMe drivers),
+                // then fall back to access=0 for zero-admin metadata queries.
+                uint[] accessModes = CachedIsAdmin
+                    ? new uint[] { GENERIC_READ | GENERIC_WRITE, GENERIC_READ, 0u }
+                    : new uint[] { 0u };
+
+                for (int a = 0; a < accessModes.Length; a++)
+                {
+                    try
+                    {
+                        using (SafeFileHandle handle = CreateFileW(devicePath, accessModes[a], 3 /* FILE_SHARE_READ | FILE_SHARE_WRITE */,
+                            IntPtr.Zero, 3 /* OPEN_EXISTING */, 0, IntPtr.Zero))
+                        {
+                            if (handle.IsInvalid) continue;
+
+                            // 1A. StorageDeviceTemperatureProperty (54)
+                            double? stdTemp = QueryStandardTemperatureProperty(handle);
+                            if (stdTemp.HasValue) return stdTemp;
+
+                            // 1B. NVMe SMART / Health Information Log (Log Page 0x02) via StorageDeviceProtocolSpecificProperty (49)
+                            if (accessModes[a] != 0u)
+                            {
+                                double? nvmeTemp = QueryNvmeHealthLogTemp(handle);
+                                if (nvmeTemp.HasValue) return nvmeTemp;
+                            }
+                        }
+                    }
+                    catch (Exception) { }
+                }
+                return null;
+            }
+
+            private static double? QueryStandardTemperatureProperty(SafeFileHandle handle)
+            {
+                byte[] inBuf = new byte[12];
+                BitConverter.GetBytes(StorageDeviceTemperatureProperty).CopyTo(inBuf, 0);
+                BitConverter.GetBytes(PropertyStandardQuery).CopyTo(inBuf, 4);
+
+                byte[] outBuf = new byte[512];
+                uint returned;
+                if (!DeviceIoControl(handle, IOCTL_STORAGE_QUERY_PROPERTY, inBuf, (uint)inBuf.Length,
+                    outBuf, (uint)outBuf.Length, out returned, IntPtr.Zero))
+                {
+                    return null;
+                }
+
+                // STORAGE_TEMPERATURE_DATA_DESCRIPTOR:
+                // [12..13] InfoCount, [24..] STORAGE_TEMPERATURE_INFO[0]: [26..27] Temperature (signed short, Celsius)
+                if (returned < 32) return null;
+                ushort infoCount = BitConverter.ToUInt16(outBuf, 12);
+                if (infoCount == 0) return null;
+                short tempC = BitConverter.ToInt16(outBuf, 26);
+                if (tempC >= 5 && tempC <= 125) return (double)tempC;
+                return null;
+            }
+
+            private static double? QueryNvmeHealthLogTemp(SafeFileHandle handle)
+            {
+                // STORAGE_PROPERTY_QUERY (8 bytes) + STORAGE_PROTOCOL_SPECIFIC_DATA (40 bytes) + 512 bytes log page payload
+                const int headerSize = 8;
+                const int protoDataSize = 40;
+                const int logPageSize = 512;
+                byte[] buf = new byte[headerSize + protoDataSize + logPageSize];
+
+                // STORAGE_PROPERTY_QUERY: PropertyId = 49, QueryType = 0
+                BitConverter.GetBytes(StorageDeviceProtocolSpecificProperty).CopyTo(buf, 0);
+                BitConverter.GetBytes(PropertyStandardQuery).CopyTo(buf, 4);
+
+                // STORAGE_PROTOCOL_SPECIFIC_DATA at offset 8:
+                // [0] ProtocolType = 3 (Nvme), [4] DataType = 2 (NVMeDataTypeLogPage),
+                // [8] ProtocolDataRequestValue = 2 (Health Info Log), [12] SubValue = 0,
+                // [16] ProtocolDataOffset = 40, [20] ProtocolDataLength = 512
+                BitConverter.GetBytes(3u).CopyTo(buf, headerSize + 0);
+                BitConverter.GetBytes(2u).CopyTo(buf, headerSize + 4);
+                BitConverter.GetBytes(2u).CopyTo(buf, headerSize + 8);
+                BitConverter.GetBytes(0u).CopyTo(buf, headerSize + 12);
+                BitConverter.GetBytes((uint)protoDataSize).CopyTo(buf, headerSize + 16);
+                BitConverter.GetBytes((uint)logPageSize).CopyTo(buf, headerSize + 20);
+
+                uint returned;
+                if (!DeviceIoControl(handle, IOCTL_STORAGE_QUERY_PROPERTY, buf, (uint)buf.Length,
+                    buf, (uint)buf.Length, out returned, IntPtr.Zero))
+                {
+                    return null;
+                }
+
+                // Response: STORAGE_PROTOCOL_DATA_DESCRIPTOR (Version=0..3, Size=4..7, STORAGE_PROTOCOL_SPECIFIC_DATA at 8..47, payload at 8+offset)
+                if (returned < 64) return null;
+                int dataOff = (int)BitConverter.ToUInt32(buf, headerSize + 16);
+                int dataLen = (int)BitConverter.ToUInt32(buf, headerSize + 20);
+                int payloadStart = headerSize + dataOff;
+                if (dataLen < 4 || payloadStart < headerSize || payloadStart + 3 > buf.Length) return null;
+
+                // NVMe Health Info Log bytes [1..2] = Composite Temperature in Kelvin (uint16 LE)
+                ushort kelvin = BitConverter.ToUInt16(buf, payloadStart + 1);
+                if (kelvin >= 278 && kelvin <= 398)
+                    return Math.Round(kelvin - 273.15, 0);
+                return null;
+            }
+
+            private static double? QueryStorageReliabilityWmi()
+            {
                 try
                 {
-                    using (SafeFileHandle handle = CreateFileW(devicePath, 0, 3 /* FILE_SHARE_READ | FILE_SHARE_WRITE */,
-                        IntPtr.Zero, 3 /* OPEN_EXISTING */, 0, IntPtr.Zero))
+                    double? hottest = null;
+                    using (var searcher = new ManagementObjectSearcher(@"root\Microsoft\Windows\Storage",
+                        "SELECT Temperature FROM MSFT_StorageReliabilityCounter"))
+                    using (ManagementObjectCollection results = searcher.Get())
                     {
-                        if (handle.IsInvalid) return null;
-
-                        byte[] inBuf = new byte[12];
-                        BitConverter.GetBytes(StorageDeviceTemperatureProperty).CopyTo(inBuf, 0);
-                        BitConverter.GetBytes(PropertyStandardQuery).CopyTo(inBuf, 4);
-
-                        byte[] outBuf = new byte[512];
-                        uint returned;
-                        if (!DeviceIoControl(handle, IOCTL_STORAGE_QUERY_PROPERTY, inBuf, (uint)inBuf.Length,
-                            outBuf, (uint)outBuf.Length, out returned, IntPtr.Zero))
+                        foreach (ManagementObject obj in results)
                         {
-                            return null;
+                            try
+                            {
+                                object raw = obj["Temperature"];
+                                if (raw == null) continue;
+                                double t = Convert.ToDouble(raw);
+                                if (t >= 5.0 && t <= 125.0 && (!hottest.HasValue || t > hottest.Value))
+                                    hottest = Math.Round(t, 0);
+                            }
+                            finally
+                            {
+                                obj.Dispose();
+                            }
                         }
-
-                        // STORAGE_TEMPERATURE_DATA_DESCRIPTOR:
-                        // [0..3] Version, [4..7] Size, [8..9] CriticalTemp, [10..11] WarningTemp,
-                        // [12..13] InfoCount, [14..15] Reserved0, [16..23] Reserved1,
-                        // [24..] STORAGE_TEMPERATURE_INFO[0]: [24..25] Index, [26..27] Temperature (signed short, Celsius)
-                        if (returned < 32) return null;
-                        ushort infoCount = BitConverter.ToUInt16(outBuf, 12);
-                        if (infoCount == 0) return null;
-                        short tempC = BitConverter.ToInt16(outBuf, 26);
-                        if (tempC >= 5 && tempC <= 125) return (double)tempC;
                     }
+                    return hottest;
                 }
-                catch (Exception) { }
-                return null;
+                catch (Exception)
+                {
+                    return null;
+                }
+            }
+
+            private static double? QueryAtaSmartWmi()
+            {
+                try
+                {
+                    double? hottest = null;
+                    using (var searcher = new ManagementObjectSearcher(@"root\wmi",
+                        "SELECT VendorSpecific FROM MSStorageDriver_ATAPISmartData"))
+                    using (ManagementObjectCollection results = searcher.Get())
+                    {
+                        foreach (ManagementObject obj in results)
+                        {
+                            try
+                            {
+                                byte[] vs = obj["VendorSpecific"] as byte[];
+                                if (vs == null || vs.Length < 14) continue;
+                                // SMART attributes start at byte offset 2, 12 bytes per entry (max 30 entries)
+                                for (int off = 2; off + 11 < vs.Length; off += 12)
+                                {
+                                    byte attrId = vs[off];
+                                    if (attrId == 0) continue;
+                                    if (attrId == 194 || attrId == 190) // 0xC2 Temperature_Celsius / 0xBE Airflow
+                                    {
+                                        int rawC = vs[off + 5]; // low byte of raw value is current temperature in Celsius
+                                        if (rawC >= 5 && rawC <= 115 && (!hottest.HasValue || rawC > hottest.Value))
+                                            hottest = rawC;
+                                    }
+                                }
+                            }
+                            finally
+                            {
+                                obj.Dispose();
+                            }
+                        }
+                    }
+                    return hottest;
+                }
+                catch (Exception)
+                {
+                    return null;
+                }
             }
 
             [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
@@ -593,6 +917,119 @@ namespace PcActivityMonitor
             private static extern bool DeviceIoControl(SafeFileHandle device, uint ioControlCode,
                 byte[] inBuffer, uint inBufferSize, byte[] outBuffer, uint outBufferSize,
                 out uint bytesReturned, IntPtr overlapped);
+        }
+
+        // ----------------------------------------------------------- Optional Zero-Config LibreHardwareMonitor / OpenHardwareMonitor WMI Bridge
+        private sealed class LibreHmWmiProbe
+        {
+            private static readonly string[] Namespaces = new string[]
+            {
+                @"root\LibreHardwareMonitor",
+                @"root\OpenHardwareMonitor"
+            };
+
+            private string _activeNamespace;
+            private long _lastProbeTick;
+
+            public bool TryEnrich(HardwareSensorSnapshot snap)
+            {
+                long now = Stopwatch.GetTimestamp();
+                double minInterval = string.IsNullOrEmpty(_activeNamespace) ? 15.0 : 1.5;
+                if (_lastProbeTick != 0 && (now - _lastProbeTick) / (double)Stopwatch.Frequency < minInterval)
+                    return !string.IsNullOrEmpty(_activeNamespace);
+                _lastProbeTick = now;
+
+                if (!string.IsNullOrEmpty(_activeNamespace))
+                {
+                    if (QueryNamespace(_activeNamespace, snap)) return true;
+                    _activeNamespace = null;
+                }
+
+                for (int i = 0; i < Namespaces.Length; i++)
+                {
+                    if (QueryNamespace(Namespaces[i], snap))
+                    {
+                        _activeNamespace = Namespaces[i];
+                        return true;
+                    }
+                }
+                return false;
+            }
+
+            private static bool QueryNamespace(string ns, HardwareSensorSnapshot snap)
+            {
+                try
+                {
+                    bool matched = false;
+                    using (var searcher = new ManagementObjectSearcher(ns,
+                        "SELECT Name, SensorType, Identifier, Value FROM Sensor WHERE SensorType='Temperature' OR SensorType='Power' OR SensorType='Fan'"))
+                    using (ManagementObjectCollection results = searcher.Get())
+                    {
+                        foreach (ManagementObject obj in results)
+                        {
+                            try
+                            {
+                                string sType = Convert.ToString(obj["SensorType"] ?? "");
+                                string name = Convert.ToString(obj["Name"] ?? "").ToLowerInvariant();
+                                string ident = Convert.ToString(obj["Identifier"] ?? "").ToLowerInvariant();
+                                object valObj = obj["Value"];
+                                if (valObj == null) continue;
+                                double val = Convert.ToDouble(valObj);
+                                if (double.IsNaN(val) || double.IsInfinity(val)) continue;
+
+                                if (sType == "Temperature" && val >= 5.0 && val <= 135.0)
+                                {
+                                    if (!snap.CpuTempC.HasValue && (ident.Contains("cpu") || name.Contains("cpu")) &&
+                                        (name.Contains("package") || name.Contains("tctl") || name.Contains("tdie") ||
+                                         name.Contains("core max") || name.Contains("core average") || name == "cpu total"))
+                                    {
+                                        snap.CpuTempC = Math.Round(val, 1);
+                                        matched = true;
+                                    }
+                                    else if (ident.Contains("/nvme/") || ident.Contains("/hdd/") || ident.Contains("/ssd/") || ident.Contains("/storage/"))
+                                    {
+                                        if (!snap.DiskTempC.HasValue || val > snap.DiskTempC.Value)
+                                        {
+                                            snap.DiskTempC = Math.Round(val, 0);
+                                            matched = true;
+                                        }
+                                    }
+                                    else if (!snap.GpuTempC.HasValue && ident.Contains("gpu") && (name.Contains("gpu core") || name.Contains("gpu temperature")))
+                                    {
+                                        snap.GpuTempC = Math.Round(val, 1);
+                                        matched = true;
+                                    }
+                                }
+                                else if (sType == "Power" && val >= 0.0 && val < 1500.0)
+                                {
+                                    if (!snap.CpuPowerWatts.HasValue && ident.Contains("cpu") && (name.Contains("package") || name.Contains("ppt")))
+                                    {
+                                        snap.CpuPowerWatts = Math.Round(val, 1);
+                                        matched = true;
+                                    }
+                                }
+                                else if (sType == "Fan" && val > 0.0 && val < 15000.0)
+                                {
+                                    if (!snap.SystemFanRpm.HasValue)
+                                    {
+                                        snap.SystemFanRpm = (int)Math.Round(val);
+                                        matched = true;
+                                    }
+                                }
+                            }
+                            finally
+                            {
+                                obj.Dispose();
+                            }
+                        }
+                    }
+                    return matched;
+                }
+                catch (Exception)
+                {
+                    return false;
+                }
+            }
         }
 
         // ----------------------------------------------------------- Optional Zero-Driver HWiNFO Shared Memory Bridge
@@ -653,6 +1090,15 @@ namespace PcActivityMonitor
                                 {
                                     snap.GpuTempC = Math.Round(val, 1);
                                     matchedAny = true;
+                                }
+                                else if (label.Contains("drive temperature") || label.Contains("composite temperature") ||
+                                         label.Contains("drive airflow") || label.Contains("nvme") || label.Contains("ssd"))
+                                {
+                                    if (!snap.DiskTempC.HasValue || val > snap.DiskTempC.Value)
+                                    {
+                                        snap.DiskTempC = Math.Round(val, 0);
+                                        matchedAny = true;
+                                    }
                                 }
                             }
                             else if (rType == ReadingPower && val >= 0.0 && val < 1500.0)

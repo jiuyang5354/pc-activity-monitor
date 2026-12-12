@@ -607,23 +607,53 @@ namespace PcActivityMonitor
 
             var sb = new System.Text.StringBuilder();
             HardwareSensorSnapshot s = _latestSensors;
+            bool isAdmin = HardwareSensorSampler.IsRunningAsAdministrator();
+            sb.AppendLine("• 运行权限：" + (isAdmin ? "管理员模式（已解锁完整硬盘 NVMe/SMART 与 ACPI 传感器）" : "标准用户模式（硬盘 SMART 温度与部分主板 ACPI 需管理员权限）"));
             sb.AppendLine("• 当前生效源：" + (s != null && !string.IsNullOrEmpty(s.SourceSummary) ? s.SourceSummary : "等待首次采样"));
             sb.AppendLine("• CPU 实时频率：" + (s != null && s.CpuFreqGhz.HasValue ? (s.CpuFreqGhz.Value.ToString("0.00", CultureInfo.InvariantCulture) + " GHz") : "暂不可用"));
+            sb.AppendLine("• CPU 温度：" + (s != null && s.CpuTempC.HasValue ? (s.CpuTempC.Value.ToString("0.0", CultureInfo.InvariantCulture) + "°C" + (s.AcpiThermalActive ? " (ACPI 热区)" : (s.HwInfoActive ? " (HWiNFO)" : (s.LibreHmActive ? " (LibreHM)" : "")))) : "主板未开放 ACPI 热区（可桥接 HWiNFO / LibreHM）"));
             sb.AppendLine("• NVIDIA NVML：" + (s != null && s.NvmlActive ? ("已连接 (" + (s.GpuName ?? "NVIDIA GPU") + ")") : "未检测到 nvml.dll"));
-            sb.AppendLine("• 磁盘 SMART 温度：" + (s != null && s.DiskTempC.HasValue ? (s.DiskTempC.Value.ToString("0", CultureInfo.InvariantCulture) + "°C") : "当前权限或驱动未暴露"));
+            sb.AppendLine("• 磁盘 NVMe/SMART 温度：" + (s != null && s.DiskTempC.HasValue ? (s.DiskTempC.Value.ToString("0", CultureInfo.InvariantCulture) + "°C") : (isAdmin ? "当前控制器未暴露温度属性" : "需管理员权限读取 NVMe / SMART（可点下方按钮提权重启）")));
             sb.AppendLine("• 蓝牙外设电量：已启用 Windows 原生 PnP 电量读取（DEVPKEY_Bluetooth_Battery，零驱动）");
-            sb.AppendLine("• 温度防抖引擎：3 样本滑动平均滤波 + 可调回差（Hysteresis），杜绝阈值边界闪色");
-            sb.AppendLine("• HWiNFO 共享内存：" + (s != null && s.HwInfoActive ? "已连接（已自动补全 CPU 温度/功耗/主板风扇）" : "未检测到运行中的 HWiNFO 共享内存"));
+            sb.AppendLine("• HWiNFO / LibreHM 桥接：" + (s != null && (s.HwInfoActive || s.LibreHmActive) ? "已自动连接并补全传感器" : "未检测到运行中的 HWiNFO 共享内存或 LibreHardwareMonitor WMI"));
             sb.AppendLine();
-            sb.AppendLine("提示：若需额外读取 CPU 封装温度与主板 EC 风扇转速，只需在 HWiNFO 设置中勾选「Shared Memory Support」，Kora 会自动零驱动无感接管。");
+            sb.AppendLine("说明：为避免触发 Windows 安全中心/内核隔离误报，Kora 坚持不捆绑高危内核驱动（如 WinRing0）；若需读取全核心 CPU 封装温度或被权限拦截的硬盘 SMART，点击下方以管理员身份重启，或后台开启 HWiNFO（Shared Memory）/ LibreHardwareMonitor 即可自动接管。");
 
             page.Controls.Add(new Label
             {
                 Text = sb.ToString(),
-                Bounds = new Rectangle(x, y, w, Theme.S(340)),
+                Bounds = new Rectangle(x, y, w, Theme.S(276)),
                 Font = Theme.FontBody,
                 ForeColor = Theme.TextSecondary
             });
+
+            if (!isAdmin)
+            {
+                var adminBtn = new ActionButtonControl
+                {
+                    Text = "以管理员身份重启（解锁完整硬盘 / ACPI 温度）",
+                    Icon = IconKind.Cpu,
+                    Variant = ActionButtonControl.ButtonVariant.Subtle,
+                    Bounds = new Rectangle(x, y + Theme.S(284), Math.Min(w, Theme.S(340)), Theme.S(32))
+                };
+                adminBtn.Click += delegate
+                {
+                    try
+                    {
+                        var psi = new System.Diagnostics.ProcessStartInfo
+                        {
+                            FileName = Application.ExecutablePath,
+                            Arguments = "--elevated-restart",
+                            UseShellExecute = true,
+                            Verb = "runas"
+                        };
+                        System.Diagnostics.Process.Start(psi);
+                        Environment.Exit(0);
+                    }
+                    catch (Exception) { }
+                };
+                page.Controls.Add(adminBtn);
+            }
         }
 
         private void SetupMetricCombo(ComboBox box, int x, int y, int width)

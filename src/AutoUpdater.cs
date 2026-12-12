@@ -178,14 +178,15 @@ namespace PcActivityMonitor
             {
                 TagName = "v" + Program.AppVersion,
                 Version = Program.AppVersion,
-                Title = "Kora v" + Program.AppVersion + " — 修复 Windows 10 (.NET 4.8.0) 启动闪退（UIAutomationProvider 兼容热修）",
+                Title = "Kora v" + Program.AppVersion + " — 修复 N 卡录屏拦截、硬件页 GDI+ 闪退与 CPU/硬盘温度多协议采集",
                 HtmlUrl = ReleasesPageUrl,
                 PublishedAtUtc = DateTime.UtcNow,
                 IsLocalFallback = true,
                 Body =
-                    "## 本次核心更新（v3.3.1 热修）\n" +
-                    "- **修复 Windows 10 22H2 (Build 19045 / .NET 4.8.0) 启动时 `TypeLoadException` 闪退**：此前在 Windows 11 (.NET 4.8.1) 环境下直接引用运行时 GAC 编译导致 `IRawElementProviderSimple` 与 `ProviderOptions` 元数据绑定到 `UIAutomationTypes`，在未升级 .NET 4.8.1 的 Win10 上启动即报错；现 `build.ps1` 改用 `.NET Framework 4.8` 标准引用程序集（`/nostdlib+ /noconfig`）构建，完整兼容 Windows 10 (.NET 4.5–4.8.0) 与 Windows 11 (.NET 4.8.1)，并新增 PE/CLI 元数据自动回归检测 `Test-Win10CompatMetadata.ps1`。\n" +
-                    "- **完整保留 v3.3.0 全部升级**：暖曜石 × 酸橙绿设计体系、任务栏 `^` 左侧常显快捷图标、1:1 重制托盘实时监测面板与重构高精度莫比乌斯品牌图标。"
+                    "## 本次核心更新（v3.3.2 · 集中修复 Issues #1 / #2 / #3）\n" +
+                    "- **修复开启桌面监控后阻止 NVIDIA 录屏（Issue #3）**：新增录屏兼容模式（`CaptureCompatMode`，默认自动检测 `NVIDIA Share` / `NVIDIA Overlay` / `nvsphelper64`，也可在桌面监控菜单中一键手动切换），开启后自动撤除 `WDA_EXCLUDEFROMCAPTURE` 并平滑切换至无反捕获毛玻璃渲染，彻底避免触发 N 卡 ShadowPlay 受保护内容禁录机制。\n" +
+                    "- **修复 Windows 11 26H2「硬件与电源」页面重绘 `0xC0000005` 闪退（Issue #1）**：重构 `LatticeChrome` 的 `PaintCardSurface`、`DrawSurfaceSpotlightClipped` 与 `DrawBorderSpotlight`，以 `ColorBlend` + `TextureBrush(WrapMode.Clamp)` 直接填充替代 `g.SetClip(GraphicsPath)` / `g.Save()`，彻底消除 Win11 26H2 `gdiplus.dll!GdipGetClip` 内存访问冲突。\n" +
+                    "- **全面升级 CPU 与硬盘温度传感器采集（Issue #2）**：新增零管理员原生 Windows 热区采样（`Win32_PerfFormattedData_Counters_ThermalZoneInformation`）+ 提权后 `MSAcpi_ThermalZoneTemperature`、NVMe Health Log（Log Page `0x02`）、`MSFT_StorageReliabilityCounter`、`MSStorageDriver_ATAPISmartData`（SMART `0xC2/0xBE`）、`LibreHardwareMonitor / OpenHardwareMonitor` WMI 与 HWiNFO 磁盘温度全自动桥接；并在「传感器源」页提供一键管理员提权重启入口。"
             };
         }
 

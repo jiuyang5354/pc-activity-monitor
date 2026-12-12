@@ -6,7 +6,7 @@
 
 ### 方式一：免编译即开（推荐）
 
-前往 [GitHub Releases](https://github.com/jiuyang5354/pc-activity-monitor/releases) 下载最新 `Kora-v3.3.1-win-x64.zip`，解压后双击 `Kora.exe` 即可运行：
+前往 [GitHub Releases](https://github.com/jiuyang5354/pc-activity-monitor/releases) 下载最新 `Kora-v3.3.2-win-x64.zip`，解压后双击 `Kora.exe` 即可运行：
 
 - 保持 `Kora.exe`、`KoraLiquidGlassNative.dll` 与 `Shaders.hlsl` 位于同一目录，即可启用原生 GPU 实时桌面折射与液态融合动效；
 - 若仅单独拷贝 `Kora.exe` 运行，程序会自动无缝回退至内置 CPU 渲染层，所有监控功能均可正常使用。

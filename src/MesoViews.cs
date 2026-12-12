@@ -972,7 +972,9 @@ namespace PcActivityMonitor
 
         private void DrawCardMotion(Graphics g, Rectangle clip, Rectangle doc)
         {
+            if (g == null || doc.Width < 4 || doc.Height < 4) return;
             Rectangle card = ShiftToClient(doc);
+            if (card.Width < 4 || card.Height < 4) return;
             if (!clip.IntersectsWith(Rectangle.Inflate(card, Theme.S(4), Theme.S(4)))) return;
             LatticeChrome.DrawCardLight(g, card, _spotlight, Theme.Accent, true, 4);
             int y = card.Y + Theme.S(42);
@@ -2949,7 +2951,7 @@ namespace PcActivityMonitor
 
         private void SyncNativeBackdrop(bool highContrast)
         {
-            if (highContrast)
+            if (highContrast || CaptureCompatDetector.ShouldAvoidCaptureExclusion(_displayConfig))
             {
                 ReleaseNativeBackdrop();
                 return;

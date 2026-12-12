@@ -25,7 +25,7 @@ namespace PcActivityMonitor
 
     internal static class Program
     {
-        public const string AppVersion = "3.3.1";
+        public const string AppVersion = "3.3.2";
         private const string SingleInstanceMutexName = "Local\\KoraActivityMonitorSingleInstance";
         internal static readonly int WakeExistingMessage = RegisterWindowMessageSafe("KoraActivityMonitor_WakeExisting");
         private static int _crashDialogShown;
@@ -146,6 +146,7 @@ namespace PcActivityMonitor
             bool disableTray = false;
             bool startInBackground = false;
             bool justUpdated = false;
+            bool elevatedRestart = false;
             bool showHelp = false;
             bool showVersion = false;
             bool exportRequested = false;
@@ -177,6 +178,10 @@ namespace PcActivityMonitor
                     else if (arg == "--updated")
                     {
                         justUpdated = true;
+                    }
+                    else if (arg == "--elevated-restart")
+                    {
+                        elevatedRestart = true;
                     }
                     else if (arg == "--export-json")
                     {
@@ -286,6 +291,20 @@ namespace PcActivityMonitor
                 {
                     createdNew = true;
                     instanceMutex = null;
+                }
+
+                if (!createdNew && elevatedRestart && instanceMutex != null)
+                {
+                    // Give the previous non-elevated instance up to 3.5s to exit and release the mutex
+                    try
+                    {
+                        createdNew = instanceMutex.WaitOne(3500, false);
+                    }
+                    catch (AbandonedMutexException)
+                    {
+                        createdNew = true;
+                    }
+                    catch (Exception) { }
                 }
 
                 if (!createdNew)

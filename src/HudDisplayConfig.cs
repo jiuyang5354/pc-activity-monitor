@@ -37,6 +37,84 @@ namespace PcActivityMonitor
         MegabitsPerSec = 2
     }
 
+    internal enum CaptureCompatMode
+    {
+        Auto = 0,
+        AlwaysCompatible = 1,
+        ForceDx11Refraction = 2
+    }
+
+    /// <summary>
+    /// Detects NVIDIA ShadowPlay / NVIDIA App Overlay so Kora automatically avoids
+    /// WDA_EXCLUDEFROMCAPTURE (which causes NVIDIA recording to treat the desktop as
+    /// DRM-protected content and block ShadowPlay / Instant Replay recording).
+    /// </summary>
+    internal static class CaptureCompatDetector
+    {
+        private static readonly string[] RecorderProcessNames = new string[]
+        {
+            "NVIDIA Share",
+            "NVIDIA Overlay",
+            "nvsphelper64"
+        };
+
+        private static readonly object CacheLock = new object();
+        private static long _lastCheckTick;
+        private static bool _cachedDetected;
+
+        public static bool IsShadowPlayOverlayRunning()
+        {
+            return IsShadowPlayOverlayRunning(false);
+        }
+
+        public static bool IsShadowPlayOverlayRunning(bool forceRefresh)
+        {
+            long now = System.Diagnostics.Stopwatch.GetTimestamp();
+            lock (CacheLock)
+            {
+                if (!forceRefresh && _lastCheckTick != 0 &&
+                    (now - _lastCheckTick) / (double)System.Diagnostics.Stopwatch.Frequency < 3.0)
+                {
+                    return _cachedDetected;
+                }
+            }
+
+            bool found = false;
+            for (int i = 0; i < RecorderProcessNames.Length; i++)
+            {
+                try
+                {
+                    System.Diagnostics.Process[] procs = System.Diagnostics.Process.GetProcessesByName(RecorderProcessNames[i]);
+                    if (procs != null)
+                    {
+                        bool any = procs.Length > 0;
+                        for (int k = 0; k < procs.Length; k++)
+                        {
+                            try { procs[k].Dispose(); } catch (Exception) { }
+                        }
+                        if (any) { found = true; break; }
+                    }
+                }
+                catch (Exception) { }
+            }
+
+            lock (CacheLock)
+            {
+                _lastCheckTick = now;
+                _cachedDetected = found;
+            }
+            return found;
+        }
+
+        public static bool ShouldAvoidCaptureExclusion(HudDisplayConfig cfg)
+        {
+            CaptureCompatMode mode = cfg != null ? cfg.CaptureCompat : CaptureCompatMode.Auto;
+            if (mode == CaptureCompatMode.AlwaysCompatible) return true;
+            if (mode == CaptureCompatMode.ForceDx11Refraction) return false;
+            return IsShadowPlayOverlayRunning();
+        }
+    }
+
     internal sealed class HudDisplayConfig
     {
         public DesktopWidgetMode Mode = DesktopWidgetMode.Off;
@@ -92,6 +170,7 @@ namespace PcActivityMonitor
         public int WidgetOpacityPercent = 96; // 60..100
         public int FontScalePercent = 100;    // 85..125
         public NetRateUnitMode NetUnitMode = NetRateUnitMode.Auto;
+        public CaptureCompatMode CaptureCompat = CaptureCompatMode.Auto;
         public Dictionary<MonitorMetricId, string> CustomShortLabels = new Dictionary<MonitorMetricId, string>();
 
         public bool WantsTopNotch
@@ -155,6 +234,7 @@ namespace PcActivityMonitor
                 WidgetOpacityPercent = WidgetOpacityPercent,
                 FontScalePercent = FontScalePercent,
                 NetUnitMode = NetUnitMode,
+                CaptureCompat = CaptureCompat,
                 CustomShortLabels = new Dictionary<MonitorMetricId, string>(CustomShortLabels)
             };
             copy.Normalize();
@@ -364,6 +444,7 @@ namespace PcActivityMonitor
                     else if (key == "WidgetOpacityPercent" && int.TryParse(val, NumberStyles.Integer, CultureInfo.InvariantCulture, out iVal)) cfg.WidgetOpacityPercent = iVal;
                     else if (key == "FontScalePercent" && int.TryParse(val, NumberStyles.Integer, CultureInfo.InvariantCulture, out iVal)) cfg.FontScalePercent = iVal;
                     else if (key == "NetUnitMode") cfg.NetUnitMode = ParseEnum(val, cfg.NetUnitMode);
+                    else if (key == "CaptureCompat") cfg.CaptureCompat = ParseEnum(val, cfg.CaptureCompat);
                     else if (key.StartsWith("Label.", StringComparison.Ordinal))
                     {
                         MonitorMetricId lblId;
@@ -434,6 +515,7 @@ namespace PcActivityMonitor
                 sb.AppendLine("WidgetOpacityPercent=" + WidgetOpacityPercent.ToString(CultureInfo.InvariantCulture));
                 sb.AppendLine("FontScalePercent=" + FontScalePercent.ToString(CultureInfo.InvariantCulture));
                 sb.AppendLine("NetUnitMode=" + NetUnitMode.ToString());
+                sb.AppendLine("CaptureCompat=" + CaptureCompat.ToString());
                 foreach (KeyValuePair<MonitorMetricId, string> kv in CustomShortLabels)
                 {
                     if (!string.IsNullOrEmpty(kv.Value))

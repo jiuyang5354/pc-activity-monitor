@@ -486,21 +486,24 @@ namespace PcActivityMonitor
 
         private static void PaintCardSurface(Graphics g, Rectangle bounds, float radius, Color fill, Color sheen)
         {
+            if (g == null || bounds.Width < 2 || bounds.Height < 2) return;
             var rect = new RectangleF(bounds.X, bounds.Y, bounds.Width - 1, bounds.Height - 1);
             using (GraphicsPath path = Theme.CreateRoundedRect(rect, radius))
             using (var brush = new SolidBrush(fill))
             {
                 g.FillPath(brush, path);
                 float height = Math.Min(rect.Height * .42f, Theme.Sf(68f));
-                if (sheen.A == 0 || height <= 4f) return;
-                GraphicsState state = g.Save();
-                try
+                if (sheen.A == 0 || height <= 4f || rect.Height <= 4f) return;
+                // FillPath with a ColorBlend avoids g.SetClip(GraphicsPath) / GpRegion churn on Win11 26H2 gdiplus.dll
+                float stop = Math.Max(0.05f, Math.Min(0.95f, height / rect.Height));
+                using (var gradient = new LinearGradientBrush(rect, sheen, Color.FromArgb(0, Color.White), LinearGradientMode.Vertical))
                 {
-                    g.SetClip(path, CombineMode.Intersect);
-                    using (var gradient = new LinearGradientBrush(rect.Location, new PointF(rect.X, rect.Y + height), sheen, Color.FromArgb(0, Color.White)))
-                        g.FillRectangle(gradient, rect.X, rect.Y, rect.Width, height);
+                    var cb = new ColorBlend(3);
+                    cb.Colors = new Color[] { sheen, Color.FromArgb(0, Color.White), Color.FromArgb(0, Color.White) };
+                    cb.Positions = new float[] { 0f, stop, 1f };
+                    gradient.InterpolationColors = cb;
+                    g.FillPath(gradient, path);
                 }
-                finally { g.Restore(state); }
             }
         }
 
@@ -508,6 +511,7 @@ namespace PcActivityMonitor
         {
             public Color Color;
             public int Alpha;
+            public int Diameter;
             public Bitmap Image;
         }
 
@@ -515,17 +519,21 @@ namespace PcActivityMonitor
         private static Bitmap GetSpotTexture(Color color, int strength, int diameter)
         {
             foreach (var cached in SpotTextures)
-                if (cached.Image.Width == diameter && cached.Color == color && cached.Alpha == strength) return cached.Image;
-            if (SpotTextures.Count >= 8)
+                if (cached.Diameter == diameter && cached.Color == color && cached.Alpha == strength) return cached.Image;
+            if (SpotTextures.Count >= 24)
             {
                 SpotTextures[0].Image.Dispose();
                 SpotTextures.RemoveAt(0);
             }
-            var image = new Bitmap(diameter, diameter, System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
-            var rect = new RectangleF(0, 0, diameter, diameter);
+            // Add a 1px transparent margin around the circle so WrapMode.Clamp stays 100% transparent outside radius
+            int texSize = diameter + 2;
+            var image = new Bitmap(texSize, texSize, System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
+            var rect = new RectangleF(1f, 1f, diameter, diameter);
             using (Graphics sg = Graphics.FromImage(image))
             using (var path = new GraphicsPath())
             {
+                sg.Clear(Color.Transparent);
+                sg.SmoothingMode = SmoothingMode.AntiAlias;
                 path.AddEllipse(rect);
                 using (var brush = new PathGradientBrush(path))
                 {
@@ -534,7 +542,7 @@ namespace PcActivityMonitor
                     sg.FillEllipse(brush, rect);
                 }
             }
-            SpotTextures.Add(new SpotTexture { Color = color, Alpha = strength, Image = image });
+            SpotTextures.Add(new SpotTexture { Color = color, Alpha = strength, Diameter = diameter, Image = image });
             return image;
         }
 
@@ -623,64 +631,54 @@ namespace PcActivityMonitor
         public static void DrawSurfaceSpotlightClipped(Graphics g, GraphicsPath clipPath, float cx, float cy,
             float radius, Color color, float alpha)
         {
-            if (alpha <= 0.01f || radius < 8f) return;
+            if (g == null || clipPath == null || clipPath.PointCount < 2) return;
+            if (alpha <= 0.01f || radius < 8f || float.IsNaN(cx) || float.IsNaN(cy) || float.IsInfinity(cx) || float.IsInfinity(cy)) return;
             RectangleF card = clipPath.GetBounds();
-            int diameter = Math.Max(2, (int)Math.Round(radius * 2));
+            if (card.Width < 2f || card.Height < 2f) return;
+            int diameter = Math.Max(2, (int)Math.Round(radius * 2f));
             var rect = new Rectangle((int)Math.Round(cx - radius), (int)Math.Round(cy - radius), diameter, diameter);
-            if (!g.IsVisible(rect) || !card.IntersectsWith(rect)) return;
-            var tile = GetSpotTexture(color, Theme.IsDark ? 38 : 22, diameter);
-            GraphicsState state = g.Save();
-            try
+            if (!card.IntersectsWith(rect)) return;
+
+            // Quantize alpha into ~16 buckets and fill clipPath directly with a clamped TextureBrush.
+            // This eliminates g.SetClip(GraphicsPath) + g.Save()/g.Restore() which triggered a native
+            // GdipGetClip AccessViolationException (0xC0000005) on Windows 11 26H2 gdiplus.dll (Issue #1).
+            float clampedAlpha = Math.Max(0f, Math.Min(1f, alpha));
+            int baseStrength = Theme.IsDark ? 38 : 22;
+            int rawStrength = (int)Math.Round(baseStrength * clampedAlpha);
+            int quantizedStrength = Math.Max(2, ((rawStrength + 1) / 2) * 2);
+            Bitmap tile = GetSpotTexture(color, quantizedStrength, diameter);
+            using (var tb = new TextureBrush(tile, WrapMode.Clamp))
             {
-                // Skip region construction when the spot is inside the rounded corners.
-                float corner = Theme.Sf(16f);
-                bool nearCorner = (rect.Left < card.Left + corner || rect.Right > card.Right - corner)
-                    && (rect.Top < card.Top + corner || rect.Bottom > card.Bottom - corner);
-                if (nearCorner) g.SetClip(clipPath, CombineMode.Intersect);
-                else if (!card.Contains(rect)) g.SetClip(card, CombineMode.Intersect);
-                if (alpha >= .995f) g.DrawImageUnscaled(tile, rect.Location);
-                else
-                {
-                    using (var attr = new System.Drawing.Imaging.ImageAttributes())
-                    {
-                        var matrix = new System.Drawing.Imaging.ColorMatrix();
-                        matrix.Matrix33 = Math.Max(0f, Math.Min(1f, alpha));
-                        attr.SetColorMatrix(matrix);
-                        g.DrawImage(tile, rect, 0, 0, diameter, diameter, GraphicsUnit.Pixel, attr);
-                    }
-                }
+                tb.TranslateTransform(rect.X - 1f, rect.Y - 1f);
+                g.FillPath(tb, clipPath);
             }
-            finally { g.Restore(state); }
         }
 
         public static void DrawBorderSpotlight(Graphics g, GraphicsPath borderPath, float cx, float cy,
             float radius, Color color, float alpha)
         {
-            if (alpha <= 0.01f || radius < 8f) return;
+            if (g == null || borderPath == null || borderPath.PointCount < 2) return;
+            if (alpha <= 0.01f || radius < 8f || float.IsNaN(cx) || float.IsNaN(cy) || float.IsInfinity(cx) || float.IsInfinity(cy)) return;
             var rect = new RectangleF(cx - radius, cy - radius, radius * 2f, radius * 2f);
             RectangleF bounds = borderPath.GetBounds();
-            if (!g.IsVisible(rect) || !bounds.IntersectsWith(rect)) return;
+            if (bounds.Width < 2f || bounds.Height < 2f || !bounds.IntersectsWith(rect)) return;
             bounds.Inflate(-Theme.Sf(12f), -Theme.Sf(12f));
-            if (bounds.Contains(rect)) return;
-            // Border contains only a one-pixel stroke; restrict the GDI+ brush to
-            // the visible stretch so a full card-sized gradient is never rasterized.
-            GraphicsState state = g.Save();
-            try
+            if (bounds.Width > 0f && bounds.Height > 0f && bounds.Contains(rect)) return;
+
+            // PathGradientBrush already fades to alpha=0 outside 'rect', so drawing directly avoids
+            // g.Save()/g.SetClip()/g.Restore() and never invokes GdipGetClip on OnPaint Graphics (Issue #1).
+            using (var path = new GraphicsPath())
             {
-                g.SetClip(rect, CombineMode.Intersect);
-                using (var path = new GraphicsPath())
+                path.AddEllipse(rect);
+                using (var gradient = new PathGradientBrush(path))
                 {
-                    path.AddEllipse(rect);
-                    using (var gradient = new PathGradientBrush(path))
-                    {
-                        Color core = Theme.IsDark ? Theme.AccentBright : color;
-                        gradient.CenterColor = Color.FromArgb(Math.Min(255, (int)Math.Round((Theme.IsDark ? 210f : 165f) * alpha)), core);
-                        gradient.SurroundColors = new Color[] { Color.FromArgb(0, color) };
-                        using (var pen = new Pen(gradient, Theme.Sf(1.45f))) g.DrawPath(pen, borderPath);
-                    }
+                    Color core = Theme.IsDark ? Theme.AccentBright : color;
+                    gradient.CenterColor = Color.FromArgb(Math.Min(255, (int)Math.Round((Theme.IsDark ? 210f : 165f) * Math.Max(0f, Math.Min(1f, alpha)))), core);
+                    gradient.SurroundColors = new Color[] { Color.FromArgb(0, color) };
+                    using (var pen = new Pen(gradient, Theme.Sf(1.45f)))
+                        g.DrawPath(pen, borderPath);
                 }
             }
-            finally { g.Restore(state); }
         }
 
         public static void DrawCornerCrosshairs(Graphics g, RectangleF rect, float armLen, Color color, float glowStrength)
