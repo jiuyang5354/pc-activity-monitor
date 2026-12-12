@@ -2,6 +2,15 @@
 
 本文件记录本项目所有值得关注的改动，格式遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)。
 
+## [3.3.1] - 2026-12-12
+
+### 修复
+
+- **修复 Windows 10 (19045 / .NET Framework 4.8.0) 启动闪退（`System.TypeLoadException: UIAutomationTypes / IRawElementProviderSimple`）**：
+  - 根因：Windows 11 (.NET Framework 4.8.1) 将 `IRawElementProviderSimple` 与 `ProviderOptions` 从 `UIAutomationProvider.dll` 迁移至 `UIAutomationTypes.dll`（在旧程序集留 `TypeForwardedTo`），直接针对本机 4.8.1 运行时编译会导致生成的 PE TypeRef 指向 `UIAutomationTypes`，在 Windows 10 默认 .NET 4.8.0 环境下初始化 `MesoSidebar` 时直接抛 `TypeLoadException`；
+  - 修复：`build.ps1` 升级为优先采用 `.NET Framework v4.8`（及更低 4.x）标准 Reference Assemblies 配合 `/nostdlib+ /noconfig` 编译，将全部 `System.Windows.Automation.Provider.*` 绑定锁定在 `UIAutomationProvider`，同时兼容 Windows 10（.NET 4.5–4.8.0）与 Windows 11（.NET 4.8.1）；
+  - 回归防护：新增 `tests/Test-Win10CompatMetadata.ps1`，直接解析编译产物 `build\Kora.exe` 的 ECMA-335 PE/CLI TypeRef 元数据表并强制校验 `UIAutomationProvider` 归属，杜绝复发。
+
 ## [3.3.0] - 2026-12-10
 
 ### 新增与视觉升级

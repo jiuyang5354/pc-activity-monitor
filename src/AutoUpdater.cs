@@ -178,15 +178,14 @@ namespace PcActivityMonitor
             {
                 TagName = "v" + Program.AppVersion,
                 Version = Program.AppVersion,
-                Title = "Kora v" + Program.AppVersion + " — 暖曜石 × 酸橙绿设计重构、任务栏常显快捷图标与重构莫比乌斯图标",
+                Title = "Kora v" + Program.AppVersion + " — 修复 Windows 10 (.NET 4.8.0) 启动闪退（UIAutomationProvider 兼容热修）",
                 HtmlUrl = ReleasesPageUrl,
                 PublishedAtUtc = DateTime.UtcNow,
                 IsLocalFallback = true,
                 Body =
-                    "## 本次核心更新（v3.3.0）\n" +
-                    "- **Kora v2.4 设计系统全量融合（Warm Charcoal / Warm Stone × Acid Lime × Signal Orange）**：主窗口 Bento 卡片、高对比胶囊侧边栏、10×4 内存点阵、49 天酸橙绿热力图、液态玻璃悬浮岛、右键菜单与全出血信号橙严重预警卡全端视觉统一。\n" +
-                    "- **1:1 重制托盘实时监测面板 + 任务栏 `^` 左侧常显快捷图标**：替代原任务栏多列文字条，在 Windows 10/11 任务栏 `^` 左侧常显 Kora 快捷图标（不被系统隐藏，且独立于悬浮岛鼠标穿透随时可点击）；左键正上方弹出 2×2 Bento 监测卡（含 Critical 全卡信号橙高亮与折线）、Top 3 进程占用与 4 枚底部圆角大按钮（暂停 / 唤醒 / Ctrl+Alt+L / 主窗口），严重预警时右上角自动亮起信号橙提示点。\n" +
-                    "- **重构高精度莫比乌斯品牌图标（7 档无损多分辨率 ICO）**：采用 1024px 数学解析 SDF 超采样构建连续曲率暖曜石底座、立体陶瓷象牙莫比乌斯环与酸橙绿光学核心，并针对 16px/24px 任务栏小尺寸做光学调优，统一应用于主图标、任务栏快捷图标、侧边栏与托盘监测面板。"
+                    "## 本次核心更新（v3.3.1 热修）\n" +
+                    "- **修复 Windows 10 22H2 (Build 19045 / .NET 4.8.0) 启动时 `TypeLoadException` 闪退**：此前在 Windows 11 (.NET 4.8.1) 环境下直接引用运行时 GAC 编译导致 `IRawElementProviderSimple` 与 `ProviderOptions` 元数据绑定到 `UIAutomationTypes`，在未升级 .NET 4.8.1 的 Win10 上启动即报错；现 `build.ps1` 改用 `.NET Framework 4.8` 标准引用程序集（`/nostdlib+ /noconfig`）构建，完整兼容 Windows 10 (.NET 4.5–4.8.0) 与 Windows 11 (.NET 4.8.1)，并新增 PE/CLI 元数据自动回归检测 `Test-Win10CompatMetadata.ps1`。\n" +
+                    "- **完整保留 v3.3.0 全部升级**：暖曜石 × 酸橙绿设计体系、任务栏 `^` 左侧常显快捷图标、1:1 重制托盘实时监测面板与重构高精度莫比乌斯品牌图标。"
             };
         }
 
