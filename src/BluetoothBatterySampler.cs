@@ -118,7 +118,6 @@ namespace PcActivityMonitor
             public int BestNameScore;
             public string InstanceId;
             public bool IsBle;
-            public bool HasExplicitConnectionFlag;
             public bool AnyConnected;
             public int? BatteryPercent;
             public bool IsCharging;
@@ -181,14 +180,17 @@ namespace PcActivityMonitor
                             }
 
                             if (isBthLe) bucket.IsBle = true;
-                            if (connFlag.HasValue)
+                            if (connFlag.HasValue && connFlag.Value)
                             {
-                                bucket.HasExplicitConnectionFlag = true;
-                                if (connFlag.Value) bucket.AnyConnected = true;
+                                bucket.AnyConnected = true;
                             }
                             if (bat.HasValue)
                             {
                                 bucket.BatteryPercent = bat.Value;
+                                // On Windows 10/11, present BTHENUM/BTHLE service nodes often leave
+                                // DEVPKEY_Device_IsConnected=false even while actively connected and
+                                // reporting live DEVPKEY_Bluetooth_Battery.
+                                bucket.AnyConnected = true;
                             }
                             if (charging) bucket.IsCharging = true;
 
@@ -207,8 +209,7 @@ namespace PcActivityMonitor
 
                 foreach (MergedBucket b in buckets.Values)
                 {
-                    bool isConnected = b.AnyConnected || (!b.HasExplicitConnectionFlag && b.BatteryPercent.HasValue);
-                    if (!isConnected) continue;
+                    if (!b.AnyConnected) continue;
                     string cleanName = CleanPeripheralName(b.BestName);
                     if (string.IsNullOrEmpty(cleanName) || IsGenericServiceNoise(cleanName)) continue;
 
