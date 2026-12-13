@@ -22,9 +22,7 @@ namespace PcActivityMonitor
     {
         private const int DWMWA_USE_IMMERSIVE_DARK_MODE = 20;
         private const int DWMWA_WINDOW_CORNER_PREFERENCE = 33;
-        private const int DWMWA_BORDER_COLOR = 34;
         private const int DWMWCP_DONOTROUND = 1;
-        private const int DWMWCP_ROUND = 2;
 
         private sealed class TopProcessRow
         {
@@ -59,6 +57,10 @@ namespace PcActivityMonitor
         private DateTime _lastDeactivatedUtc = DateTime.MinValue;
         private readonly ToolTip _tip = new ToolTip { InitialDelay = 250, ReshowDelay = 120, AutoPopDelay = 5000 };
         private string _lastTip = "";
+        private Font _numFontLg;
+        private Font _numFontSm;
+        private Font _unitFont;
+        private float _cachedFontDpi;
 
         public event EventHandler OpenMainRequested;
         public event EventHandler TogglePauseRequested;
@@ -634,7 +636,8 @@ namespace PcActivityMonitor
                     BluetoothPeripheralInfo bt = _btBatteries[i];
                     int pct = bt.BatteryPercent ?? 0;
                     Color batCol = pct <= 20 ? Theme.Signal : Theme.LimeInk;
-                    string shortName = bt.Name.Length > 10 ? bt.Name.Substring(0, 10) : bt.Name;
+                    string btName = bt.Name ?? "";
+                    string shortName = btName.Length > 10 ? btName.Substring(0, 10) : btName;
                     string txt = shortName + " " + (bt.IsCharging ? "⚡" : "") + pct + "%";
                     TextRenderer.DrawText(g, txt, Theme.FontMicro,
                         new Rectangle((int)stripRect.X + Theme.S(8) + i * slotW, (int)stripRect.Y, slotW, (int)stripRect.Height),
@@ -689,21 +692,23 @@ namespace PcActivityMonitor
                 {
                     g.FillPath(bg, cardPath);
                 }
-
-                // Clip area sparkline cleanly to the rounded Bento tile interior (flush to bottom edge!)
-                GraphicsState st = g.Save();
-                try
-                {
-                    g.SetClip(cardPath, CombineMode.Intersect);
-                    int sparkH = (int)Math.Round(rect.Height * 0.42);
-                    var sparkRect = new RectangleF(rect.X, rect.Bottom - sparkH, rect.Width, sparkH);
-                    DrawFullBleedSparkline(g, sparkRect, history, sparkInk, isCrit, fixedMax);
-                }
-                finally
-                {
-                    g.Restore(st);
-                }
             }
+
+            // Draw bottom area sparkline using rectangular clip (avoids Win11 26H2 GraphicsPath SetClip crash)
+            // and mask the two bottom rounded corners cleanly with the flyout card backdrop.
+            int sparkH = (int)Math.Round(rect.Height * 0.42);
+            var sparkRect = new RectangleF(rect.X, rect.Bottom - sparkH, rect.Width, sparkH);
+            GraphicsState st = g.Save();
+            try
+            {
+                g.SetClip(rect);
+                DrawFullBleedSparkline(g, sparkRect, history, sparkInk, isCrit, fixedMax);
+            }
+            finally
+            {
+                g.Restore(st);
+            }
+            MaskBottomRoundedCorners(g, rect, r, GetSurfaceBg());
 
             int padX = Theme.S(14);
             int topY = rect.Y + Theme.S(11);
@@ -719,11 +724,12 @@ namespace PcActivityMonitor
                     metaInk, TextFormatFlags.Right | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding | TextFormatFlags.SingleLine);
             }
 
-            // Large Bahnschrift display numeral + baseline-aligned small dimmed unit (Kora v2.4 §2)
-            float numPx = numText.Length >= 5 ? Theme.Sf(27f) : Theme.Sf(33f);
+            // Large Bahnschrift display numeral + baseline-aligned small dimmed unit (cached per DPI, Win10 safe style)
+            EnsureMetricFonts();
+            bool compactNum = numText.Length >= 5;
+            float numPx = compactNum ? Theme.Sf(27f) : Theme.Sf(33f);
             float unitPx = Theme.Sf(12.5f);
-            using (var numFont = new Font(Theme.NumberFamily, numPx, FontStyle.Bold, GraphicsUnit.Pixel))
-            using (var unitFont = new Font(Theme.NumberFamily, unitPx, FontStyle.Bold, GraphicsUnit.Pixel))
+            Font numFont = compactNum ? _numFontSm : _numFontLg;
             using (var numBr = new SolidBrush(numInk))
             using (var unitBr = new SolidBrush(unitInk))
             using (var fmt = (StringFormat)StringFormat.GenericTypographic.Clone())
@@ -739,9 +745,58 @@ namespace PcActivityMonitor
                     float uy = ny + numPx - unitPx - Theme.Sf(4.5f);
                     if (ux < rect.Right - padX)
                     {
-                        g.DrawString(unitText, unitFont, unitBr, ux, uy, fmt);
+                        g.DrawString(unitText, _unitFont, unitBr, ux, uy, fmt);
                     }
                 }
+            }
+        }
+
+        private void EnsureMetricFonts()
+        {
+            float dpi = Theme.DpiScale;
+            if (_numFontLg != null && Math.Abs(_cachedFontDpi - dpi) < 0.001f) return;
+            DisposeMetricFonts();
+            using (var fam = new FontFamily(Theme.NumberFamily))
+            {
+                FontStyle style = fam.IsStyleAvailable(FontStyle.Bold) ? FontStyle.Bold : FontStyle.Regular;
+                _numFontLg = new Font(fam, Theme.Sf(33f), style, GraphicsUnit.Pixel);
+                _numFontSm = new Font(fam, Theme.Sf(27f), style, GraphicsUnit.Pixel);
+                _unitFont = new Font(fam, Theme.Sf(12.5f), style, GraphicsUnit.Pixel);
+            }
+            _cachedFontDpi = dpi;
+        }
+
+        private void DisposeMetricFonts()
+        {
+            if (_numFontLg != null) { _numFontLg.Dispose(); _numFontLg = null; }
+            if (_numFontSm != null) { _numFontSm.Dispose(); _numFontSm = null; }
+            if (_unitFont != null) { _unitFont.Dispose(); _unitFont = null; }
+            _cachedFontDpi = 0f;
+        }
+
+        private static void MaskBottomRoundedCorners(Graphics g, Rectangle rect, float radius, Color backdropColor)
+        {
+            float r = Math.Min(radius, Math.Min(rect.Width, rect.Height) * 0.5f);
+            if (r <= 1f) return;
+            float d = r * 2f;
+            using (var gp = new GraphicsPath())
+            using (var br = new SolidBrush(backdropColor))
+            {
+                // Bottom-left exterior corner
+                gp.StartFigure();
+                gp.AddArc(rect.Left, rect.Bottom - d, d, d, 90f, 90f);
+                gp.AddLine(rect.Left - 0.5f, rect.Bottom - r, rect.Left - 0.5f, rect.Bottom + 0.5f);
+                gp.AddLine(rect.Left - 0.5f, rect.Bottom + 0.5f, rect.Left + r, rect.Bottom + 0.5f);
+                gp.CloseFigure();
+
+                // Bottom-right exterior corner
+                gp.StartFigure();
+                gp.AddArc(rect.Right - d, rect.Bottom - d, d, d, 0f, 90f);
+                gp.AddLine(rect.Right - r, rect.Bottom + 0.5f, rect.Right + 0.5f, rect.Bottom + 0.5f);
+                gp.AddLine(rect.Right + 0.5f, rect.Bottom + 0.5f, rect.Right + 0.5f, rect.Bottom - r);
+                gp.CloseFigure();
+
+                g.FillPath(br, gp);
             }
         }
 
@@ -982,7 +1037,7 @@ namespace PcActivityMonitor
         private static string FormatShortUpRate(MetricReading up)
         {
             if (!up.HasValue || string.IsNullOrEmpty(up.ValueText)) return "0";
-            string s = up.ValueText.Replace("MB/s", "").Replace("KB/s", "K").Replace("B/s", "B").Trim();
+            string s = up.ValueText.Replace("GB/s", "G").Replace("MB/s", "M").Replace("KB/s", "K").Replace("B/s", "B").Trim();
             return s;
         }
 
@@ -999,6 +1054,10 @@ namespace PcActivityMonitor
         {
             if (disposing)
             {
+                DisposeMetricFonts();
+                Region oldReg = Region;
+                Region = null;
+                if (oldReg != null) oldReg.Dispose();
                 try { _tip.Dispose(); } catch (Exception) { }
             }
             base.Dispose(disposing);

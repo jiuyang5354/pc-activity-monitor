@@ -1025,6 +1025,7 @@ namespace PcActivityMonitor
                         Math.Min(_rowCount - 1, (_scroll.ScrollOffset + dirtyBody.Bottom - body.Top - 1) / RowHeight);
                     if (last >= first) EnsureRowImages(body.Height);
 
+                    using (var rowPen = new Pen(Theme.Hairline, 1f))
                     for (int r = first; r <= last; r++)
                     {
                         int rowY = body.Y + r * RowHeight - _scroll.ScrollOffset;
@@ -1057,10 +1058,7 @@ namespace PcActivityMonitor
 
                         if (!selected && (r + 1) != _selectedIndex && r < _rowCount - 1)
                         {
-                            using (var rowPen = new Pen(Theme.Hairline, 1f))
-                            {
-                                g.DrawLine(rowPen, Theme.S(12), rowY + RowHeight - 1, Width - pillRightInset - Theme.S(4), rowY + RowHeight - 1);
-                            }
+                            g.DrawLine(rowPen, Theme.S(12), rowY + RowHeight - 1, Width - pillRightInset - Theme.S(4), rowY + RowHeight - 1);
                         }
                     }
                 }
@@ -1385,7 +1383,8 @@ namespace PcActivityMonitor
             var currentIds = new HashSet<string>();
             for (int i = 0; i < _entries.Count; i++)
             {
-                string id = _entries[i].Id;
+                string id = _entries[i] != null ? _entries[i].Id : null;
+                if (string.IsNullOrEmpty(id)) continue;
                 currentIds.Add(id);
                 if (!_entryProgress.ContainsKey(id))
                 {
@@ -1687,14 +1686,25 @@ namespace PcActivityMonitor
             }
             int viewTop = _scroll.ScrollOffset;
             int viewBottom = viewTop + Height;
+            int lo = 0, hi = count - 1, start = count;
+            while (lo <= hi)
+            {
+                int mid = lo + ((hi - lo) >> 1);
+                if (_entryDocY[mid] + ItemHeight > viewTop)
+                {
+                    start = mid;
+                    hi = mid - 1;
+                }
+                else
+                {
+                    lo = mid + 1;
+                }
+            }
             first = -1;
             last = -1;
-            for (int i = 0; i < count; i++)
+            for (int i = start; i < count; i++)
             {
-                int top = _entryDocY[i];
-                int bottom = top + ItemHeight;
-                if (bottom <= viewTop) continue;
-                if (top >= viewBottom) break;
+                if (_entryDocY[i] >= viewBottom) break;
                 if (first < 0) first = i;
                 last = i;
             }
@@ -1984,6 +1994,8 @@ namespace PcActivityMonitor
             int rowW = Math.Max(Theme.S(60), Width - rowX - rightPad);
             TextFormatFlags measureFlags = TextFormatFlags.NoPadding | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix;
 
+            using (var hairlinePen = new Pen(Theme.Hairline, 1f))
+            {
             // 1. Date section headers & per-section continuous 1px vertical connector spines (21st.dev #35051)
             for (int s = 0; s < _sections.Count; s++)
             {
@@ -2003,10 +2015,9 @@ namespace PcActivityMonitor
                     var countRect = new RectangleF(labelX + labelW + Theme.Sf(6f), hdrY + (GroupHeaderHeight - Theme.Sf(16f)) * 0.5f, countW, Theme.Sf(16f));
                     using (GraphicsPath cp = Theme.CreateRoundedRect(countRect, Theme.Sf(4f)))
                     using (var cb = new SolidBrush(Theme.Well))
-                    using (var cPen = new Pen(Theme.Hairline, 1f))
                     {
                         g.FillPath(cb, cp);
-                        g.DrawPath(cPen, cp);
+                        g.DrawPath(hairlinePen, cp);
                     }
                     TextRenderer.DrawText(g, countStr, Theme.FontMonoMicro, Rectangle.Round(countRect), Theme.TextMuted,
                         TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix | TextFormatFlags.PreserveGraphicsClipping);
@@ -2016,10 +2027,7 @@ namespace PcActivityMonitor
                     if (ruleRight > ruleLeft + Theme.Sf(12f))
                     {
                         float ruleY = hdrY + GroupHeaderHeight * 0.5f;
-                        using (var rulePen = new Pen(Theme.Hairline, 1f))
-                        {
-                            g.DrawLine(rulePen, ruleLeft, ruleY, ruleRight, ruleY);
-                        }
+                        g.DrawLine(hairlinePen, ruleLeft, ruleY, ruleRight, ruleY);
                     }
                 }
 
@@ -2032,10 +2040,7 @@ namespace PcActivityMonitor
                     {
                         float y1 = Math.Max(0f, firstNodeBottomY);
                         float y2 = Math.Min(Height, lastNodeCenterY);
-                        using (var railPen = new Pen(Theme.Hairline, 1f))
-                        {
-                            g.DrawLine(railPen, railX, y1, railX, y2);
-                        }
+                        g.DrawLine(hairlinePen, railX, y1, railX, y2);
                     }
                 }
             }
@@ -2071,7 +2076,8 @@ namespace PcActivityMonitor
             for (int i = first; i <= last; i++)
             {
                 TimelineEntry item = _entries[i];
-                float rawP = _entryProgress.ContainsKey(item.Id) ? _entryProgress[item.Id] : 1f;
+                float entryP;
+                float rawP = (!string.IsNullOrEmpty(item.Id) && _entryProgress.TryGetValue(item.Id, out entryP)) ? entryP : 1f;
                 float eased = CubicBezier.EaseOut(rawP);
                 int slideDy = (int)Math.Round((1f - eased) * -Theme.Sf(6f));
                 int rowY = _entryDocY[i] - scrollY + slideDy;
@@ -2171,11 +2177,9 @@ namespace PcActivityMonitor
                 if (sameSectionNext && !selected && (i + 1) != selIdx)
                 {
                     int sepY = rowY + ItemHeight - 1;
-                    using (var sepPen = new Pen(Theme.Hairline, 1f))
-                    {
-                        g.DrawLine(sepPen, cardRect.X + Theme.S(12), sepY, cardRect.Right - Theme.S(10), sepY);
-                    }
+                    g.DrawLine(hairlinePen, cardRect.X + Theme.S(12), sepY, cardRect.Right - Theme.S(10), sepY);
                 }
+            }
             }
 
             _scroll.Draw(g, _scroll.GetTrackBounds(ClientRectangle));
@@ -3652,8 +3656,9 @@ namespace PcActivityMonitor
                                 ? Theme.LerpColor(Theme.Accent, Color.Black, 0.18f)
                                 : (isHover ? Theme.LerpColor(Theme.Accent, Color.Black, 0.08f) : Theme.Accent);
                             border = Color.Transparent;
-                            textInk = Color.White;
-                            iconInk = Color.White;
+                            Color onAccent = Theme.IsDark ? Theme.OnLime : Color.White;
+                            textInk = onAccent;
+                            iconInk = onAccent;
                         }
                         else
                         {
@@ -3720,6 +3725,7 @@ namespace PcActivityMonitor
                     int y = _specsStartY;
                     int labelColW = Theme.S(88);
                     int rowH = Theme.S(24);
+                    using (var rowSep = new Pen(FadeGdi(Theme.Hairline, enter), 1f))
                     for (int i = 0; i < _model.Specs.Count; i++)
                     {
                         InspectorPair pair = _model.Specs[i];
@@ -3736,10 +3742,7 @@ namespace PcActivityMonitor
                         y += rowH + Theme.S(2);
                         if (i < _model.Specs.Count - 1)
                         {
-                            using (var rowSep = new Pen(FadeGdi(Theme.Hairline, enter), 1f))
-                            {
-                                g.DrawLine(rowSep, leftX, y, leftX + contentW, y);
-                            }
+                            g.DrawLine(rowSep, leftX, y, leftX + contentW, y);
                             y += Theme.S(4);
                         }
                     }

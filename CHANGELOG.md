@@ -2,6 +2,25 @@
 
 本文件记录本项目所有值得关注的改动，格式遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)。
 
+## [3.3.3] - 2026-12-13
+
+### 稳定性、性能与架构全面治理
+
+- **全面消除剩余 Win11 26H2 `gdiplus.dll` 路径裁切崩溃点与资源泄漏**：
+  - 清除 `Theme`、`Controls`、`SpatialOverviewView`、`TrayMonitorFlyoutForm`、`HudLiquidGlass` 与 `HudReadout` 中剩余全部 `g.SetClip(GraphicsPath, CombineMode.Intersect)` 调用；
+  - 加固自动更新覆盖脚本重试校验、下载真取消、单实例 Mutex 跨权限 DACL、动画调度异常防死锁、HICON/`Region`/传感器句柄释放以及 Win10 字体粗体样式保护。
+- **原生 DirectX 11 / DirectComposition 引擎升级（`KoraLiquidGlassNative`）**：
+  - 所有悬浮面板隐藏时自动释放 `IDXGIOutputDuplication` 并进入 `INFINITE` 事件休眠（后台 0% GPU/CPU 空转），全屏/UAC 抓屏受阻改为 `350ms` 退避；
+  - 新增 `Klg_Shutdown()` 在进程退出时优雅停止并 `join` 渲染线程；完善设备丢失自愈与多显卡（核显 ↔ 独显）跨屏拖动热迁移；全部托管 P/Invoke 显式标注 `CallingConvention.Cdecl`。
+- **低功耗与高频采样性能优化**：
+  - 主窗口 `MesoSidebar`、`SpatialOverviewView`、`HardwarePowerView` 静置后自动停表（消除 165 Hz 常驻唤醒），`HardwarePowerView` 复用瓦片位图消除每秒 LOH 大对象分配；
+  - 49 天专注热力图日缓存扩容至 `64` 并缓存历史区间、仅切页时播放入场动画；USB 字符串描述符加缓存避免每 3 秒唤醒外设；任务栏 K 图标按视觉状态键缓存跳过无效重绘；`CaptureCompatDetector` 改为非阻塞后台扫描；所有 WMI 查询补齐 2 秒超时。
+- **一致性、遥测与架构精简**：
+  - 接入 `AlertEngine` 回差防抖与严重告警 FIFO 并发排队；蓝牙低电告警改为优先取未充电设备并尊重离线标记；网速换算统一 `1024` 进制并优先调用 `GetIPStatistics()` 计入 IPv6 流量；
+  - 退役已停用的 `TopNotchHubForm`（抽离 `LiquidMotionPrimitives.cs`），精简「桌面监控配置」弹窗并新增「录屏兼容模式」直接配置项；
+  - 统一全部本地持久化目录至 `%LOCALAPPDATA%\Kora\`（首次启动幂等自动迁移旧版 `%LOCALAPPDATA%\PcActivityMonitor\` 数据并保留备份）；
+  - 修复深色模式酸橙绿主按钮/徽章白字低对比度，统一时间轴暖色系与液态玻璃微调面板色板，并内嵌多分辨率 `assets/kora.ico` 资源。
+
 ## [3.3.2] - 2026-12-12
 
 ### 修复与增强

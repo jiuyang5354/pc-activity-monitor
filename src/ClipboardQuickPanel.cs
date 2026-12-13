@@ -221,6 +221,8 @@ namespace PcActivityMonitor
 
     internal sealed class ClipboardShortcutDialog : Form
     {
+        private Icon appIcon;
+
         internal ClipboardShortcutDialog(Keys panelKey, Keys nextKey, Func<Keys, Keys, string> save)
         {
             Text = "剪贴板快捷键";
@@ -229,7 +231,8 @@ namespace PcActivityMonitor
             FormBorderStyle = FormBorderStyle.FixedDialog;
             ShowInTaskbar = MinimizeBox = MaximizeBox = false;
             AutoScaleMode = AutoScaleMode.None;
-            Icon = NativeChrome.CreateAppIcon();
+            appIcon = NativeChrome.CreateAppIcon();
+            Icon = appIcon;
             ClientSize = new Size(Theme.S(370), Theme.S(170));
             HandleCreated += delegate { NativeChrome.Apply(this, Theme.IsDark); };
             var first = AddBinding("打开面板", panelKey, 14);
@@ -275,6 +278,20 @@ namespace PcActivityMonitor
             key.SetBounds(Theme.S(273), Theme.S(y), Theme.S(78), Theme.S(29));
             Controls.Add(key);
             return delegate { return modifiers[mods.SelectedIndex] | choices[key.SelectedIndex]; };
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing && appIcon != null)
+            {
+                Icon = null;
+            }
+            base.Dispose(disposing);
+            if (disposing && appIcon != null)
+            {
+                appIcon.Dispose();
+                appIcon = null;
+            }
         }
     }
 }

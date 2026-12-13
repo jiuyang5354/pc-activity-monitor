@@ -36,6 +36,10 @@ namespace PcActivityMonitor
             public Rectangle Bounds;
         }
 
+        private static readonly CultureInfo ZhCn = CultureInfo.GetCultureInfo("zh-CN");
+        private static readonly string[] StatTitles = { "近 49 天活跃天数", "最长连续专注", "当前连续专注" };
+        private static readonly string[] WkLabels = { "一", "二", "三", "四", "五", "六", "日" };
+
         private readonly List<DayCell> _cells = new List<DayCell>();
         private readonly Rectangle[] _legendRects = new Rectangle[5];
         private readonly EventHandler _themeHandler;
@@ -55,12 +59,13 @@ namespace PcActivityMonitor
                 ControlStyles.UserPaint | ControlStyles.ResizeRedraw | ControlStyles.Selectable, true);
             TabStop = true;
             AccessibleName = "近七周专注活动热力图";
-            BackColor = Theme.CardSurface;
+            BackColor = Theme.Canvas;
             AnimationScheduler.Register(this);
             _themeHandler = delegate
             {
                 if (IsDisposed) return;
-                BackColor = Theme.CardSurface;
+                BackColor = Theme.Canvas;
+                LayoutCells();
                 Invalidate();
             };
             Theme.ThemeChanged += _themeHandler;
@@ -127,7 +132,15 @@ namespace PcActivityMonitor
             if (days != null && days.Count > 0)
             {
                 // Align columns cleanly so Row 0 = Monday .. Row 6 = Sunday
-                DateTime first = days[0].Date.Date;
+                DateTime first = DateTime.Today.AddDays(-(days.Count - 1));
+                for (int i = 0; i < days.Count; i++)
+                {
+                    if (days[i] != null)
+                    {
+                        first = days[i].Date.Date.AddDays(-i);
+                        break;
+                    }
+                }
                 int firstDow = ((int)first.DayOfWeek + 6) % 7; // Mon=0..Sun=6
                 for (int i = 0; i < days.Count; i++)
                 {
@@ -168,7 +181,7 @@ namespace PcActivityMonitor
 
         public bool Advance(float dt)
         {
-            if (!_entranceActive || IsDisposed || !Visible) return false;
+            if (!_entranceActive || !AnimationScheduler.CanAnimate(this)) return false;
             _entranceElapsed += dt;
             if (_entranceElapsed >= 0.72f)
             {
@@ -256,7 +269,7 @@ namespace PcActivityMonitor
         {
             Graphics g = e.Graphics;
             g.SmoothingMode = SmoothingMode.AntiAlias;
-            g.Clear(Theme.CardSurface);
+            g.Clear(Theme.Canvas);
 
             if (Width < 80 || Height < 80) return;
 
@@ -267,7 +280,6 @@ namespace PcActivityMonitor
             int statGap = Theme.S(10);
             int cardW = (availW - statGap * 2) / 3;
             int cardH = Theme.S(74);
-            string[] statTitles = { "近 49 天活跃天数", "最长连续专注", "当前连续专注" };
             string[] statVals =
             {
                 _stats.ActiveDays.ToString(CultureInfo.InvariantCulture) + " 天",
@@ -286,7 +298,7 @@ namespace PcActivityMonitor
             {
                 var cr = new Rectangle(pad + i * (cardW + statGap), pad, (i == 2) ? (availW - (cardW + statGap) * 2) : cardW, cardH);
                 LatticeChrome.DrawLatticeCard(g, cr, Theme.Card, Theme.Hairline, null, statAccents[i], false, false, 3f);
-                TextRenderer.DrawText(g, statTitles[i], Theme.FontSmall, new Rectangle(cr.X + Theme.S(12), cr.Y + Theme.S(8), cr.Width - Theme.S(24), Theme.S(16)),
+                TextRenderer.DrawText(g, StatTitles[i], Theme.FontSmall, new Rectangle(cr.X + Theme.S(12), cr.Y + Theme.S(8), cr.Width - Theme.S(24), Theme.S(16)),
                     Theme.TextSecondary, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding | TextFormatFlags.SingleLine);
                 TextRenderer.DrawText(g, statVals[i], Theme.FontDisplay, new Rectangle(cr.X + Theme.S(12), cr.Y + Theme.S(26), cr.Width - Theme.S(24), Theme.S(26)),
                     statAccents[i], TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding | TextFormatFlags.SingleLine);
@@ -302,7 +314,7 @@ namespace PcActivityMonitor
             if (activeIdx >= 0 && activeIdx < _cells.Count)
             {
                 DayCell ac = _cells[activeIdx];
-                caption = ac.Date.ToString("yyyy年M月d日 dddd", CultureInfo.GetCultureInfo("zh-CN"))
+                caption = ac.Date.ToString("yyyy年M月d日 dddd", ZhCn)
                     + "  |  活跃 " + DailyActivityView.FormatDuration(TimeSpan.FromSeconds(ac.ActiveSeconds))
                     + "（点击查看当日详情）";
             }
@@ -313,14 +325,13 @@ namespace PcActivityMonitor
                 TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding | TextFormatFlags.SingleLine);
 
             // Weekday labels (一 / 三 / 五 / 日)
-            string[] wkLabels = { "一", "二", "三", "四", "五", "六", "日" };
             int firstCellX = _cells[0].Bounds.X;
             for (int r = 0; r < 7; r++)
             {
                 DayCell sample = null;
                 for (int i = 0; i < _cells.Count; i++) { if (_cells[i].Row == r) { sample = _cells[i]; break; } }
                 if (sample == null) continue;
-                TextRenderer.DrawText(g, wkLabels[r], Theme.FontMicro,
+                TextRenderer.DrawText(g, WkLabels[r], Theme.FontMicro,
                     new Rectangle(firstCellX - Theme.S(28), sample.Bounds.Y, Theme.S(22), sample.Bounds.Height),
                     Theme.TextMuted, TextFormatFlags.Right | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding | TextFormatFlags.SingleLine);
             }
@@ -345,7 +356,7 @@ namespace PcActivityMonitor
 
                 float alphaFactor = (lit ? 1.0f : 0.35f) * CubicBezier.EaseOutStrong(enterP);
                 Color baseCol = LevelColor(cell.Level);
-                Color drawCol = Theme.LerpColor(Theme.CardSurface, baseCol, alphaFactor);
+                Color drawCol = Theme.LerpColor(Theme.Canvas, baseCol, alphaFactor);
 
                 RectangleF rf = cell.Bounds;
                 if (enterP < 0.99f)

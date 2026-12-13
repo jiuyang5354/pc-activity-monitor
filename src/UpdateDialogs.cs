@@ -40,6 +40,7 @@ namespace PcActivityMonitor
         private string _headerMeta = "";
         private int _headerHeight;
         private int _footerTopY;
+        private Icon _appIcon;
 
         public UpdateDialog(ReleaseInfo release, bool isUpdateAvailable, UpdatePreferences prefs, Action requestAppExitForUpdate)
         {
@@ -62,7 +63,8 @@ namespace PcActivityMonitor
             BackColor = Theme.Canvas;
             ForeColor = Theme.TextPrimary;
             Font = Theme.FontBody;
-            Icon = NativeChrome.CreateAppIcon();
+            _appIcon = NativeChrome.CreateAppIcon();
+            Icon = _appIcon;
 
             BuildUi();
             ApplyReleaseToUi();
@@ -370,11 +372,19 @@ namespace PcActivityMonitor
                     catch (Exception) { }
                 }, _downloadCts.Token);
 
+                if (IsDisposed || _downloadCts == null || _downloadCts.IsCancellationRequested) return;
+
                 _statusLabel.ForeColor = Theme.Emerald;
                 _statusLabel.Text = "校验通过，正在重启并应用更新…";
                 int pid = Process.GetCurrentProcess().Id;
                 string installDir = AppDomain.CurrentDomain.BaseDirectory;
-                AutoUpdater.LaunchApplyScriptAndPrepareRestart(stagedDir, pid, installDir);
+                bool launched = AutoUpdater.LaunchApplyScriptAndPrepareRestart(stagedDir, pid, installDir);
+                if (!launched)
+                {
+                    _statusLabel.ForeColor = Theme.Red;
+                    _statusLabel.Text = "无法启动更新替换脚本，请前往 GitHub 手动下载安装包。";
+                    return;
+                }
 
                 DialogResult = DialogResult.OK;
                 Close();
@@ -382,13 +392,19 @@ namespace PcActivityMonitor
             }
             catch (OperationCanceledException)
             {
-                _statusLabel.ForeColor = Theme.TextMuted;
-                _statusLabel.Text = "已取消下载。";
+                if (!IsDisposed)
+                {
+                    _statusLabel.ForeColor = Theme.TextMuted;
+                    _statusLabel.Text = "已取消下载。";
+                }
             }
             catch (Exception error)
             {
-                _statusLabel.ForeColor = Theme.Red;
-                _statusLabel.Text = error.Message;
+                if (!IsDisposed)
+                {
+                    _statusLabel.ForeColor = Theme.Red;
+                    _statusLabel.Text = error.Message;
+                }
             }
             finally
             {
@@ -474,6 +490,20 @@ namespace PcActivityMonitor
             base.OnFormClosing(e);
         }
 
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing && _appIcon != null)
+            {
+                Icon = null;
+            }
+            base.Dispose(disposing);
+            if (disposing && _appIcon != null)
+            {
+                _appIcon.Dispose();
+                _appIcon = null;
+            }
+        }
+
         private static void OpenUrlSafe(string url)
         {
             if (string.IsNullOrEmpty(url)) return;
@@ -545,6 +575,7 @@ namespace PcActivityMonitor
                 public string Body;
                 public int TopY;
                 public int Height;
+                public int LeadHeight;
             }
 
             private readonly CustomScrollbarHelper _scroll = new CustomScrollbarHelper();
@@ -674,9 +705,11 @@ namespace PcActivityMonitor
                     {
                         int textW = Math.Max(Theme.S(60), availW - Theme.S(16));
                         int h = 0;
+                        blk.LeadHeight = 0;
                         if (!string.IsNullOrEmpty(blk.LeadTitle))
                         {
                             Size leadSz = TextRenderer.MeasureText(blk.LeadTitle, Theme.FontBodyMedium, new Size(textW, int.MaxValue), wrapFlags);
+                            blk.LeadHeight = leadSz.Height;
                             h += leadSz.Height + Theme.S(2);
                         }
                         if (!string.IsNullOrEmpty(blk.Body))
@@ -811,12 +844,11 @@ namespace PcActivityMonitor
                         int curY = drawY;
                         if (!string.IsNullOrEmpty(blk.LeadTitle))
                         {
-                            Size leadSz = TextRenderer.MeasureText(blk.LeadTitle, Theme.FontBodyMedium, new Size(tw, int.MaxValue),
-                                TextFormatFlags.Left | TextFormatFlags.Top | TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix);
+                            int leadH = blk.LeadHeight > 0 ? blk.LeadHeight : Theme.S(18);
                             TextRenderer.DrawText(g, blk.LeadTitle, Theme.FontBodyMedium,
-                                new Rectangle(tx, curY, tw, leadSz.Height + Theme.S(2)),
+                                new Rectangle(tx, curY, tw, leadH + Theme.S(2)),
                                 Theme.TextPrimary, wrapFlags);
-                            curY += leadSz.Height + Theme.S(2);
+                            curY += leadH + Theme.S(2);
                         }
                         if (!string.IsNullOrEmpty(blk.Body))
                         {

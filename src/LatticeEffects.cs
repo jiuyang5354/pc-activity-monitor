@@ -200,6 +200,7 @@ namespace PcActivityMonitor
         private float _burstBoost;
 
         public float Elapsed { get { return _elapsed; } }
+        public bool IsActive { get { return _burstTimer > 0f; } }
 
         public void TriggerBurst(float boost = 1.0f)
         {
@@ -210,17 +211,14 @@ namespace PcActivityMonitor
 
         public bool Step(float dt)
         {
-            float speedMul = 1f;
-            if (_burstTimer > 0f)
-            {
-                _burstTimer = Math.Max(0f, _burstTimer - dt);
-                float bt = _burstTimer / _burstDuration;
-                speedMul = 1f + _burstBoost * bt * 1.15f;
-                if (_burstTimer <= 0f) _burstBoost = 0f;
-            }
+            if (_burstTimer <= 0f) return false;
+            _burstTimer = Math.Max(0f, _burstTimer - dt);
+            float bt = _burstTimer / _burstDuration;
+            float speedMul = 1f + _burstBoost * bt * 1.15f;
+            if (_burstTimer <= 0f) _burstBoost = 0f;
             _elapsed += dt * speedMul;
             if (_elapsed > 3600f) _elapsed -= 3600f;
-            return true;
+            return _burstTimer > 0f;
         }
 
         public float BurstStrength
@@ -253,7 +251,7 @@ namespace PcActivityMonitor
 
             Color primary = Theme.Accent;
             Color bright = Theme.AccentBright;
-            Color secondary = Theme.IsDark ? Color.FromArgb(148, 163, 184) : Color.FromArgb(71, 85, 105);
+            Color secondary = Theme.TextSecondary;
 
             float[] hPos = hLines != null ? new float[hLines.Length] : null;
             float[] vPos = vLines != null ? new float[vLines.Length] : null;
@@ -448,6 +446,29 @@ namespace PcActivityMonitor
         private static int surfacePixels;
         private const int MaxSurfacePixels = 6000000;
 
+        static LatticeChrome()
+        {
+            Theme.ThemeChanged += delegate
+            {
+                ClearCaches();
+            };
+        }
+
+        internal static void ClearCaches()
+        {
+            for (int i = 0; i < Surfaces.Count; i++)
+            {
+                try { Surfaces[i].Image.Dispose(); } catch (Exception) { }
+            }
+            Surfaces.Clear();
+            surfacePixels = 0;
+            for (int i = 0; i < SpotTextures.Count; i++)
+            {
+                try { SpotTextures[i].Image.Dispose(); } catch (Exception) { }
+            }
+            SpotTextures.Clear();
+        }
+
         private static void DrawCardSurface(Graphics g, Rectangle bounds, float radius, Color fill, Color sheen)
         {
             var keySize = bounds.Size;
@@ -604,16 +625,12 @@ namespace PcActivityMonitor
             }
 
             // Rounded Bento cards omit legacy sharp-corner + crosshairs for clean tactile geometry
-            if (drawCrosshairs && cornerRadiusDip > 999f)
-            {
-                DrawCornerCrosshairs(g, rect, Theme.Sf(3.0f), Theme.Crosshair, 0f);
-            }
         }
 
         public static void DrawCardLight(Graphics g, Rectangle bounds, PointerSpotlightTracker spot, Color color,
             bool crosshairs, float cornerRadiusDip)
         {
-            if (spot.Alpha <= .01f || bounds.Width < 4 || bounds.Height < 4) return;
+            if (g == null || spot == null || spot.Alpha <= .01f || bounds.Width < 4 || bounds.Height < 4) return;
             float radius = Theme.Sf(180f);
             var glow = new RectangleF(spot.X - radius, spot.Y - radius, radius * 2, radius * 2);
             if (!glow.IntersectsWith(bounds)) return;
@@ -624,8 +641,6 @@ namespace PcActivityMonitor
                 DrawSurfaceSpotlightClipped(g, path, spot.X, spot.Y, radius, color, spot.Alpha);
                 DrawBorderSpotlight(g, path, spot.X, spot.Y, Theme.Sf(145f), color, spot.Alpha);
             }
-            if (crosshairs && cornerRadiusDip > 999f && bounds.Contains((int)spot.X, (int)spot.Y))
-                DrawCornerCrosshairs(g, rect, Theme.Sf(3), Theme.LerpColor(Theme.Crosshair, color, spot.Alpha * .85f), spot.Alpha * .35f);
         }
 
         public static void DrawSurfaceSpotlightClipped(Graphics g, GraphicsPath clipPath, float cx, float cy,
@@ -727,20 +742,6 @@ namespace PcActivityMonitor
             {
                 g.DrawLine(pen, x1, yCenter - half, x2, yCenter - half);
                 g.DrawLine(pen, x1, yCenter + half, x2, yCenter + half);
-            }
-        }
-
-        public static void DrawDoubleGutterV(Graphics g, float xCenter, float y1, float y2, float thickness)
-        {
-            float half = thickness * 0.5f;
-            using (var bg = new SolidBrush(Theme.GutterBg))
-            {
-                g.FillRectangle(bg, xCenter - half, y1, thickness, y2 - y1);
-            }
-            using (var pen = new Pen(Theme.Hairline, 1f))
-            {
-                g.DrawLine(pen, xCenter - half, y1, xCenter - half, y2);
-                g.DrawLine(pen, xCenter + half, y1, xCenter + half, y2);
             }
         }
 

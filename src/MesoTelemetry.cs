@@ -118,12 +118,23 @@ namespace PcActivityMonitor
                 var snap = new SystemHardwareSnapshot
                 {
                     CapturedAt = DateTime.Now,
-                    UptimeSeconds = Environment.TickCount >= 0 ? Environment.TickCount / 1000.0 : (uint)Environment.TickCount / 1000.0
+                    UptimeSeconds = GetTickCount64() / 1000.0
                 };
 
                 // 1. Battery & Power Intelligence (instant Win32 + non-blocking WMI capacity/wattage)
-                TriggerWmiBatteryRefreshIfDue(nowTick);
-                snap.Power = CapturePowerSnapshot();
+                SYSTEM_POWER_STATUS sps;
+                bool spsOk = GetSystemPowerStatus(out sps);
+                bool hasBattery = spsOk && (sps.BatteryFlag & 128) == 0 && !(sps.BatteryFlag == 255 && sps.BatteryLifePercent == 255);
+                if (hasBattery)
+                {
+                    if (_lastAcLineStatus != 255 && sps.ACLineStatus != _lastAcLineStatus)
+                    {
+                        _wmiNextTriggerTick = 0; // Immediate refresh on AC plug/unplug transition
+                    }
+                    _lastAcLineStatus = sps.ACLineStatus;
+                    TriggerWmiBatteryRefreshIfDue(nowTick);
+                }
+                snap.Power = CapturePowerSnapshot(spsOk, sps, hasBattery);
 
                 // 2. Storage volumes (refreshed every 6s)
                 if (_cachedVolumes.Count == 0 || ElapsedSeconds(_volumesUpdatedTick, nowTick) >= VolumeRefreshSeconds)
@@ -154,11 +165,32 @@ namespace PcActivityMonitor
             return (nowTick - prevTick) / (double)Stopwatch.Frequency;
         }
 
+        private byte _lastAcLineStatus = 255;
+        private long _wmiFullCapUpdatedTick;
+
+        private static ManagementObjectSearcher CreateBoundedWmiSearcher(string scopePath, string query)
+        {
+            var opts = new EnumerationOptions
+            {
+                Timeout = TimeSpan.FromSeconds(2),
+                ReturnImmediately = true,
+                Rewindable = false
+            };
+            return new ManagementObjectSearcher(new ManagementScope(scopePath), new ObjectQuery(query), opts);
+        }
+
         private void TriggerWmiBatteryRefreshIfDue(long nowTick)
         {
             if (nowTick < _wmiNextTriggerTick) return;
             if (Interlocked.CompareExchange(ref _wmiInFlight, 1, 0) != 0) return;
             _wmiNextTriggerTick = nowTick + (long)(WmiBatteryRefreshSeconds * Stopwatch.Frequency);
+            bool needDesign;
+            bool needFull;
+            lock (_wmiLock)
+            {
+                needDesign = !_wmiDesignMwh.HasValue;
+                needFull = !_wmiFullMwh.HasValue || ElapsedSeconds(_wmiFullCapUpdatedTick, nowTick) >= 600.0;
+            }
             ThreadPool.QueueUserWorkItem(delegate
             {
                 try
@@ -171,45 +203,51 @@ namespace PcActivityMonitor
                     bool discharging = false;
                     bool powerOnline = false;
 
-                    try
+                    if (needDesign)
                     {
-                        using (var s1 = new ManagementObjectSearcher(@"root\WMI", "SELECT DesignedCapacity FROM BatteryStaticData"))
-                        using (ManagementObjectCollection r1 = s1.Get())
+                        try
                         {
-                            foreach (ManagementBaseObject o in r1)
+                            using (var s1 = CreateBoundedWmiSearcher(@"root\WMI", "SELECT DesignedCapacity FROM BatteryStaticData"))
+                            using (ManagementObjectCollection r1 = s1.Get())
                             {
-                                using (o)
+                                foreach (ManagementBaseObject o in r1)
                                 {
-                                    uint v = Convert.ToUInt32(o["DesignedCapacity"]);
-                                    if (v > 0 && v < 500000) designMwh = (int)v;
-                                    break;
+                                    using (o)
+                                    {
+                                        uint v = Convert.ToUInt32(o["DesignedCapacity"]);
+                                        if (v > 0 && v < 500000) designMwh = (int)v;
+                                        break;
+                                    }
                                 }
                             }
                         }
+                        catch (Exception) { }
                     }
-                    catch (Exception) { }
 
-                    try
+                    if (needFull)
                     {
-                        using (var s2 = new ManagementObjectSearcher(@"root\WMI", "SELECT FullChargedCapacity FROM BatteryFullChargedCapacity"))
-                        using (ManagementObjectCollection r2 = s2.Get())
+                        try
                         {
-                            foreach (ManagementBaseObject o in r2)
+                            using (var s2 = CreateBoundedWmiSearcher(@"root\WMI", "SELECT FullChargedCapacity FROM BatteryFullChargedCapacity"))
+                            using (ManagementObjectCollection r2 = s2.Get())
                             {
-                                using (o)
+                                foreach (ManagementBaseObject o in r2)
                                 {
-                                    uint v = Convert.ToUInt32(o["FullChargedCapacity"]);
-                                    if (v > 0 && v < 500000) fullMwh = (int)v;
-                                    break;
+                                    using (o)
+                                    {
+                                        uint v = Convert.ToUInt32(o["FullChargedCapacity"]);
+                                        if (v > 0 && v < 500000) fullMwh = (int)v;
+                                        break;
+                                    }
                                 }
                             }
                         }
+                        catch (Exception) { }
                     }
-                    catch (Exception) { }
 
                     try
                     {
-                        using (var s3 = new ManagementObjectSearcher(@"root\WMI", "SELECT Charging, Discharging, PowerOnline, ChargeRate, DischargeRate, Voltage FROM BatteryStatus"))
+                        using (var s3 = CreateBoundedWmiSearcher(@"root\WMI", "SELECT Charging, Discharging, PowerOnline, ChargeRate, DischargeRate, Voltage FROM BatteryStatus"))
                         using (ManagementObjectCollection r3 = s3.Get())
                         {
                             foreach (ManagementBaseObject o in r3)
@@ -236,7 +274,11 @@ namespace PcActivityMonitor
                     lock (_wmiLock)
                     {
                         if (designMwh.HasValue) _wmiDesignMwh = designMwh;
-                        if (fullMwh.HasValue) _wmiFullMwh = fullMwh;
+                        if (fullMwh.HasValue)
+                        {
+                            _wmiFullMwh = fullMwh;
+                            _wmiFullCapUpdatedTick = Stopwatch.GetTimestamp();
+                        }
                         _wmiPowerWatts = watts;
                         _wmiVoltageV = volts;
                         _wmiCharging = charging;
@@ -244,6 +286,7 @@ namespace PcActivityMonitor
                         _wmiPowerOnline = powerOnline;
                     }
                 }
+                catch (Exception) { }
                 finally
                 {
                     Interlocked.Exchange(ref _wmiInFlight, 0);
@@ -251,19 +294,16 @@ namespace PcActivityMonitor
             });
         }
 
-        private PowerIntelligenceSnapshot CapturePowerSnapshot()
+        private PowerIntelligenceSnapshot CapturePowerSnapshot(bool ok, SYSTEM_POWER_STATUS sps, bool hasBattery)
         {
             var p = new PowerIntelligenceSnapshot();
-            SYSTEM_POWER_STATUS sps;
-            bool ok = GetSystemPowerStatus(out sps);
-            bool noBattery = !ok || (sps.BatteryFlag & 128) != 0 || sps.BatteryFlag == 255;
+            bool noBattery = !ok || !hasBattery;
 
             int? designMwh;
             int? fullMwh;
             double? watts;
             double? volts;
             bool wmiCharging;
-            bool wmiDischarging;
             bool wmiOnline;
             lock (_wmiLock)
             {
@@ -272,7 +312,6 @@ namespace PcActivityMonitor
                 watts = _wmiPowerWatts;
                 volts = _wmiVoltageV;
                 wmiCharging = _wmiCharging;
-                wmiDischarging = _wmiDischarging;
                 wmiOnline = _wmiPowerOnline;
             }
 
@@ -286,8 +325,9 @@ namespace PcActivityMonitor
             }
 
             p.HasBattery = true;
-            p.OnAcPower = sps.ACLineStatus == 1 || wmiOnline;
-            p.IsCharging = ((sps.BatteryFlag & 8) != 0) || wmiCharging;
+            // Trust real-time Win32 ACLineStatus when known (0 or 1); fall back to WMI only if unknown (255).
+            p.OnAcPower = sps.ACLineStatus == 1 || (sps.ACLineStatus == 255 && wmiOnline);
+            p.IsCharging = p.OnAcPower && (((sps.BatteryFlag & 8) != 0) || wmiCharging);
             if (sps.BatteryLifePercent <= 100) p.Percent = sps.BatteryLifePercent;
             if (sps.BatteryLifeTime != 0xFFFFFFFFu && sps.BatteryLifeTime > 60 && sps.BatteryLifeTime < 86400 * 3)
             {
@@ -345,7 +385,7 @@ namespace PcActivityMonitor
                     p.StatusHeadline = "电池放电中";
                     p.StatusNarrative = "当前整机实时功耗 " + Math.Abs(watts.Value).ToString("0.0", CultureInfo.InvariantCulture) + " W，" + rem + "。";
                 }
-                else if (wmiDischarging || !p.OnAcPower)
+                else
                 {
                     p.StatusHeadline = "电池供电";
                     p.StatusNarrative = "当前由内置电池供电 (" + pct + "%)，" + rem + "。";
@@ -514,8 +554,11 @@ namespace PcActivityMonitor
             bool hasPhysical = false;
             var physicalList = new List<NetworkAdapterInfo>();
             var virtualList = new List<NetworkAdapterInfo>();
-            NetworkAdapterInfo bestPrimary = null;
-            double bestScore = -1.0;
+            NetworkAdapterInfo bestPhysical = null;
+            double bestPhysScore = -1.0;
+            NetworkAdapterInfo bestVirtual = null;
+            double bestVirtScore = -1.0;
+            var seenIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
             try
             {
@@ -529,16 +572,28 @@ namespace PcActivityMonitor
                         if (nic.NetworkInterfaceType == NetworkInterfaceType.Loopback ||
                             nic.NetworkInterfaceType == NetworkInterfaceType.Tunnel) continue;
                         string descLower = (nic.Description ?? "").ToLowerInvariant();
-                        if (descLower.Contains("virtual") || descLower.Contains("vmware") ||
+                        bool isKnownTunnel = IsVirtualOrTunnelAdapter(nic, null);
+                        if (!isKnownTunnel && (descLower.Contains("virtual") || descLower.Contains("vmware") ||
                             descLower.Contains("hyper-v") || descLower.Contains("bluetooth") ||
-                            descLower.Contains("vethernet") || descLower.Contains("loopback"))
+                            descLower.Contains("vethernet") || descLower.Contains("loopback")))
                         {
                             continue;
                         }
 
-                        IPv4InterfaceStatistics stats = nic.GetIPv4Statistics();
-                        long rx = stats.BytesReceived;
-                        long tx = stats.BytesSent;
+                        long rx = 0;
+                        long tx = 0;
+                        try
+                        {
+                            IPInterfaceStatistics ipStats = nic.GetIPStatistics();
+                            rx = ipStats.BytesReceived;
+                            tx = ipStats.BytesSent;
+                        }
+                        catch (Exception)
+                        {
+                            IPv4InterfaceStatistics stats4 = nic.GetIPv4Statistics();
+                            rx = stats4.BytesReceived;
+                            tx = stats4.BytesSent;
+                        }
                         double downRate = 0.0;
                         double upRate = 0.0;
 
@@ -551,6 +606,7 @@ namespace PcActivityMonitor
                         }
                         _prevRx[nic.Id] = rx;
                         _prevTx[nic.Id] = tx;
+                        seenIds.Add(nic.Id);
 
                         string ip = "—";
                         IPInterfaceProperties props = nic.GetIPProperties();
@@ -563,7 +619,7 @@ namespace PcActivityMonitor
                             }
                         }
 
-                        bool isVirt = IsVirtualOrTunnelAdapter(nic, ip);
+                        bool isVirt = isKnownTunnel || IsVirtualOrTunnelAdapter(nic, ip);
                         string typeText = isVirt
                             ? "虚拟隧道"
                             : (nic.NetworkInterfaceType == NetworkInterfaceType.Wireless80211 ? "Wi-Fi" : "以太网");
@@ -582,29 +638,42 @@ namespace PcActivityMonitor
                         allDown += downRate;
                         allUp += upRate;
 
+                        double score = (ip != "—" ? 1000.0 : 0.0) + downRate + upRate;
                         if (!isVirt)
                         {
                             hasPhysical = true;
                             physDown += downRate;
                             physUp += upRate;
                             physicalList.Add(info);
+                            if (score > bestPhysScore) { bestPhysScore = score; bestPhysical = info; }
                         }
                         else
                         {
                             virtualList.Add(info);
-                        }
-
-                        double score = (isVirt ? 0.0 : 1000000.0) + (ip != "—" ? 1000.0 : 0.0) + downRate + upRate;
-                        if (score > bestScore)
-                        {
-                            bestScore = score;
-                            bestPrimary = info;
+                            if (score > bestVirtScore) { bestVirtScore = score; bestVirtual = info; }
                         }
                     }
                     catch (Exception) { }
                 }
             }
             catch (Exception) { }
+
+            // Prune disconnected adapter counters to prevent unbounded dictionary growth
+            if (_prevRx.Count > seenIds.Count + 8)
+            {
+                var stale = new List<string>();
+                foreach (string id in _prevRx.Keys)
+                {
+                    if (!seenIds.Contains(id)) stale.Add(id);
+                }
+                for (int i = 0; i < stale.Count; i++)
+                {
+                    _prevRx.Remove(stale[i]);
+                    _prevTx.Remove(stale[i]);
+                }
+            }
+
+            NetworkAdapterInfo bestPrimary = bestPhysical ?? bestVirtual;
 
             for (int i = 0; i < physicalList.Count; i++) snap.Adapters.Add(physicalList[i]);
             for (int i = 0; i < virtualList.Count; i++) snap.Adapters.Add(virtualList[i]);
@@ -633,6 +702,9 @@ namespace PcActivityMonitor
 
         [DllImport("kernel32.dll")]
         private static extern bool GetSystemPowerStatus(out SYSTEM_POWER_STATUS lpSystemPowerStatus);
+
+        [DllImport("kernel32.dll")]
+        private static extern ulong GetTickCount64();
 
         [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Auto)]
         private struct DEVMODE
@@ -710,6 +782,7 @@ namespace PcActivityMonitor
         private readonly Dictionary<string, UsbDeviceProfile> _profiles = new Dictionary<string, UsbDeviceProfile>(StringComparer.OrdinalIgnoreCase);
         private readonly HashSet<string> _currentlyConnected = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         private DateTime _lastTickUtc = DateTime.UtcNow;
+        private double _accumulatedSeconds;
         private bool _dirty;
 
         public DeviceProfileStore()
@@ -740,6 +813,10 @@ namespace PcActivityMonitor
             double deltaSec = (now - _lastTickUtc).TotalSeconds;
             if (deltaSec < 0 || deltaSec > 120) deltaSec = 0;
             _lastTickUtc = now;
+            _accumulatedSeconds += deltaSec;
+            long wholeSeconds = (long)_accumulatedSeconds;
+            if (wholeSeconds >= 1) _accumulatedSeconds -= wholeSeconds;
+            else wholeSeconds = 0;
 
             var seenNow = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             for (int i = 0; i < snap.Ports.Count; i++)
@@ -781,9 +858,9 @@ namespace PcActivityMonitor
                         prof.BestSpeed = port.Speed;
                         _dirty = true;
                     }
-                    if (_currentlyConnected.Contains(id) && deltaSec >= 1.0)
+                    if (_currentlyConnected.Contains(id) && wholeSeconds >= 1)
                     {
-                        prof.TotalConnectedSeconds += (long)Math.Round(deltaSec);
+                        prof.TotalConnectedSeconds += wholeSeconds;
                         _dirty = true;
                     }
                 }
@@ -798,9 +875,10 @@ namespace PcActivityMonitor
             if (!_dirty) return;
             try
             {
-                string dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "PcActivityMonitor");
+                string dir = Program.GetAppDataDirectory();
                 Directory.CreateDirectory(dir);
                 string file = Path.Combine(dir, "device_profiles.tsv");
+                string temp = file + ".tmp";
                 var sb = new StringBuilder();
                 foreach (UsbDeviceProfile p in _profiles.Values)
                 {
@@ -812,7 +890,9 @@ namespace PcActivityMonitor
                       .Append(Sanitize(p.BestSpeed)).Append('\t')
                       .Append(p.TotalConnectedSeconds.ToString(CultureInfo.InvariantCulture)).AppendLine();
                 }
-                File.WriteAllText(file, sb.ToString(), Encoding.UTF8);
+                File.WriteAllText(temp, sb.ToString(), new UTF8Encoding(false));
+                if (File.Exists(file)) File.Replace(temp, file, null, true);
+                else File.Move(temp, file);
                 _dirty = false;
             }
             catch (Exception) { }
@@ -822,17 +902,19 @@ namespace PcActivityMonitor
         {
             try
             {
-                string file = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "PcActivityMonitor", "device_profiles.tsv");
+                string file = Path.Combine(Program.GetAppDataDirectory(), "device_profiles.tsv");
                 if (!File.Exists(file)) return;
                 string[] lines = File.ReadAllLines(file, Encoding.UTF8);
+                long minTicks = DateTime.MinValue.Ticks;
+                long maxTicks = DateTime.MaxValue.Ticks;
                 for (int i = 0; i < lines.Length; i++)
                 {
                     string[] parts = lines[i].Split('\t');
                     if (parts.Length < 7 || string.IsNullOrEmpty(parts[0])) continue;
                     long firstTicks, lastTicks, totalSec;
                     int count;
-                    if (!long.TryParse(parts[2], NumberStyles.Integer, CultureInfo.InvariantCulture, out firstTicks)) continue;
-                    if (!long.TryParse(parts[3], NumberStyles.Integer, CultureInfo.InvariantCulture, out lastTicks)) continue;
+                    if (!long.TryParse(parts[2], NumberStyles.Integer, CultureInfo.InvariantCulture, out firstTicks) || firstTicks < minTicks || firstTicks > maxTicks) continue;
+                    if (!long.TryParse(parts[3], NumberStyles.Integer, CultureInfo.InvariantCulture, out lastTicks) || lastTicks < minTicks || lastTicks > maxTicks) continue;
                     if (!int.TryParse(parts[4], NumberStyles.Integer, CultureInfo.InvariantCulture, out count)) count = 1;
                     if (!long.TryParse(parts[6], NumberStyles.Integer, CultureInfo.InvariantCulture, out totalSec)) totalSec = 0;
                     _profiles[parts[0]] = new UsbDeviceProfile
@@ -945,27 +1027,61 @@ namespace PcActivityMonitor
         public bool RecordText(string rawText)
         {
             if (Paused || string.IsNullOrEmpty(rawText)) return false;
+            // Truncate BEFORE trimming/classifying so multi-MB copies never stall the UI thread.
+            if (rawText.Length > 65536) rawText = rawText.Substring(0, 65536);
             string trimmed = rawText.Trim();
             if (trimmed.Length == 0) return false;
-            if (rawText.Length > 65536) rawText = rawText.Substring(0, 65536);
 
-            // Deduplicate: bubble existing identical entry to top preserving pin state
+            // Deduplicate: bubble existing identical entry to index 0 preserving pin state
             for (int i = 0; i < _entries.Count; i++)
             {
                 if (string.Equals(_entries[i].Text, rawText, StringComparison.Ordinal))
                 {
-                    _entries[i].CapturedAt = DateTime.Now;
+                    ClipboardHistoryEntry existing = _entries[i];
+                    existing.CapturedAt = DateTime.Now;
+                    if (i > 0)
+                    {
+                        _entries.RemoveAt(i);
+                        _entries.Insert(0, existing);
+                    }
                     return true;
                 }
             }
 
             string cat;
             string catLabel;
-            Classify(trimmed, out cat, out catLabel);
+            string classifySample = trimmed.Length > 4096 ? trimmed.Substring(0, 4096) : trimmed;
+            Classify(classifySample, out cat, out catLabel);
 
-            string preview = trimmed.Replace("\r\n", " ").Replace('\n', ' ').Replace('\r', ' ').Replace('\t', ' ');
-            while (preview.Contains("  ")) preview = preview.Replace("  ", " ");
-            if (preview.Length > 140) preview = preview.Substring(0, 140) + "...";
+            // Single-pass O(140) whitespace collapse for preview
+            var previewSb = new StringBuilder(144);
+            bool prevSpace = false;
+            bool truncated = false;
+            for (int i = 0; i < trimmed.Length; i++)
+            {
+                char ch = trimmed[i];
+                bool isWs = (ch == ' ' || ch == '\r' || ch == '\n' || ch == '\t');
+                if (isWs)
+                {
+                    if (!prevSpace && previewSb.Length > 0)
+                    {
+                        previewSb.Append(' ');
+                        prevSpace = true;
+                    }
+                }
+                else
+                {
+                    previewSb.Append(ch);
+                    prevSpace = false;
+                }
+                if (previewSb.Length >= 140)
+                {
+                    if (i + 1 < trimmed.Length) truncated = true;
+                    break;
+                }
+            }
+            string preview = previewSb.ToString().TrimEnd();
+            if (truncated) preview += "...";
 
             _seq++;
             _entries.Insert(0, new ClipboardHistoryEntry

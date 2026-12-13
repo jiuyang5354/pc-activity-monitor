@@ -623,16 +623,19 @@ namespace PcActivityMonitor
         public bool Advance(float dt)
         {
             if (!AnimationScheduler.CanAnimate(this)) return false;
-            if (_scroll.StepWheel(dt))
+            bool scrolling = _scroll.StepWheel(dt);
+            if (scrolling)
             {
                 ApplyScrollOffset();
                 Invalidate();
             }
 
-            // 0. Always-alive observability kinetic clock + GridBeam (#18024) + Pointer Spotlight (#47560/#1652)
-            _ambientClock += dt;
-            if (_ambientClock > 3600f) _ambientClock -= 3600f;
-            _gridBeam.Step(dt);
+            bool beamActive = _gridBeam.Step(dt);
+            if (beamActive)
+            {
+                _ambientClock += dt;
+                if (_ambientClock > 3600f) _ambientClock -= 3600f;
+            }
             Rectangle oldSpot = _spotlight.PaintBounds;
             bool spotMoved = _spotlight.Step(dt);
             bool pulseMoved = _pulses.Step(dt);
@@ -742,10 +745,12 @@ namespace PcActivityMonitor
                 activeWireMoving = true;
             }
 
-            bool burstActive = _gridBeam.BurstStrength > 0.05f;
-            float ambientInterval = burstActive ? 0.033f : 0.050f;
-            _ambientRedrawAccum += dt;
-            bool ambientDue = _ambientRedrawAccum >= ambientInterval;
+            bool burstActive = beamActive || _gridBeam.BurstStrength > 0.05f;
+            if (burstActive)
+            {
+                _ambientRedrawAccum += dt;
+            }
+            bool ambientDue = burstActive && _ambientRedrawAccum >= 0.033f;
             if (ambientDue) _ambientRedrawAccum = 0f;
 
             if (pulseMoved)
@@ -765,8 +770,6 @@ namespace PcActivityMonitor
                 if (procMoving) InvalidateVisible(_procCardBounds);
                 if (evMoving) InvalidateVisible(_eventsCardBounds);
                 if (kpiRolling) InvalidateVisible(_kpiStripBounds);
-                // Throttle always-on decorative traces/beams/waveforms to ~20-30 FPS instead of
-                // repainting the full 4K GDI+ canvas at 165 FPS and saturating a CPU core.
                 if (ambientDue)
                 {
                     if (!kpiRolling) InvalidateVisible(_kpiStripBounds);
@@ -779,7 +782,9 @@ namespace PcActivityMonitor
                     }
                 }
             }
-            return true;
+            return scrolling || spotMoved || pulseMoved || foldMoved || kpiRolling ||
+                   r1 || r2 || r3 || entranceMoving || pressMoving ||
+                   procMoving || evMoving || hotplugMoving || wirePulse || burstActive;
         }
 
         private void InvalidateVisible(Rectangle area)
@@ -1345,6 +1350,7 @@ namespace PcActivityMonitor
             base.OnVisibleChanged(e);
             if (!Visible)
             {
+                _hoveredKpi = -1;
                 _hoveredSlot = -1;
                 _pressedSlot = -1;
                 _pressAnimSlot = -1;
@@ -1352,6 +1358,12 @@ namespace PcActivityMonitor
                 _hoveredProcRow = -1;
                 _procHoverAlpha.Snap(0f);
                 _procHoverHasPos = false;
+                _hoveredEvRow = -1;
+                _evHoverAlpha.Snap(0f);
+                _evHoverHasPos = false;
+                _hoveredProcMore = false;
+                _hoveredEventsMore = false;
+                _spotlight.OnLeave();
                 _wireCycleTime = 0f;
                 _wirePulsePhase = 0f;
                 _wireWasDrawingBeam = false;
@@ -1737,10 +1749,6 @@ namespace PcActivityMonitor
             int margin = Theme.S(6);
 
             g.SmoothingMode = SmoothingMode.AntiAlias;
-
-            int stageW = _stageW > 0 ? _stageW : Width;
-            int scrollY = _scroll.ScrollOffset;
-            int gutter = Theme.S(6);
 
             // Band 0: Dashboard 10 (#1604) 4-Cell Gapless Hairline KPI Strip
             if (!_kpiStripBounds.IsEmpty && clip.IntersectsWith(Rectangle.Inflate(_kpiStripBounds, margin, margin)))
@@ -2391,10 +2399,12 @@ namespace PcActivityMonitor
 
         private static void DrawSegmentedUsbBar(Graphics g, RectangleF rect, int activeCount, int totalCount, Color color, float phase)
         {
-            int segs = Math.Max(6, Math.Min(14, totalCount));
-            int lit = (int)Math.Round((activeCount / (double)Math.Max(1, totalCount)) * segs);
             float gap = Theme.Sf(2.2f);
-            float segW = Math.Max(Theme.Sf(2.5f), (rect.Width - gap * (segs - 1)) / segs);
+            float minSegW = Theme.Sf(2.5f);
+            int maxFit = Math.Max(1, (int)Math.Floor((rect.Width + gap) / (minSegW + gap)));
+            int segs = Math.Min(maxFit, Math.Max(6, Math.Min(14, totalCount)));
+            int lit = Math.Min(segs, (int)Math.Round((activeCount / (double)Math.Max(1, totalCount)) * segs));
+            float segW = Math.Max(minSegW, (rect.Width - gap * (segs - 1)) / segs);
             float barH = Math.Min(Theme.Sf(14f), rect.Height * 0.52f);
             float y = rect.Bottom - barH - Theme.Sf(2f);
             int scanIdx = lit > 0 ? ((int)Math.Floor(phase * lit)) % lit : -1;
@@ -2632,8 +2642,8 @@ namespace PcActivityMonitor
             int baseW = Math.Max(Theme.S(76), (int)Math.Round(bounds.Width * 0.42));
             var baseRect = new Rectangle(bounds.X + (bounds.Width - baseW) / 2, bounds.Bottom - Theme.S(6), baseW, Theme.S(6));
 
-            Color metal = Theme.IsDark ? Color.FromArgb(62, 65, 72) : Color.FromArgb(206, 209, 216);
-            Color metalBorder = Theme.IsDark ? Color.FromArgb(84, 88, 96) : Color.FromArgb(182, 185, 194);
+            Color metal = Theme.IsDark ? Color.FromArgb(62, 60, 55) : Color.FromArgb(208, 205, 196);
+            Color metalBorder = Theme.IsDark ? Color.FromArgb(88, 85, 78) : Color.FromArgb(184, 180, 170);
             using (var standBrush = new SolidBrush(metal))
             using (var standPen = new Pen(metalBorder, 1f))
             {
@@ -2647,68 +2657,65 @@ namespace PcActivityMonitor
 
             // Screen bezel
             using (GraphicsPath bezel = Theme.CreateRoundedRect(screenOuter, Theme.Sf(8f)))
-            using (var bezelBrush = new SolidBrush(Color.FromArgb(22, 23, 26)))
-            using (var bezelPen = new Pen(Theme.IsDark ? Color.FromArgb(72, 74, 82) : Color.FromArgb(52, 54, 60), 1.2f))
+            using (var bezelBrush = new SolidBrush(Color.FromArgb(22, 21, 18)))
+            using (var bezelPen = new Pen(Theme.IsDark ? Color.FromArgb(74, 71, 65) : Color.FromArgb(54, 52, 46), 1.2f))
             {
                 g.FillPath(bezelBrush, bezel);
                 g.DrawPath(bezelPen, bezel);
             }
 
-            // Inner wallpaper screen (pure-flat architectural mountain silhouette)
+            // Inner wallpaper screen (pure-flat architectural mountain silhouette, rectangular clip for Win11 26H2 GDI+ safety)
             int inset = Theme.S(5);
             var inner = new Rectangle(screenOuter.X + inset, screenOuter.Y + inset, Math.Max(20, screenOuter.Width - inset * 2), Math.Max(20, screenOuter.Height - inset * 2));
             GraphicsState st = g.Save();
             try
             {
-                using (GraphicsPath innerPath = Theme.CreateRoundedRect(inner, Theme.Sf(4f)))
+                g.SetClip(inner);
+                Color skyColor = Theme.IsDark ? Color.FromArgb(44, 42, 37) : Color.FromArgb(232, 229, 220);
+                using (var sky = new SolidBrush(skyColor))
                 {
-                    g.SetClip(innerPath, CombineMode.Intersect);
-                    Color skyColor = Theme.IsDark ? Color.FromArgb(42, 47, 56) : Color.FromArgb(224, 230, 238);
-                    using (var sky = new SolidBrush(skyColor))
-                    {
-                        g.FillRectangle(sky, inner);
-                    }
+                    g.FillRectangle(sky, inner);
+                }
 
-                    // Back mountain silhouette
-                    var ridgeBack = new[]
-                    {
-                        new PointF(inner.X, inner.Bottom),
-                        new PointF(inner.X, inner.Y + inner.Height * 0.62f),
-                        new PointF(inner.X + inner.Width * 0.24f, inner.Y + inner.Height * 0.44f),
-                        new PointF(inner.X + inner.Width * 0.52f, inner.Y + inner.Height * 0.58f),
-                        new PointF(inner.X + inner.Width * 0.78f, inner.Y + inner.Height * 0.36f),
-                        new PointF(inner.Right, inner.Y + inner.Height * 0.52f),
-                        new PointF(inner.Right, inner.Bottom)
-                    };
-                    using (var m1 = new SolidBrush(Theme.IsDark ? Color.FromArgb(62, 70, 84) : Color.FromArgb(148, 160, 176)))
-                    {
-                        g.FillPolygon(m1, ridgeBack);
-                    }
+                // Back mountain silhouette
+                var ridgeBack = new[]
+                {
+                    new PointF(inner.X, inner.Bottom),
+                    new PointF(inner.X, inner.Y + inner.Height * 0.62f),
+                    new PointF(inner.X + inner.Width * 0.24f, inner.Y + inner.Height * 0.44f),
+                    new PointF(inner.X + inner.Width * 0.52f, inner.Y + inner.Height * 0.58f),
+                    new PointF(inner.X + inner.Width * 0.78f, inner.Y + inner.Height * 0.36f),
+                    new PointF(inner.Right, inner.Y + inner.Height * 0.52f),
+                    new PointF(inner.Right, inner.Bottom)
+                };
+                using (var m1 = new SolidBrush(Theme.IsDark ? Color.FromArgb(66, 63, 56) : Color.FromArgb(164, 159, 146)))
+                {
+                    g.FillPolygon(m1, ridgeBack);
+                }
 
-                    // Front mountain silhouette
-                    var ridgeFront = new[]
-                    {
-                        new PointF(inner.X, inner.Bottom),
-                        new PointF(inner.X, inner.Y + inner.Height * 0.76f),
-                        new PointF(inner.X + inner.Width * 0.32f, inner.Y + inner.Height * 0.60f),
-                        new PointF(inner.X + inner.Width * 0.66f, inner.Y + inner.Height * 0.74f),
-                        new PointF(inner.Right, inner.Y + inner.Height * 0.64f),
-                        new PointF(inner.Right, inner.Bottom)
-                    };
-                    using (var m2 = new SolidBrush(Theme.IsDark ? Color.FromArgb(84, 94, 110) : Color.FromArgb(96, 108, 124)))
-                    {
-                        g.FillPolygon(m2, ridgeFront);
-                    }
+                // Front mountain silhouette
+                var ridgeFront = new[]
+                {
+                    new PointF(inner.X, inner.Bottom),
+                    new PointF(inner.X, inner.Y + inner.Height * 0.76f),
+                    new PointF(inner.X + inner.Width * 0.32f, inner.Y + inner.Height * 0.60f),
+                    new PointF(inner.X + inner.Width * 0.66f, inner.Y + inner.Height * 0.74f),
+                    new PointF(inner.Right, inner.Y + inner.Height * 0.64f),
+                    new PointF(inner.Right, inner.Bottom)
+                };
+                using (var m2 = new SolidBrush(Theme.IsDark ? Color.FromArgb(90, 86, 77) : Color.FromArgb(112, 108, 98)))
+                {
+                    g.FillPolygon(m2, ridgeFront);
+                }
 
-                    // Subtle live activity indicator bar at bottom of screen
-                    int dockW = (int)Math.Round(inner.Width * 0.46);
-                    int dockH = Theme.S(6);
-                    var dockRect = new RectangleF(inner.X + (inner.Width - dockW) * 0.5f, inner.Bottom - dockH - Theme.S(4), dockW, dockH);
-                    using (GraphicsPath dp = Theme.CreateRoundedRect(dockRect, Theme.Sf(3f)))
-                    using (var db = new SolidBrush(Color.FromArgb(175, 255, 255, 255)))
-                    {
-                        g.FillPath(db, dp);
-                    }
+                // Subtle live activity indicator bar at bottom of screen
+                int dockW = (int)Math.Round(inner.Width * 0.46);
+                int dockH = Theme.S(6);
+                var dockRect = new RectangleF(inner.X + (inner.Width - dockW) * 0.5f, inner.Bottom - dockH - Theme.S(4), dockW, dockH);
+                using (GraphicsPath dp = Theme.CreateRoundedRect(dockRect, Theme.Sf(3f)))
+                using (var db = new SolidBrush(Color.FromArgb(175, 255, 255, 255)))
+                {
+                    g.FillPath(db, dp);
                 }
             }
             finally
@@ -3061,7 +3068,7 @@ namespace PcActivityMonitor
                 Color c0 = _cpuPercent.HasValue ? Theme.PickThresholdColor(_cpuPercent.Value) : Theme.Emerald;
                 if (_cpuPercent.HasValue && _cpuPercent.Value < 75.0) c0 = Theme.Emerald;
                 Color c1 = Theme.Accent;
-                Color c2 = Theme.IsDark ? Color.FromArgb(100, 112, 134) : Color.FromArgb(132, 144, 162);
+                Color c2 = Theme.IsDark ? Color.FromArgb(118, 114, 104) : Color.FromArgb(156, 152, 142);
 
                 float bx = bounds.X + padX;
                 using (GraphicsPath p0 = Theme.CreateRoundedRect(new RectangleF(bx, segTop, w0, barH), barH * 0.5f))
@@ -3093,9 +3100,9 @@ namespace PcActivityMonitor
             string memDetail = string.IsNullOrEmpty(_memSummary) ? "物理内存" : _memSummary;
             DrawSingleRing(g, bounds.X + padX + colW, colW, gaugeTop, outerDiam, _memRing.Value, memColor, memPctText, "内存", memDetail, face);
 
-            int usbPct = _totalPorts > 0 ? (int)Math.Round(_connectedPorts.Count * 100.0 / _totalPorts) : 0;
+            int usbPct = _totalPorts > 0 ? Math.Min(100, (int)Math.Round(_connectedUsbCount * 100.0 / _totalPorts)) : 0;
             string usbPctText = _totalPorts > 0 ? (usbPct + "%") : "—";
-            string usbDetail = _connectedPorts.Count + "/" + _totalPorts;
+            string usbDetail = _connectedUsbCount + "/" + _totalPorts;
             DrawSingleRing(g, bounds.X + padX + colW * 2, colW, gaugeTop, outerDiam, _usbRing.Value, Theme.Emerald, usbPctText, "USB", usbDetail, face);
         }
 
@@ -3136,36 +3143,28 @@ namespace PcActivityMonitor
             }
 
             float innerTickR = r + strokeW * 0.5f + tickGap;
-            Color activeTickColor = Theme.WithAlpha(arcColor, Theme.IsDark ? 175 : 155);
-            Color inactiveTickColor = Theme.WithAlpha(Theme.TextMuted, Theme.IsDark ? 42 : 34);
+            Color tickColor = face
+                ? Theme.WithAlpha(Theme.TextMuted, Theme.IsDark ? 42 : 34)
+                : Theme.WithAlpha(arcColor, Theme.IsDark ? 175 : 155);
             float majorW = Theme.Sf(1.4f);
             float minorW = Theme.Sf(1.0f);
-            using (var activeMajorPen = new Pen(activeTickColor, majorW))
-            using (var activeMinorPen = new Pen(activeTickColor, minorW))
-            using (var inactiveMajorPen = new Pen(inactiveTickColor, majorW))
-            using (var inactiveMinorPen = new Pen(inactiveTickColor, minorW))
+            using (var majorPen = new Pen(tickColor, majorW))
+            using (var minorPen = new Pen(tickColor, minorW))
             {
-                activeMajorPen.StartCap = LineCap.Round;
-                activeMajorPen.EndCap = LineCap.Round;
-                activeMinorPen.StartCap = LineCap.Round;
-                activeMinorPen.EndCap = LineCap.Round;
-                inactiveMajorPen.StartCap = LineCap.Round;
-                inactiveMajorPen.EndCap = LineCap.Round;
-                inactiveMinorPen.StartCap = LineCap.Round;
-                inactiveMinorPen.EndCap = LineCap.Round;
+                majorPen.StartCap = LineCap.Round;
+                majorPen.EndCap = LineCap.Round;
+                minorPen.StartCap = LineCap.Round;
+                minorPen.EndCap = LineCap.Round;
 
                 for (int idx = 0; idx < 36; idx++)
                 {
                     bool major = (idx % 6) == 0;
-                    bool active = !face && clampedFrac > 0.005f && (idx / 36f) <= clampedFrac;
-                    if (!face && !active) continue;
+                    if (!face && !(clampedFrac > 0.005f && (idx / 36f) <= clampedFrac)) continue;
                     double angleRad = (-90.0 + idx * 10.0) * (Math.PI / 180.0);
                     float cos = (float)Math.Cos(angleRad);
                     float sin = (float)Math.Sin(angleRad);
                     float outerTickR = innerTickR + (major ? majorLen : minorLen);
-                    Pen p = active ? (major ? activeMajorPen : activeMinorPen)
-                                   : (major ? inactiveMajorPen : inactiveMinorPen);
-                    g.DrawLine(p,
+                    g.DrawLine(major ? majorPen : minorPen,
                         cx + cos * innerTickR, cy + sin * innerTickR,
                         cx + cos * outerTickR, cy + sin * outerTickR);
                 }
@@ -3529,6 +3528,7 @@ namespace PcActivityMonitor
             TextFormatFlags measureFlags = TextFormatFlags.NoPadding | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix;
 
             int y = startY;
+            using (var rowSep = new Pen(Theme.Hairline, 1f))
             for (int i = 0; i < visibleEvents; i++)
             {
                 TimelineEntry ev = _recentEvents[i];
@@ -3612,10 +3612,7 @@ namespace PcActivityMonitor
                 if (i < visibleEvents - 1)
                 {
                     int sepY = y + rowH + rowGap / 2;
-                    using (var rowSep = new Pen(Theme.Hairline, 1f))
-                    {
-                        g.DrawLine(rowSep, contentX, sepY, contentRight, sepY);
-                    }
+                    g.DrawLine(rowSep, contentX, sepY, contentRight, sepY);
                 }
 
                 y += rowH + rowGap;

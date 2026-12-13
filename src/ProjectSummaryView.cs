@@ -22,7 +22,8 @@ namespace PcActivityMonitor
             BackColor = Theme.CardSurface;
             ForeColor = Theme.TextPrimary;
             Font = Theme.FontBody;
-            Icon = NativeChrome.CreateAppIcon();
+            appIcon = NativeChrome.CreateAppIcon();
+            Icon = appIcon;
             HandleCreated += delegate { NativeChrome.Apply(this, Theme.IsDark); };
             var cancel = ButtonAt("取消", width - 172, height - 51);
             cancel.DialogResult = DialogResult.Cancel;
@@ -100,6 +101,22 @@ namespace PcActivityMonitor
             foreach (Control control in Controls)
                 if (control is TextBox || control is ComboBox) { control.Select(); break; }
         }
+
+        private Icon appIcon;
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing && appIcon != null)
+            {
+                Icon = null;
+            }
+            base.Dispose(disposing);
+            if (disposing && appIcon != null)
+            {
+                appIcon.Dispose();
+                appIcon = null;
+            }
+        }
     }
 
     internal sealed class ProjectSummaryView : UserControl
@@ -161,7 +178,7 @@ namespace PcActivityMonitor
 
         public void SetTotals(IDictionary<string, TimeSpan> totals, TimeSpan unassigned)
         {
-            lastTotals = totals;
+            lastTotals = totals ?? new Dictionary<string, TimeSpan>();
             lastUnassigned = unassigned;
             UpdateTimes();
         }

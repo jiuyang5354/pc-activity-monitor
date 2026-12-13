@@ -174,13 +174,15 @@ namespace PcActivityMonitor
                     else if (key == "TempHysteresisC")
                     {
                         double dVal;
-                        if (double.TryParse(val, NumberStyles.Float, CultureInfo.InvariantCulture, out dVal))
+                        if (double.TryParse(val, NumberStyles.Float, CultureInfo.InvariantCulture, out dVal) &&
+                            !double.IsNaN(dVal) && !double.IsInfinity(dVal))
                             policy.TempHysteresisC = Math.Max(0.0, Math.Min(15.0, dVal));
                     }
                     else if (key == "PercentHysteresis")
                     {
                         double dVal;
-                        if (double.TryParse(val, NumberStyles.Float, CultureInfo.InvariantCulture, out dVal))
+                        if (double.TryParse(val, NumberStyles.Float, CultureInfo.InvariantCulture, out dVal) &&
+                            !double.IsNaN(dVal) && !double.IsInfinity(dVal))
                             policy.PercentHysteresis = Math.Max(0.0, Math.Min(20.0, dVal));
                     }
                     else if (key.StartsWith("Rule.", StringComparison.Ordinal))
@@ -196,8 +198,21 @@ namespace PcActivityMonitor
                             if (parts.Length >= 3 &&
                                 bool.TryParse(parts[0].Trim(), out en) &&
                                 double.TryParse(parts[1].Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out w) &&
-                                double.TryParse(parts[2].Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out c))
+                                double.TryParse(parts[2].Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out c) &&
+                                !double.IsNaN(w) && !double.IsInfinity(w) &&
+                                !double.IsNaN(c) && !double.IsInfinity(c))
                             {
+                                MetricDefinition def = MonitorMetricCatalog.GetDefinition(mid);
+                                w = Math.Max(def.MinThreshold, Math.Min(def.MaxThreshold, w));
+                                c = Math.Max(def.MinThreshold, Math.Min(def.MaxThreshold, c));
+                                if (rule.LowerIsWorse)
+                                {
+                                    if (w < c) { double t = w; w = c; c = t; }
+                                }
+                                else
+                                {
+                                    if (w > c) { double t = w; w = c; c = t; }
+                                }
                                 rule.Enabled = en;
                                 rule.WarningThreshold = w;
                                 rule.CriticalThreshold = c;
@@ -311,23 +326,26 @@ namespace PcActivityMonitor
                     continue;
                 }
 
-                // Evaluate severity with thermal moving-average smoothing + hysteresis
-                double? raw = SmoothThermalValue(id, MonitorMetricCatalog.ExtractNumericValue(id, frame));
+                // Evaluate severity with thermal moving-average smoothing + Argus-style hysteresis
                 bool suppressBattery = (id == MonitorMetricId.Battery && (frame.BatteryCharging || !frame.HasBattery));
                 BluetoothPeripheralInfo lowBt = (id == MonitorMetricId.BtPrimaryBattery && frame.Bluetooth != null)
-                    ? frame.Bluetooth.GetLowestBatteryDevice()
+                    ? frame.Bluetooth.GetLowestDischargingBatteryDevice()
                     : null;
-                if (id == MonitorMetricId.BtPrimaryBattery && (lowBt == null || lowBt.IsCharging))
+                double? rawInput = id == MonitorMetricId.BtPrimaryBattery
+                    ? (lowBt != null && lowBt.BatteryPercent.HasValue ? (double?)lowBt.BatteryPercent.Value : null)
+                    : MonitorMetricCatalog.ExtractNumericValue(id, frame);
+                if (id == MonitorMetricId.BtPrimaryBattery && lowBt == null)
                 {
                     suppressBattery = true;
                 }
-                bool isCritical = false;
-                if (!suppressBattery && raw.HasValue && !double.IsNaN(raw.Value) && !double.IsInfinity(raw.Value))
-                {
-                    isCritical = rule.LowerIsWorse
-                        ? (raw.Value <= rule.CriticalThreshold)
-                        : (raw.Value >= rule.CriticalThreshold);
-                }
+                double? raw = SmoothThermalValue(id, rawInput);
+                MetricSeverity prevSev;
+                _latchedSeverity.TryGetValue(id, out prevSev);
+                MetricSeverity nextSev = suppressBattery
+                    ? MetricSeverity.Normal
+                    : policy.EvaluateSeverityWithHysteresis(id, raw, prevSev);
+                _latchedSeverity[id] = nextSev;
+                bool isCritical = nextSev == MetricSeverity.Critical;
 
                 if (!isCritical)
                 {
@@ -388,6 +406,7 @@ namespace PcActivityMonitor
 
         public event EventHandler MuteSessionRequested;
         public event EventHandler DisableAllPopupsRequested;
+        public event EventHandler AlertDismissed;
 
         protected override bool ShowWithoutActivation { get { return true; } }
 
@@ -409,7 +428,6 @@ namespace PcActivityMonitor
             StartPosition = FormStartPosition.Manual;
             AutoScaleMode = AutoScaleMode.None;
             DoubleBuffered = true;
-            Size = Theme.SSize(348, 128);
 
             _titleLabel.AutoSize = false;
             _titleLabel.TextAlign = ContentAlignment.MiddleLeft;
@@ -420,14 +438,21 @@ namespace PcActivityMonitor
             StyleBtn(_muteSessionBtn, "本次静默");
             StyleBtn(_disableAllBtn, "关闭预警弹窗");
 
-            _dismissBtn.Click += delegate { Hide(); };
+            _dismissBtn.Click += delegate
+            {
+                _autoCloseTimer.Stop();
+                Hide();
+                if (AlertDismissed != null) AlertDismissed(this, EventArgs.Empty);
+            };
             _muteSessionBtn.Click += delegate
             {
+                _autoCloseTimer.Stop();
                 Hide();
                 if (MuteSessionRequested != null) MuteSessionRequested(this, EventArgs.Empty);
             };
             _disableAllBtn.Click += delegate
             {
+                _autoCloseTimer.Stop();
                 Hide();
                 if (DisableAllPopupsRequested != null) DisableAllPopupsRequested(this, EventArgs.Empty);
             };
@@ -441,7 +466,11 @@ namespace PcActivityMonitor
             _autoCloseTimer.Tick += delegate
             {
                 _autoCloseTimer.Stop();
-                if (!IsDisposed && Visible) Hide();
+                if (!IsDisposed && Visible)
+                {
+                    Hide();
+                    if (AlertDismissed != null) AlertDismissed(this, EventArgs.Empty);
+                }
             };
 
             ApplyThemeAndLayout();

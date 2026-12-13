@@ -398,7 +398,7 @@ namespace PcActivityMonitor
                 if (propertyId == AutomationElementIdentifiers.IsKeyboardFocusableProperty.Id)
                     return true;
                 if (propertyId == AutomationElementIdentifiers.IsOffscreenProperty.Id)
-                    return _node.IsOffscreen || _root.IsHostHiddenOrMinimized() || BoundingRectangle.IsEmpty;
+                    return _node.IsOffscreen || BoundingRectangle.IsEmpty;
                 if (propertyId == AutomationElementIdentifiers.FrameworkIdProperty.Id)
                     return "WinForm";
                 return null;

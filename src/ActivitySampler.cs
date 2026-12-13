@@ -149,9 +149,25 @@ namespace PcActivityMonitor
 
                 int tables;
                 var connections = ReadConnections(out tables);
-                var byProcess = connections.ToLookup(connection => connection.ProcessId);
-                foreach (ProcessSample process in processes)
-                    process.Connections = byProcess[process.Id].ToList();
+                var byProcess = new Dictionary<int, List<Connection>>();
+                for (int i = 0; i < connections.Count; i++)
+                {
+                    Connection c = connections[i];
+                    List<Connection> list;
+                    if (!byProcess.TryGetValue(c.ProcessId, out list))
+                    {
+                        list = new List<Connection>(4);
+                        byProcess[c.ProcessId] = list;
+                    }
+                    list.Add(c);
+                }
+                for (int i = 0; i < processes.Count; i++)
+                {
+                    ProcessSample process = processes[i];
+                    List<Connection> list;
+                    if (byProcess.TryGetValue(process.Id, out list))
+                        process.Connections = list;
+                }
 
                 int tcpCount = 0;
                 int udpCount = 0;
@@ -348,6 +364,7 @@ namespace PcActivityMonitor
                 {
                     SampleDiskBackground();
                 }
+                catch (Exception) { }
                 finally
                 {
                     long nextTick = Stopwatch.GetTimestamp() + Stopwatch.Frequency * DiskIntervalSeconds;
@@ -381,7 +398,7 @@ namespace PcActivityMonitor
             ulong? writeVal = null;
             try
             {
-                var options = new EnumerationOptions { Timeout = TimeSpan.FromSeconds(2), ReturnImmediately = true };
+                var options = new EnumerationOptions { Timeout = TimeSpan.FromSeconds(2), ReturnImmediately = true, Rewindable = false };
                 var query = new ObjectQuery("SELECT DiskReadBytesPersec, DiskWriteBytesPersec " +
                     "FROM Win32_PerfFormattedData_PerfDisk_PhysicalDisk WHERE Name='_Total'");
                 using (var search = new ManagementObjectSearcher(new ManagementScope(), query, options))
@@ -405,6 +422,7 @@ namespace PcActivityMonitor
             catch (COMException) { }
             catch (UnauthorizedAccessException) { }
             catch (InvalidOperationException) { }
+            catch (Exception) { }
 
             lock (diskLock)
             {
@@ -426,6 +444,10 @@ namespace PcActivityMonitor
                 {
                     if (!SampleGpuBackground())
                         intervalSeconds = GpuRetryBackoffSeconds;
+                }
+                catch (Exception)
+                {
+                    intervalSeconds = GpuRetryBackoffSeconds;
                 }
                 finally
                 {
@@ -517,25 +539,42 @@ namespace PcActivityMonitor
                     }
                     else if (status == PdhMoreData && bufferSize > 0 && bufferSize <= 32 * 1024 * 1024)
                     {
-                        IntPtr buffer = Marshal.AllocHGlobal((int)bufferSize);
-                        try
+                        for (int attempt = 0; attempt < 3 && status == PdhMoreData && bufferSize > 0 && bufferSize <= 32 * 1024 * 1024; attempt++)
                         {
-                            status = PdhGetFormattedCounterArrayW(gpuCounterHandle, PdhFmtDouble,
-                                ref bufferSize, ref itemCount, buffer);
-                            if (status == 0)
+                            uint allocSize = bufferSize + (attempt > 0 ? 4096u : 0u);
+                            IntPtr buffer = Marshal.AllocHGlobal((int)allocSize);
+                            try
                             {
-                                available = true;
-                                reading = AggregateGpuEngines(buffer, itemCount);
+                                uint cap = allocSize;
+                                itemCount = 0;
+                                status = PdhGetFormattedCounterArrayW(gpuCounterHandle, PdhFmtDouble,
+                                    ref cap, ref itemCount, buffer);
+                                if (status == 0)
+                                {
+                                    available = true;
+                                    reading = AggregateGpuEngines(buffer, itemCount);
+                                    break;
+                                }
+                                else if (status == PdhNoData)
+                                {
+                                    available = true;
+                                    reading = 0.0;
+                                    break;
+                                }
+                                else if (status == PdhMoreData)
+                                {
+                                    bufferSize = cap;
+                                }
                             }
-                            else if (status == PdhNoData)
+                            finally
                             {
-                                available = true;
-                                reading = 0.0;
+                                Marshal.FreeHGlobal(buffer);
                             }
                         }
-                        finally
+                        if (!available && status == PdhMoreData)
                         {
-                            Marshal.FreeHGlobal(buffer);
+                            // Transient engine count churn: keep cached GPU reading and retry on next normal interval.
+                            return true;
                         }
                     }
                     else
@@ -570,6 +609,11 @@ namespace PcActivityMonitor
                 return false;
             }
             catch (SEHException)
+            {
+                ClearCachedGpu();
+                return false;
+            }
+            catch (Exception)
             {
                 ClearCachedGpu();
                 return false;
@@ -709,11 +753,15 @@ namespace PcActivityMonitor
             return new IPEndPoint(address, port).ToString();
         }
 
+        private static readonly string[] TcpStates =
+        {
+            "绑定", "已关闭", "监听", "发送 SYN", "收到 SYN", "已建立", "FIN 等待 1",
+            "FIN 等待 2", "等待关闭", "关闭中", "最后确认", "等待释放", "已删除"
+        };
+
         private static string TcpState(int state)
         {
-            string[] states = { "绑定", "已关闭", "监听", "发送 SYN", "收到 SYN", "已建立", "FIN 等待 1",
-                "FIN 等待 2", "等待关闭", "关闭中", "最后确认", "等待释放", "已删除" };
-            return state >= 0 && state < states.Length ? states[state] : "未知";
+            return state >= 0 && state < TcpStates.Length ? TcpStates[state] : "未知";
         }
 
         private sealed class ImagePathEntry

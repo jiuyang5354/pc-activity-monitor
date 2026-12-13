@@ -26,6 +26,7 @@ namespace PcActivityMonitor
         private const int WS_EX_NOACTIVATE = 0x08000000;
         private const int WM_DPICHANGED = 0x02E0;
         private const int WM_SETTINGCHANGE = 0x001A;
+        private static readonly uint CurrentPid = (uint)System.Diagnostics.Process.GetCurrentProcess().Id;
 
         private readonly Timer _watchdog = new Timer { Interval = 550 };
         private readonly ToolTip _tooltip = new ToolTip { InitialDelay = 280, ReshowDelay = 120, AutoPopDelay = 12000 };
@@ -46,6 +47,7 @@ namespace PcActivityMonitor
         private Point _dragStartScreen;
         private int _dragStartOffsetX;
         private Rectangle _lastDockBounds;
+        private int _lastVisualKey = int.MinValue;
         private string _lastTooltipText = "";
 
         // GDI layered upload cache (zero-alloc steady state)
@@ -115,7 +117,7 @@ namespace PcActivityMonitor
         {
             _frame = frame;
             if (!_userVisible || IsDisposed) return;
-            UpdateHoverTooltip();
+            if (_hovered) UpdateHoverTooltip();
             if (!_suppressedByFullscreen && !_suppressedByAutoHide)
             {
                 RepositionAndRender(false);
@@ -158,10 +160,6 @@ namespace PcActivityMonitor
             int targetInterval = autoHideMode ? 250 : 550;
             if (_watchdog.Interval != targetInterval) _watchdog.Interval = targetInterval;
 
-            bool nextLight = ReadSystemTaskbarIsLight();
-            bool themeFlipped = nextLight != _taskbarIsLight;
-            _taskbarIsLight = nextLight;
-
             bool wantHideFull = _config.TaskbarAutoHideFullscreen && IsFullscreenActive();
             bool wantHideAuto = autoHideMode && IsTaskbarCurrentlyAutoHidden();
             if (wantHideFull || wantHideAuto)
@@ -182,11 +180,7 @@ namespace PcActivityMonitor
                 return;
             }
 
-            if (themeFlipped)
-            {
-                RepositionAndRender(true);
-            }
-            else if (!_dragging)
+            if (!_dragging)
             {
                 Rectangle desired = MeasureAndComputeDockRect();
                 if (!desired.IsEmpty && desired != _lastDockBounds)
@@ -269,16 +263,36 @@ namespace PcActivityMonitor
             return new Size(w, h);
         }
 
+        private bool HasCriticalAlert()
+        {
+            if (_frame == null || _alertPolicy == null) return false;
+            MetricReading rCpu = MonitorMetricCatalog.Evaluate(MonitorMetricId.CpuUsage, _frame, _alertPolicy);
+            MetricReading rGpuT = MonitorMetricCatalog.Evaluate(MonitorMetricId.GpuTemp, _frame, _alertPolicy);
+            MetricReading rMem = MonitorMetricCatalog.Evaluate(MonitorMetricId.MemUsage, _frame, _alertPolicy);
+            return rCpu.Severity == MetricSeverity.Critical
+                || rGpuT.Severity == MetricSeverity.Critical
+                || rMem.Severity == MetricSeverity.Critical;
+        }
+
         private void RepositionAndRender(bool forceLayout)
         {
             if (IsDisposed) return;
             Rectangle dock = MeasureAndComputeDockRect();
             if (dock.IsEmpty || dock.Width < 8 || dock.Height < 8) return;
 
-            if (forceLayout || dock != _lastDockBounds)
-            {
-                _lastDockBounds = dock;
-            }
+            bool highContrast = SystemInformation.HighContrast;
+            bool darkBar = !_taskbarIsLight;
+            bool paused = _frame != null && _frame.Paused;
+            bool hasCritical = !paused && HasCriticalAlert();
+            int visualKey = (paused ? 1 : 0) | (hasCritical ? 2 : 0) | (darkBar ? 4 : 0)
+                | (highContrast ? 8 : 0) | (_hovered ? 16 : 0)
+                | (dock.Width << 8) | (dock.Height << 18);
+
+            if (!forceLayout && dock == _lastDockBounds && visualKey == _lastVisualKey && _surface != null)
+                return;
+
+            _lastDockBounds = dock;
+            _lastVisualKey = visualKey;
 
             if (_surface == null || _surface.Width != dock.Width || _surface.Height != dock.Height)
             {
@@ -286,31 +300,24 @@ namespace PcActivityMonitor
                 _surface = new Bitmap(dock.Width, dock.Height, PixelFormat.Format32bppPArgb);
             }
 
-            RenderStripBitmap(_surface);
+            RenderStripBitmapCore(_surface, highContrast, darkBar, paused, hasCritical);
             if (!IsHandleCreated) CreateHandle();
             UploadLayeredFrame(dock, _surface);
         }
 
         private void RenderStripBitmap(Bitmap bmp)
         {
-            int w = bmp.Width;
-            int h = bmp.Height;
-
             bool highContrast = SystemInformation.HighContrast;
             bool darkBar = !_taskbarIsLight;
             bool paused = _frame != null && _frame.Paused;
+            bool hasCritical = !paused && HasCriticalAlert();
+            RenderStripBitmapCore(bmp, highContrast, darkBar, paused, hasCritical);
+        }
 
-            // Check if any key sensor is in Critical state so we can show a subtle Signal Orange alert dot
-            bool hasCritical = false;
-            if (_frame != null && _alertPolicy != null)
-            {
-                MetricReading rCpu = MonitorMetricCatalog.Evaluate(MonitorMetricId.CpuUsage, _frame, _alertPolicy);
-                MetricReading rGpuT = MonitorMetricCatalog.Evaluate(MonitorMetricId.GpuTemp, _frame, _alertPolicy);
-                MetricReading rMem = MonitorMetricCatalog.Evaluate(MonitorMetricId.MemUsage, _frame, _alertPolicy);
-                hasCritical = rCpu.Severity == MetricSeverity.Critical
-                    || rGpuT.Severity == MetricSeverity.Critical
-                    || rMem.Severity == MetricSeverity.Critical;
-            }
+        private void RenderStripBitmapCore(Bitmap bmp, bool highContrast, bool darkBar, bool paused, bool hasCritical)
+        {
+            int w = bmp.Width;
+            int h = bmp.Height;
 
             Color hoverBg = highContrast
                 ? Color.FromArgb(40, SystemColors.Highlight)
@@ -348,10 +355,14 @@ namespace PcActivityMonitor
                 {
                     using (var cbr = new SolidBrush(SystemColors.Highlight))
                         g.FillEllipse(cbr, iconRect);
-                    using (var kFont = new Font(Theme.NumberFamily, Math.Max(8f, iconS * 0.55f), FontStyle.Bold, GraphicsUnit.Pixel))
-                    using (var kBr = new SolidBrush(SystemColors.HighlightText))
-                    using (var cf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
-                        g.DrawString("K", kFont, kBr, iconRect, cf);
+                    using (var fam = new FontFamily(Theme.NumberFamily))
+                    {
+                        FontStyle kStyle = fam.IsStyleAvailable(FontStyle.Bold) ? FontStyle.Bold : FontStyle.Regular;
+                        using (var kFont = new Font(fam, Math.Max(8f, iconS * 0.55f), kStyle, GraphicsUnit.Pixel))
+                        using (var kBr = new SolidBrush(SystemColors.HighlightText))
+                        using (var cf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
+                            g.DrawString("K", kFont, kBr, iconRect, cf);
+                    }
                 }
                 else
                 {
@@ -427,21 +438,22 @@ namespace PcActivityMonitor
         {
             base.OnMouseEnter(e);
             _hovered = true;
-            if (_userVisible && !_suppressedByFullscreen) RepositionAndRender(false);
+            UpdateHoverTooltip();
+            if (_userVisible && !_suppressedByFullscreen && !_suppressedByAutoHide) RepositionAndRender(false);
         }
 
         protected override void OnMouseLeave(EventArgs e)
         {
             base.OnMouseLeave(e);
             _hovered = false;
-            if (_userVisible && !_suppressedByFullscreen) RepositionAndRender(false);
+            if (_userVisible && !_suppressedByFullscreen && !_suppressedByAutoHide) RepositionAndRender(false);
         }
 
         protected override void OnMouseDown(MouseEventArgs e)
         {
             base.OnMouseDown(e);
             if (e.Button == MouseButtons.Left && (Control.ModifierKeys & Keys.Shift) != 0 &&
-                (_config == null || !_config.WidgetLockPosition))
+                _config != null && !_config.WidgetLockPosition)
             {
                 _dragging = true;
                 _dragStartScreen = Cursor.Position;
@@ -453,7 +465,7 @@ namespace PcActivityMonitor
         protected override void OnMouseMove(MouseEventArgs e)
         {
             base.OnMouseMove(e);
-            if (_dragging)
+            if (_dragging && _config != null)
             {
                 int dx = Cursor.Position.X - _dragStartScreen.X;
                 _config.TaskbarOffsetX = _dragStartOffsetX + dx;
@@ -468,7 +480,7 @@ namespace PcActivityMonitor
             {
                 _dragging = false;
                 Capture = false;
-                if (OffsetChanged != null) OffsetChanged(_config.TaskbarOffsetX);
+                if (_config != null && OffsetChanged != null) OffsetChanged(_config.TaskbarOffsetX);
                 return;
             }
 
@@ -539,7 +551,7 @@ namespace PcActivityMonitor
             if (m.Msg == WM_DPICHANGED || m.Msg == WM_SETTINGCHANGE)
             {
                 _taskbarIsLight = ReadSystemTaskbarIsLight();
-                if (_userVisible && !_suppressedByFullscreen) RepositionAndRender(true);
+                if (_userVisible && !_suppressedByFullscreen && !_suppressedByAutoHide) RepositionAndRender(true);
             }
             base.WndProc(ref m);
         }
@@ -573,7 +585,7 @@ namespace PcActivityMonitor
                 // Never treat our own Kora windows as fullscreen apps
                 uint fgPid;
                 GetWindowThreadProcessId(fg, out fgPid);
-                if (fgPid == (uint)System.Diagnostics.Process.GetCurrentProcess().Id)
+                if (fgPid == CurrentPid)
                     return false;
 
                 IntPtr taskbar = FindWindowW("Shell_TrayWnd", null);

@@ -38,6 +38,7 @@ namespace PcActivityMonitor
         private DailyActivitySnapshot todaySnapshot;
         private DateTime today = DateTime.Today;
         private List<DailyActivitySnapshot> pastWeek;
+        private List<DailyActivitySnapshot> pastHeatmap;
         private Dictionary<string, TimeSpan> pastTotals;
         private bool changingDate;
         private Point dragStart;
@@ -50,7 +51,7 @@ namespace PcActivityMonitor
             this.tracker = tracker;
             projects = new ProjectSummaryView(rules);
             SuspendLayout();
-            AccessibleName = "时间使用";
+            AccessibleName = "时间分布";
             AutoScaleMode = AutoScaleMode.None;
             heading.Text = "今日活动";
             heading.TextAlign = ContentAlignment.MiddleLeft;
@@ -58,7 +59,7 @@ namespace PcActivityMonitor
             summary.TextAlign = ContentAlignment.MiddleLeft;
             empty.Text = "等待记录前台应用活动";
             empty.TextAlign = ContentAlignment.MiddleCenter;
-            tabs.AccessibleName = "时间使用视图";
+            tabs.AccessibleName = "时间分布视图";
             tabs.SetItems(new SegmentedTabItem { Label = "活动", Value = "DAY" },
                 new SegmentedTabItem { Label = "项目", Value = "PROJECTS" },
                 new SegmentedTabItem { Label = "近7天", Value = "WEEK" },
@@ -66,7 +67,7 @@ namespace PcActivityMonitor
             tabs.SelectedIndexChanged += delegate
             {
                 pastWeek = null;
-                RefreshSelection();
+                RefreshSelection(tabs.SelectedIndex == 3);
             };
             heatmap.DateSelected += delegate(object sender, DateTime dt)
             {
@@ -256,20 +257,24 @@ namespace PcActivityMonitor
                     datePicker.MaxDate = clamped;
                     if (following) datePicker.Value = clamped;
                     pastWeek = null;
+                    pastHeatmap = null;
                 }
                 finally { changingDate = false; }
             }
-            if (tabs.SelectedIndex == 2 || datePicker.Value.Date == today || snapshot == null) RefreshSelection();
+            if (tabs.SelectedIndex == 2 || tabs.SelectedIndex == 3 || datePicker.Value.Date == today || snapshot == null) RefreshSelection(false);
         }
 
-        private void RefreshSelection()
+        private void RefreshSelection(bool playHeatmapEntrance = false)
         {
             ShowTab();
             if (tabs.SelectedIndex == 3)
             {
-                List<DailyActivitySnapshot> range = tracker.GetRange(today.AddDays(-48), today.AddDays(-1));
+                if (pastHeatmap == null)
+                    pastHeatmap = tracker.GetRange(today.AddDays(-48), today.AddDays(-1));
+                var range = new List<DailyActivitySnapshot>(pastHeatmap.Count + 1);
+                range.AddRange(pastHeatmap);
                 range.Add(todaySnapshot ?? tracker.GetDay(today));
-                heatmap.SetDays(range, true);
+                heatmap.SetDays(range, playHeatmapEntrance);
                 ActivityHeatmapStats hs = heatmap.Stats;
                 summary.Text = today.AddDays(-48).ToString("yyyy-MM-dd") + " 至 " + today.ToString("yyyy-MM-dd")
                     + "  |  活跃 " + hs.ActiveDays + " 天  |  当前连续 " + hs.CurrentStreak + " 天";
@@ -373,7 +378,7 @@ namespace PcActivityMonitor
             bool week = tabs.SelectedIndex == 2;
             DateTime last = week ? today : datePicker.Value.Date;
             DateTime first = week ? last.AddDays(-6) : last;
-            List<DailyActivitySnapshot> days = week ? new List<DailyActivitySnapshot>(pastWeek) : new List<DailyActivitySnapshot>();
+            List<DailyActivitySnapshot> days = week && pastWeek != null ? new List<DailyActivitySnapshot>(pastWeek) : new List<DailyActivitySnapshot>();
             DailyActivitySnapshot lastSnapshot = week ? todaySnapshot : snapshot;
             if (lastSnapshot != null) days.Add(lastSnapshot);
             using (var dialog = new SaveFileDialog { Title = "导出活动明细", Filter = "CSV 文件 (*.csv)|*.csv",
@@ -385,7 +390,7 @@ namespace PcActivityMonitor
                 try
                 {
                     using (var writer = new StreamWriter(temp, false, new UTF8Encoding(true))) WriteCsv(writer, days, rules);
-                    if (File.Exists(dialog.FileName)) File.Replace(temp, dialog.FileName, null);
+                    if (File.Exists(dialog.FileName)) File.Replace(temp, dialog.FileName, null, true);
                     else File.Move(temp, dialog.FileName);
                     exportCsv.TriggerSuccessMorph("已导出");
                 }
@@ -429,7 +434,8 @@ namespace PcActivityMonitor
 
         private void ThemeChanged(object sender, EventArgs e)
         {
-            BackColor = empty.BackColor = grid.BackgroundColor = Theme.CardSurface;
+            BackColor = Theme.Canvas;
+            empty.BackColor = grid.BackgroundColor = Theme.CardSurface;
             heading.Font = Theme.FontDisplay;
             heading.ForeColor = Theme.TextPrimary;
             summary.Font = empty.Font = Theme.FontSmall;

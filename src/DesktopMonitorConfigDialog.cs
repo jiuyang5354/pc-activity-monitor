@@ -46,11 +46,10 @@ namespace PcActivityMonitor
         private readonly Panel[] _pages = new Panel[4];
         private int _footerTopY;
 
-        // Tab 1: Mode & Liquid Glass 4-Edge Fusion (05-liquid-dock)
+        // Tab 1: Mode & Liquid Glass 4-Edge Fusion
         private readonly ComboBox _modeCombo = new ComboBox();
         private readonly ComboBox _dockEdgeCombo = new ComboBox();
         private static readonly int[] DockEdgeOrder = new int[] { 1, 3, 4, 2, 0 };
-        private readonly CheckBox _notchHoverCheck = new CheckBox();
         private readonly CheckBox _autoHideCheck = new CheckBox();
         private readonly NumericUpDown _smoothKBox = new NumericUpDown();
         private readonly NumericUpDown _detachBox = new NumericUpDown();
@@ -59,17 +58,16 @@ namespace PcActivityMonitor
         private readonly CheckBox _clickThroughCheck = new CheckBox();
         private readonly CheckBox _lockPosCheck = new CheckBox();
         private readonly CheckBox _hudEdgeAutoHideCheck = new CheckBox();
-        private readonly ComboBox _densityCombo = new ComboBox();
+        private readonly ComboBox _captureCompatCombo = new ComboBox();
         private readonly ComboBox _netUnitCombo = new ComboBox();
         private readonly NumericUpDown _opacityBox = new NumericUpDown();
         private readonly NumericUpDown _fontScaleBox = new NumericUpDown();
 
-        // Tab 2: Metric Slots, Reorder & Custom Labels
+        // Tab 2: Floating Island Metric Slots & Custom Short Labels
         private readonly ComboBox _hudHeroCombo = new ComboBox();
         private readonly ComboBox _hudSecCombo = new ComboBox();
         private readonly ComboBox[] _hudDetailCombos = new ComboBox[4];
-        private readonly CheckedListBox _taskbarList = new CheckedListBox();
-        private readonly CheckBox _twoLineCheck = new CheckBox();
+        private readonly ListBox _metricLabelList = new ListBox();
         private readonly TextBox _customLabelBox = new TextBox();
         private readonly Button _applyLabelBtn = new Button();
         private readonly Button _resetOffsetBtn = new Button();
@@ -81,6 +79,7 @@ namespace PcActivityMonitor
         private readonly NumericUpDown _tempHystBox = new NumericUpDown();
         private readonly NumericUpDown _pctHystBox = new NumericUpDown();
         private readonly List<AlertRowUi> _alertRows = new List<AlertRowUi>();
+        private readonly Icon _appIcon;
 
         public HudDisplayConfig ResultDisplayConfig { get { return _workingDisplay; } }
         public AlertPolicy ResultAlertPolicy { get { return _workingAlert; } }
@@ -102,7 +101,8 @@ namespace PcActivityMonitor
             BackColor = Theme.Canvas;
             ForeColor = Theme.TextPrimary;
             Font = Theme.FontBody;
-            Icon = NativeChrome.CreateAppIcon();
+            _appIcon = NativeChrome.CreateAppIcon();
+            Icon = _appIcon;
             KeyPreview = true;
             SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint, true);
 
@@ -167,7 +167,7 @@ namespace PcActivityMonitor
             _segTabs.Bounds = new Rectangle(pad, Theme.S(14), ClientSize.Width - pad * 2, segH);
             _segTabs.SetItems(
                 new SegmentedTabItem { Value = "0", Label = "桌面形态与外观", Icon = IconKind.Hud },
-                new SegmentedTabItem { Value = "1", Label = "指标与排序", Icon = IconKind.Timeline },
+                new SegmentedTabItem { Value = "1", Label = "指标与短标签", Icon = IconKind.Timeline },
                 new SegmentedTabItem { Value = "2", Label = "阈值与防抖", Icon = IconKind.Alert },
                 new SegmentedTabItem { Value = "3", Label = "传感器源", Icon = IconKind.Cpu }
             );
@@ -288,12 +288,12 @@ namespace PcActivityMonitor
                     tb.BackColor = Theme.IsDark ? Theme.Raised : Theme.CardSurface;
                     tb.ForeColor = Theme.TextPrimary;
                 }
-                else if (c is CheckedListBox)
+                else if (c is ListBox)
                 {
-                    var clb = (CheckedListBox)c;
-                    clb.BorderStyle = BorderStyle.FixedSingle;
-                    clb.BackColor = Theme.IsDark ? Theme.Well : Theme.Card;
-                    clb.ForeColor = Theme.TextPrimary;
+                    var lb = (ListBox)c;
+                    lb.BorderStyle = BorderStyle.FixedSingle;
+                    lb.BackColor = Theme.IsDark ? Theme.Well : Theme.Card;
+                    lb.ForeColor = Theme.TextPrimary;
                 }
                 else if (c is CheckBox)
                 {
@@ -327,7 +327,7 @@ namespace PcActivityMonitor
             page.Controls.Add(_modeCombo);
             y += Theme.S(34);
 
-            AddSectionHeader(page, "悬浮岛液化贴边物理与吸附阈值（05-liquid-dock）", x, y);
+            AddSectionHeader(page, "悬浮岛液化贴边物理与吸附阈值", x, y);
             y += Theme.S(24);
 
             AddLabel(page, "贴边位置：", x, y + Theme.S(3), Theme.S(84));
@@ -359,18 +359,7 @@ namespace PcActivityMonitor
             page.Controls.Add(_monitorCombo);
             y += Theme.S(32);
 
-            _notchHoverCheck.Text = "悬停 180ms 自动弹簧展开控制中心";
-            _notchHoverCheck.AutoSize = true;
-            _notchHoverCheck.Location = new Point(x, y);
-            page.Controls.Add(_notchHoverCheck);
-
-            _autoHideCheck.Text = "全屏游戏 / 视频时自动隐藏";
-            _autoHideCheck.AutoSize = true;
-            _autoHideCheck.Location = new Point(x + halfW + Theme.S(14), y);
-            page.Controls.Add(_autoHideCheck);
-            y += Theme.S(28);
-
-            // 05-liquid-dock physics tuning row
+            // Liquid-dock physics tuning row
             int thirdW = (w - Theme.S(16)) / 3;
             AddLabel(page, "融合 k：", x, y + Theme.S(3), Theme.S(54));
             _smoothKBox.Minimum = 12; _smoothKBox.Maximum = 44;
@@ -388,14 +377,14 @@ namespace PcActivityMonitor
             page.Controls.Add(_snapBox);
             y += Theme.S(36);
 
-            AddSectionHeader(page, "全局精细排版与交互控制（参考 LiteMonitor）", x, y);
+            AddSectionHeader(page, "外观、录屏兼容与交互控制", x, y);
             y += Theme.S(24);
 
-            AddLabel(page, "信息密度：", x, y + Theme.S(3), Theme.S(84));
-            _densityCombo.DropDownStyle = ComboBoxStyle.DropDownList;
-            _densityCombo.Bounds = new Rectangle(x + Theme.S(88), y, halfW - Theme.S(88), Theme.S(24));
-            _densityCombo.Items.AddRange(new object[] { "紧致 (Compact)", "标准 (Standard)", "宽松 (Relaxed)" });
-            page.Controls.Add(_densityCombo);
+            AddLabel(page, "录屏兼容：", x, y + Theme.S(3), Theme.S(84));
+            _captureCompatCombo.DropDownStyle = ComboBoxStyle.DropDownList;
+            _captureCompatCombo.Bounds = new Rectangle(x + Theme.S(88), y, halfW - Theme.S(88), Theme.S(24));
+            _captureCompatCombo.Items.AddRange(new object[] { "自动检测 ShadowPlay", "始终排除捕获（隐藏）", "允许录屏捕获（可见）" });
+            page.Controls.Add(_captureCompatCombo);
 
             AddLabel(page, "网速单位：", x + halfW + Theme.S(14), y + Theme.S(3), Theme.S(76));
             _netUnitCombo.DropDownStyle = ComboBoxStyle.DropDownList;
@@ -414,6 +403,12 @@ namespace PcActivityMonitor
             _fontScaleBox.Bounds = new Rectangle(x + halfW + Theme.S(100), y, Theme.S(78), Theme.S(22));
             page.Controls.Add(_fontScaleBox);
             y += Theme.S(32);
+
+            _autoHideCheck.Text = "全屏游戏 / 视频时自动隐藏悬浮岛与任务栏图标";
+            _autoHideCheck.AutoSize = true;
+            _autoHideCheck.Location = new Point(x, y);
+            page.Controls.Add(_autoHideCheck);
+            y += Theme.S(26);
 
             _clickThroughCheck.Text = "鼠标穿透（不拦截底层点击 · 按 Ctrl+Alt+L 或托盘随时开关）";
             _clickThroughCheck.AutoSize = true;
@@ -465,60 +460,35 @@ namespace PcActivityMonitor
             }
             y += Theme.S(64);
 
-            AddSectionHeader(page, "任务栏监控条（勾选 1–5 项 · 支持上下排序与自定义短标签）", x, y);
+            AddSectionHeader(page, "自定义指标短标签（用于悬浮岛胶囊与详情槽显示）", x, y);
             y += Theme.S(24);
 
-            int listW = w - Theme.S(126);
-            _taskbarList.CheckOnClick = true;
-            _taskbarList.Bounds = new Rectangle(x, y, listW, Theme.S(180));
-            _taskbarList.BackColor = Theme.Well;
-            _taskbarList.ForeColor = Theme.TextPrimary;
-            _taskbarList.BorderStyle = BorderStyle.FixedSingle;
-            _taskbarList.ItemCheck += delegate(object sender, ItemCheckEventArgs e)
-            {
-                if (e.NewValue == CheckState.Checked && _taskbarList.CheckedItems.Count >= 5)
-                {
-                    e.NewValue = CheckState.Unchecked;
-                }
-            };
-            _taskbarList.SelectedIndexChanged += delegate { SyncSelectedMetricCustomLabel(); };
-            page.Controls.Add(_taskbarList);
+            int listW = w - Theme.S(134);
+            _metricLabelList.Bounds = new Rectangle(x, y, listW, Theme.S(210));
+            _metricLabelList.BackColor = Theme.Well;
+            _metricLabelList.ForeColor = Theme.TextPrimary;
+            _metricLabelList.BorderStyle = BorderStyle.FixedSingle;
+            _metricLabelList.SelectedIndexChanged += delegate { SyncSelectedMetricCustomLabel(); };
+            page.Controls.Add(_metricLabelList);
 
-            int sideX = x + listW + Theme.S(10);
-            int sideW = Theme.S(116);
-            var upBtn = MakeActionButton("↑ 上移顺序", false);
-            upBtn.Bounds = new Rectangle(sideX, y, sideW, Theme.S(26));
-            upBtn.Click += delegate { MoveSelectedTaskbarItem(-1); };
-            page.Controls.Add(upBtn);
-
-            var downBtn = MakeActionButton("↓ 下移顺序", false);
-            downBtn.Bounds = new Rectangle(sideX, y + Theme.S(30), sideW, Theme.S(26));
-            downBtn.Click += delegate { MoveSelectedTaskbarItem(1); };
-            page.Controls.Add(downBtn);
-
-            AddLabel(page, "自定义短标签：", sideX, y + Theme.S(62), sideW);
-            _customLabelBox.Bounds = new Rectangle(sideX, y + Theme.S(82), sideW, Theme.S(22));
+            int sideX = x + listW + Theme.S(12);
+            int sideW = Theme.S(122);
+            AddLabel(page, "自定义短标签：", sideX, y, sideW);
+            _customLabelBox.Bounds = new Rectangle(sideX, y + Theme.S(22), sideW, Theme.S(24));
             _customLabelBox.MaxLength = 8;
             page.Controls.Add(_customLabelBox);
 
-            _applyLabelBtn.Text = "应用标签";
+            _applyLabelBtn.Text = "应用短标签";
             _applyLabelBtn.FlatStyle = FlatStyle.Flat;
             _applyLabelBtn.Font = Theme.FontSmall;
-            _applyLabelBtn.Bounds = new Rectangle(sideX, y + Theme.S(106), sideW, Theme.S(22));
+            _applyLabelBtn.Bounds = new Rectangle(sideX, y + Theme.S(52), sideW, Theme.S(26));
             _applyLabelBtn.Click += delegate { ApplySelectedMetricCustomLabel(); };
             page.Controls.Add(_applyLabelBtn);
-
-            y += Theme.S(136);
-
-            _twoLineCheck.Text = "任务栏双行紧凑排版";
-            _twoLineCheck.AutoSize = true;
-            _twoLineCheck.Location = new Point(x, y + Theme.S(2));
-            page.Controls.Add(_twoLineCheck);
 
             _resetOffsetBtn.Text = "重置任务栏偏移";
             _resetOffsetBtn.FlatStyle = FlatStyle.Flat;
             _resetOffsetBtn.Font = Theme.FontSmall;
-            _resetOffsetBtn.Bounds = new Rectangle(x + w - Theme.S(112), y, Theme.S(112), Theme.S(24));
+            _resetOffsetBtn.Bounds = new Rectangle(sideX, y + Theme.S(184), sideW, Theme.S(26));
             _resetOffsetBtn.Click += delegate { _workingDisplay.TaskbarOffsetX = 0; _resetOffsetBtn.Text = "偏移已归零"; };
             page.Controls.Add(_resetOffsetBtn);
         }
@@ -648,7 +618,9 @@ namespace PcActivityMonitor
                             Verb = "runas"
                         };
                         System.Diagnostics.Process.Start(psi);
-                        Environment.Exit(0);
+                        DialogResult = DialogResult.Cancel;
+                        Close();
+                        Application.Exit();
                     }
                     catch (Exception) { }
                 };
@@ -667,31 +639,15 @@ namespace PcActivityMonitor
             }
         }
 
-        private void PopulateTaskbarListOrdered()
+        private void PopulateMetricLabelList()
         {
-            _taskbarList.Items.Clear();
-            var added = new HashSet<MonitorMetricId>();
-            // First add user's currently selected items in their exact saved order
-            for (int i = 0; i < _workingDisplay.TaskbarMetrics.Count; i++)
-            {
-                MonitorMetricId id = _workingDisplay.TaskbarMetrics[i];
-                if (added.Add(id))
-                {
-                    MetricDefinition d = MonitorMetricCatalog.GetDefinition(id);
-                    int idx = _taskbarList.Items.Add(new MetricComboItem { Id = id, Text = FormatMetricListCaption(d) });
-                    _taskbarList.SetItemChecked(idx, true);
-                }
-            }
-            // Then append remaining metrics unchecked
+            _metricLabelList.Items.Clear();
             MetricDefinition[] defs = MonitorMetricCatalog.GetAll();
             for (int i = 0; i < defs.Length; i++)
             {
-                if (added.Add(defs[i].Id))
-                {
-                    _taskbarList.Items.Add(new MetricComboItem { Id = defs[i].Id, Text = FormatMetricListCaption(defs[i]) });
-                }
+                _metricLabelList.Items.Add(new MetricComboItem { Id = defs[i].Id, Text = FormatMetricListCaption(defs[i]) });
             }
-            if (_taskbarList.Items.Count > 0) _taskbarList.SelectedIndex = 0;
+            if (_metricLabelList.Items.Count > 0) _metricLabelList.SelectedIndex = 0;
         }
 
         private string FormatMetricListCaption(MetricDefinition d)
@@ -700,23 +656,9 @@ namespace PcActivityMonitor
             return d.DisplayName + "  [" + shortLbl + "]";
         }
 
-        private void MoveSelectedTaskbarItem(int delta)
-        {
-            int idx = _taskbarList.SelectedIndex;
-            int target = idx + delta;
-            if (idx < 0 || target < 0 || target >= _taskbarList.Items.Count) return;
-
-            object item = _taskbarList.Items[idx];
-            bool wasChecked = _taskbarList.GetItemChecked(idx);
-            _taskbarList.Items.RemoveAt(idx);
-            _taskbarList.Items.Insert(target, item);
-            _taskbarList.SetItemChecked(target, wasChecked);
-            _taskbarList.SelectedIndex = target;
-        }
-
         private void SyncSelectedMetricCustomLabel()
         {
-            MetricComboItem item = _taskbarList.SelectedItem as MetricComboItem;
+            MetricComboItem item = _metricLabelList.SelectedItem as MetricComboItem;
             if (item == null) { _customLabelBox.Text = ""; return; }
             MetricDefinition d = MonitorMetricCatalog.GetDefinition(item.Id);
             _customLabelBox.Text = _workingDisplay.ResolveShortLabel(item.Id, d.ShortLabel);
@@ -724,8 +666,8 @@ namespace PcActivityMonitor
 
         private void ApplySelectedMetricCustomLabel()
         {
-            int idx = _taskbarList.SelectedIndex;
-            MetricComboItem item = _taskbarList.SelectedItem as MetricComboItem;
+            int idx = _metricLabelList.SelectedIndex;
+            MetricComboItem item = _metricLabelList.SelectedItem as MetricComboItem;
             if (idx < 0 || item == null) return;
             string txt = (_customLabelBox.Text ?? "").Trim();
             MetricDefinition d = MonitorMetricCatalog.GetDefinition(item.Id);
@@ -734,10 +676,8 @@ namespace PcActivityMonitor
             else
                 _workingDisplay.CustomShortLabels[item.Id] = txt;
 
-            bool chk = _taskbarList.GetItemChecked(idx);
             item.Text = FormatMetricListCaption(d);
-            _taskbarList.Items[idx] = item;
-            _taskbarList.SetItemChecked(idx, chk);
+            _metricLabelList.Items[idx] = item;
         }
 
         private void LoadValuesToUi()
@@ -746,8 +686,7 @@ namespace PcActivityMonitor
             _modeCombo.SelectedIndex = modeIdx >= 0 ? modeIdx : 1;
             int edgeIdx = Array.IndexOf(DockEdgeOrder, _workingDisplay.HudDockedEdge);
             _dockEdgeCombo.SelectedIndex = edgeIdx >= 0 ? edgeIdx : 0;
-            _notchHoverCheck.Checked = _workingDisplay.NotchHoverExpand;
-            _autoHideCheck.Checked = _workingDisplay.HudAutoHideFullscreen || _workingDisplay.TaskbarAutoHideFullscreen || _workingDisplay.NotchAutoHideFullscreen;
+            _autoHideCheck.Checked = _workingDisplay.HudAutoHideFullscreen || _workingDisplay.TaskbarAutoHideFullscreen;
             _smoothKBox.Value = ClampDec(_workingDisplay.NotchSmoothK, _smoothKBox.Minimum, _smoothKBox.Maximum);
             _detachBox.Value = ClampDec(_workingDisplay.NotchDetachThreshold, _detachBox.Minimum, _detachBox.Maximum);
             _snapBox.Value = ClampDec(_workingDisplay.NotchSnapThreshold, _snapBox.Minimum, _snapBox.Maximum);
@@ -756,7 +695,7 @@ namespace PcActivityMonitor
             if (monIdx < 0 || monIdx >= _monitorCombo.Items.Count) monIdx = 0;
             _monitorCombo.SelectedIndex = monIdx;
 
-            _densityCombo.SelectedIndex = Math.Max(0, Math.Min(2, (int)_workingDisplay.Density));
+            _captureCompatCombo.SelectedIndex = Math.Max(0, Math.Min(2, (int)_workingDisplay.CaptureCompat));
             _netUnitCombo.SelectedIndex = Math.Max(0, Math.Min(2, (int)_workingDisplay.NetUnitMode));
             _opacityBox.Value = ClampDec(_workingDisplay.WidgetOpacityPercent, _opacityBox.Minimum, _opacityBox.Maximum);
             _fontScaleBox.Value = ClampDec(_workingDisplay.FontScalePercent, _fontScaleBox.Minimum, _fontScaleBox.Maximum);
@@ -771,8 +710,7 @@ namespace PcActivityMonitor
                 SelectMetricCombo(_hudDetailCombos[i], _workingDisplay.HudDetailMetrics[i]);
             }
 
-            PopulateTaskbarListOrdered();
-            _twoLineCheck.Checked = _workingDisplay.TaskbarTwoLine;
+            PopulateMetricLabelList();
 
             _colorWarnCheck.Checked = _workingAlert.ColorHighlightEnabled;
             _popupEnabledCheck.Checked = _workingAlert.PopupEnabled;
@@ -802,7 +740,6 @@ namespace PcActivityMonitor
 
             int eIdx = Math.Max(0, Math.Min(DockEdgeOrder.Length - 1, _dockEdgeCombo.SelectedIndex));
             _workingDisplay.HudDockedEdge = DockEdgeOrder[eIdx];
-            _workingDisplay.NotchHoverExpand = _notchHoverCheck.Checked;
             _workingDisplay.NotchAutoHideFullscreen = _autoHideCheck.Checked;
             _workingDisplay.TaskbarAutoHideFullscreen = _autoHideCheck.Checked;
             _workingDisplay.HudAutoHideFullscreen = _autoHideCheck.Checked;
@@ -810,7 +747,7 @@ namespace PcActivityMonitor
             _workingDisplay.NotchDetachThreshold = (int)_detachBox.Value;
             _workingDisplay.NotchSnapThreshold = (int)_snapBox.Value;
             _workingDisplay.MonitorIndex = _monitorCombo.SelectedIndex - 1;
-            _workingDisplay.Density = (WidgetDensity)Math.Max(0, Math.Min(2, _densityCombo.SelectedIndex));
+            _workingDisplay.CaptureCompat = (CaptureCompatMode)Math.Max(0, Math.Min(2, _captureCompatCombo.SelectedIndex));
             _workingDisplay.NetUnitMode = (NetRateUnitMode)Math.Max(0, Math.Min(2, _netUnitCombo.SelectedIndex));
             _workingDisplay.WidgetOpacityPercent = (int)_opacityBox.Value;
             _workingDisplay.FontScalePercent = (int)_fontScaleBox.Value;
@@ -825,21 +762,6 @@ namespace PcActivityMonitor
                 _workingDisplay.HudDetailMetrics[i] = ReadMetricCombo(_hudDetailCombos[i], _workingDisplay.HudDetailMetrics[i]);
             }
 
-            // Preserve user's ordered checklist sequence!
-            var selectedBar = new List<MonitorMetricId>();
-            for (int i = 0; i < _taskbarList.Items.Count && selectedBar.Count < 5; i++)
-            {
-                if (!_taskbarList.GetItemChecked(i)) continue;
-                MetricComboItem item = _taskbarList.Items[i] as MetricComboItem;
-                if (item != null && !selectedBar.Contains(item.Id)) selectedBar.Add(item.Id);
-            }
-            if (selectedBar.Count == 0)
-            {
-                MessageBox.Show(this, "任务栏监控条请至少勾选 1 项指标。", BrandAsset.AppName, MessageBoxButtons.OK, MessageBoxIcon.Information);
-                return false;
-            }
-            _workingDisplay.TaskbarMetrics = selectedBar;
-            _workingDisplay.TaskbarTwoLine = _twoLineCheck.Checked;
             _workingDisplay.Normalize();
 
             _workingAlert.ColorHighlightEnabled = _colorWarnCheck.Checked;
@@ -922,7 +844,7 @@ namespace PcActivityMonitor
                 Font = Theme.FontSmall,
                 Cursor = Cursors.Hand,
                 BackColor = primary ? Theme.Accent : Theme.CardSurface,
-                ForeColor = primary ? Color.White : Theme.TextPrimary
+                ForeColor = primary ? (Theme.IsDark ? Theme.OnLime : Color.White) : Theme.TextPrimary
             };
             b.FlatAppearance.BorderSize = 1;
             b.FlatAppearance.BorderColor = primary ? Theme.Accent : Theme.HairlineStrong;
@@ -957,7 +879,17 @@ namespace PcActivityMonitor
             dst.WidgetOpacityPercent = src.WidgetOpacityPercent;
             dst.FontScalePercent = src.FontScalePercent;
             dst.NetUnitMode = src.NetUnitMode;
+            dst.CaptureCompat = src.CaptureCompat;
             dst.CustomShortLabels = new Dictionary<MonitorMetricId, string>(src.CustomShortLabels);
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                if (_appIcon != null) _appIcon.Dispose();
+            }
+            base.Dispose(disposing);
         }
 
         private static void CopyAlert(AlertPolicy src, AlertPolicy dst)

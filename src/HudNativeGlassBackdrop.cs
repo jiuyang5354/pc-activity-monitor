@@ -44,7 +44,9 @@ namespace PcActivityMonitor
             if (_nativeFaulted || stageHwnd == IntPtr.Zero) return false;
             try
             {
-                if (NativeMethods.Klg_IsSupported() == 0) { _nativeFaulted = true; return false; }
+                int sup = NativeMethods.Klg_IsSupported();
+                _nativeEngineTouched = true;
+                if (sup == 0) { _nativeFaulted = true; return false; }
                 _panelId = NativeMethods.Klg_CreatePanelForStage(
                     stageHwnd, ownerHwnd, contentHwnd,
                     stageOriginPx.X, stageOriginPx.Y,
@@ -116,7 +118,9 @@ namespace PcActivityMonitor
             if (_nativeFaulted) return false;
             try
             {
-                if (NativeMethods.Klg_IsSupported() == 0) { _nativeFaulted = true; return false; }
+                int sup = NativeMethods.Klg_IsSupported();
+                _nativeEngineTouched = true;
+                if (sup == 0) { _nativeFaulted = true; return false; }
                 _panelId = backdropHwnd != IntPtr.Zero
                     ? NativeMethods.Klg_CreatePanelForHwnd(
                         backdropHwnd, ownerHwnd, contentHwnd,
@@ -445,6 +449,15 @@ namespace PcActivityMonitor
             Dispose();
         }
 
+        private static bool _nativeEngineTouched;
+
+        public static void ShutdownEngine()
+        {
+            if (!_nativeEngineTouched) return;
+            _nativeEngineTouched = false;
+            try { NativeMethods.Klg_Shutdown(); } catch { /* best effort */ }
+        }
+
         public void Dispose()
         {
             int id = _panelId;
@@ -460,76 +473,76 @@ namespace PcActivityMonitor
         {
             private const string Dll = "KoraLiquidGlassNative.dll";
 
-            [DllImport(Dll)] public static extern int Klg_IsSupported();
+            [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] public static extern int Klg_IsSupported();
 
-            [DllImport(Dll)]
+            [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
             public static extern int Klg_CreatePanelForStage(
                 IntPtr stageHwnd, IntPtr ownerHwnd, IntPtr contentHwnd,
                 int stageOriginX, int stageOriginY,
                 int x, int y, int width, int height,
                 float dpiScale, float cornerRadiusPx);
 
-            [DllImport(Dll)]
+            [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
             public static extern int Klg_CreatePanelForHwnd(
                 IntPtr backdropHwnd, IntPtr ownerHwnd, IntPtr contentHwnd,
                 int x, int y, int width, int height,
                 float dpiScale, float cornerRadiusPx);
 
-            [DllImport(Dll)]
+            [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
             public static extern int Klg_CreatePanel(
                 IntPtr ownerHwnd, IntPtr contentHwnd,
                 int x, int y, int width, int height,
                 float dpiScale, float cornerRadiusPx);
 
-            [DllImport(Dll)] public static extern void Klg_DestroyPanel(int panelId);
+            [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] public static extern void Klg_DestroyPanel(int panelId);
 
-            [DllImport(Dll)] public static extern void Klg_SetStageOrigin(int panelId, int stageOriginX, int stageOriginY);
+            [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] public static extern void Klg_SetStageOrigin(int panelId, int stageOriginX, int stageOriginY);
 
-            [DllImport(Dll)]
+            [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
             public static extern void Klg_SetBounds(int panelId, int x, int y, int width, int height, float cornerRadiusPx);
 
-            [DllImport(Dll)]
+            [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
             public static extern void Klg_SetPillMargins(int panelId, int leftPx, int topPx, int rightPx, int bottomPx);
 
-            [DllImport(Dll)]
+            [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
             public static extern void Klg_UploadOverlayBitmap(
                 int panelId, IntPtr bgraPremulPixels, int width, int height, int strideBytes);
 
-            [DllImport(Dll)]
+            [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
             public static extern void Klg_SetSpringTarget(
                 int panelId, float targetPillCx, float targetPillCy, float targetPillW, float targetPillH, int snap);
 
-            [DllImport(Dll)]
+            [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
             public static extern void Klg_BeginDrag(
                 int panelId, float grabOffX, float grabOffY, float minCx, float minCy, float maxCx, float maxCy);
 
-            [DllImport(Dll)]
+            [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
             public static extern void Klg_UpdateDragClamp(
                 int panelId, float minCx, float minCy, float maxCx, float maxCy);
 
-            [DllImport(Dll)] public static extern void Klg_EndDrag(int panelId);
-            [DllImport(Dll)] public static extern void Klg_AddSquashImpulse(int panelId, float dvx, float dvy);
+            [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] public static extern void Klg_EndDrag(int panelId);
+            [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] public static extern void Klg_AddSquashImpulse(int panelId, float dvx, float dvy);
 
-            [DllImport(Dll)]
+            [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
             public static extern int Klg_GetMotionState(
                 int panelId,
                 out float outPillCx, out float outPillCy,
                 out float outPillW, out float outPillH,
                 out float outSquashX, out float outSquashY);
 
-            [DllImport(Dll)] public static extern int Klg_GetDockedEdge(int panelId);
+            [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] public static extern int Klg_GetDockedEdge(int panelId);
 
-            [DllImport(Dll)]
+            [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
             public static extern void Klg_SetEdgeDockConfig(
                 int panelId, int enabled, float smoothKDip, float detachDip, float snapDip);
 
-            [DllImport(Dll)]
+            [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
             public static extern void Klg_SnapToEdge(int panelId, int edge);
 
-            [DllImport(Dll)]
+            [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
             public static extern void Klg_SetEdgeAutoHide(int panelId, int enabled, int revealed);
 
-            [DllImport(Dll)]
+            [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
             public static extern void Klg_SetDockConfig(
                 int panelId, int enabled,
                 int overlayX, int overlayY, int overlayW, int overlayH,
@@ -537,49 +550,51 @@ namespace PcActivityMonitor
                 float cornerRadiusPx,
                 float mergeRadiusDip);
 
-            [DllImport(Dll)]
+            [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
             public static extern void Klg_UploadDockOverlayBitmap(
                 int panelId, IntPtr bgraPremulPixels, int width, int height, int strideBytes);
 
-            [DllImport(Dll)]
+            [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
             public static extern void Klg_SelectDockTab(
                 int panelId, float localCenterX, float localCenterY, float tabWidthPx, float tabHeightPx, int snap);
 
-            [DllImport(Dll)]
+            [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
             public static extern void Klg_SetDockPointer(
                 int panelId, float localX, float localY, float intensity);
 
-            [DllImport(Dll)]
+            [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
             public static extern void Klg_SpawnDockRipple(int panelId, float localX, float localY);
 
-            [DllImport(Dll)]
+            [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
             public static extern float Klg_GetDockLuminance(int panelId);
 
-            [DllImport(Dll)]
+            [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
             public static extern void Klg_SetMergeRadius(int panelId, float mergeRadiusDip);
 
-            [DllImport(Dll)] public static extern void Klg_SetSquash(int panelId, float squashX, float squashY);
+            [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] public static extern void Klg_SetSquash(int panelId, float squashX, float squashY);
 
-            [DllImport(Dll)]
+            [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
             public static extern void Klg_SetOpticalParams(
                 int panelId, float refractStrengthDip, float bevelWidthDip,
                 float chromatic, float frost, float specular, float bodyTint);
 
-            [DllImport(Dll)] public static extern void Klg_SetLightness(int panelId, float lightness);
+            [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] public static extern void Klg_SetLightness(int panelId, float lightness);
 
-            [DllImport(Dll)] public static extern float Klg_GetBackdropLuminance(int panelId);
+            [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] public static extern float Klg_GetBackdropLuminance(int panelId);
 
-            [DllImport(Dll)] public static extern void Klg_SetPointer(int panelId, float localX, float localY, float intensity);
+            [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] public static extern void Klg_SetPointer(int panelId, float localX, float localY, float intensity);
 
-            [DllImport(Dll)] public static extern void Klg_SpawnRipple(int panelId, float localX, float localY);
+            [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] public static extern void Klg_SpawnRipple(int panelId, float localX, float localY);
 
-            [DllImport(Dll)] public static extern void Klg_Show(int panelId, int fadeMs);
+            [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] public static extern void Klg_Show(int panelId, int fadeMs);
 
-            [DllImport(Dll)] public static extern void Klg_Hide(int panelId, int fadeMs);
+            [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] public static extern void Klg_Hide(int panelId, int fadeMs);
 
-            [DllImport(Dll)] public static extern void Klg_SetMaxOpacity(int panelId, float maxOpacity);
+            [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] public static extern void Klg_SetMaxOpacity(int panelId, float maxOpacity);
 
-            [DllImport(Dll)] public static extern void Klg_ReassertZOrderAndCapture(int panelId);
+            [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] public static extern void Klg_ReassertZOrderAndCapture(int panelId);
+
+            [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] public static extern void Klg_Shutdown();
         }
     }
 }

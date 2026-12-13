@@ -64,11 +64,22 @@ namespace PcActivityMonitor
 
         public BluetoothPeripheralInfo GetLowestBatteryDevice()
         {
+            return GetLowestBatteryDevice(false);
+        }
+
+        public BluetoothPeripheralInfo GetLowestDischargingBatteryDevice()
+        {
+            return GetLowestBatteryDevice(true);
+        }
+
+        public BluetoothPeripheralInfo GetLowestBatteryDevice(bool excludeCharging)
+        {
             BluetoothPeripheralInfo lowest = null;
             for (int i = 0; i < Devices.Count; i++)
             {
                 BluetoothPeripheralInfo d = Devices[i];
                 if (d == null || !d.IsConnected || !d.BatteryPercent.HasValue) continue;
+                if (excludeCharging && d.IsCharging) continue;
                 if (lowest == null || d.BatteryPercent.Value < lowest.BatteryPercent.Value)
                     lowest = d;
             }
@@ -113,75 +124,91 @@ namespace PcActivityMonitor
             public bool IsCharging;
         }
 
+        private static readonly string[] BtEnumerators = new string[] { "BTHENUM", "BTHLE", "BTHLEDEVICE" };
+        private static readonly string[] CleanupSuffixes = new string[]
+        {
+            " Hands-Free AG", " Hands-Free", " Stereo", " Avrcp Transport",
+            " 免提", " 立体声"
+        };
+
         public static BluetoothSnapshot Capture()
         {
             var snap = new BluetoothSnapshot { CapturedAt = DateTime.Now };
-            IntPtr devInfo = IntPtr.Zero;
             try
             {
-                devInfo = SetupDiGetClassDevsW(IntPtr.Zero, null, IntPtr.Zero, DIGCF_PRESENT | DIGCF_ALLCLASSES);
-                if (devInfo == IntPtr.Zero || devInfo == new IntPtr(-1)) return snap;
-
                 var buckets = new Dictionary<string, MergedBucket>(StringComparer.OrdinalIgnoreCase);
                 var devData = new SP_DEVINFO_DATA { cbSize = (uint)Marshal.SizeOf(typeof(SP_DEVINFO_DATA)) };
                 var idBuf = new StringBuilder(512);
 
-                for (uint index = 0; SetupDiEnumDeviceInfo(devInfo, index, ref devData); index++)
+                for (int e = 0; e < BtEnumerators.Length; e++)
                 {
-                    idBuf.Length = 0;
-                    uint reqLen;
-                    if (!SetupDiGetDeviceInstanceIdW(devInfo, ref devData, idBuf, (uint)idBuf.Capacity, out reqLen))
-                        continue;
-
-                    string instId = idBuf.ToString();
-                    if (string.IsNullOrEmpty(instId)) continue;
-
-                    bool isBthEnum = instId.StartsWith("BTHENUM\\", StringComparison.OrdinalIgnoreCase);
-                    bool isBthLe = instId.StartsWith("BTHLE\\", StringComparison.OrdinalIgnoreCase) ||
-                                   instId.StartsWith("BTHLEDEVICE\\", StringComparison.OrdinalIgnoreCase);
-                    if (!isBthEnum && !isBthLe) continue;
-
-                    // Ignore local Bluetooth adapter/service root enumerators (DEV_... or BTHLE\DEV_... are actual remotes)
-                    if (instId.IndexOf("LOCALBLUETOOTH", StringComparison.OrdinalIgnoreCase) >= 0) continue;
-
-                    string containerKey = ReadGuidProperty(devInfo, ref devData, KeyContainerId);
-                    if (string.IsNullOrEmpty(containerKey) || containerKey == "00000000-0000-0000-0000-000000000000")
-                        continue;
-
-                    string friendly = ReadStringProperty(devInfo, ref devData, KeyFriendlyName);
-                    string desc = ReadStringProperty(devInfo, ref devData, KeyDeviceDesc);
-                    int? bat = ReadByteBatteryProperty(devInfo, ref devData, KeyBtBattery);
-                    bool? connFlag = ReadBoolProperty(devInfo, ref devData, KeyIsConnected);
-                    bool charging = ReadChargingProperty(devInfo, ref devData, KeyBtBatteryStatus);
-
-                    MergedBucket bucket;
-                    if (!buckets.TryGetValue(containerKey, out bucket))
+                    IntPtr devInfo = IntPtr.Zero;
+                    try
                     {
-                        bucket = new MergedBucket { ContainerId = containerKey, InstanceId = instId };
-                        buckets[containerKey] = bucket;
-                    }
+                        devInfo = SetupDiGetClassDevsW(IntPtr.Zero, BtEnumerators[e], IntPtr.Zero, DIGCF_PRESENT | DIGCF_ALLCLASSES);
+                        if (devInfo == IntPtr.Zero || devInfo == new IntPtr(-1)) continue;
 
-                    if (isBthLe) bucket.IsBle = true;
-                    if (connFlag.HasValue)
-                    {
-                        bucket.HasExplicitConnectionFlag = true;
-                        if (connFlag.Value) bucket.AnyConnected = true;
-                    }
-                    if (bat.HasValue)
-                    {
-                        bucket.BatteryPercent = bat.Value;
-                        // A live battery reading on a present PnP node implies the peripheral is active
-                        bucket.AnyConnected = true;
-                    }
-                    if (charging) bucket.IsCharging = true;
+                        for (uint index = 0; SetupDiEnumDeviceInfo(devInfo, index, ref devData); index++)
+                        {
+                            idBuf.Length = 0;
+                            uint reqLen;
+                            if (!SetupDiGetDeviceInstanceIdW(devInfo, ref devData, idBuf, (uint)idBuf.Capacity, out reqLen))
+                                continue;
 
-                    TryPickBetterName(bucket, friendly, instId, true);
-                    TryPickBetterName(bucket, desc, instId, false);
+                            string instId = idBuf.ToString();
+                            if (string.IsNullOrEmpty(instId)) continue;
+
+                            bool isBthLe = e > 0;
+
+                            // Ignore local Bluetooth adapter/service root enumerators (DEV_... or BTHLE\DEV_... are actual remotes)
+                            if (instId.IndexOf("LOCALBLUETOOTH", StringComparison.OrdinalIgnoreCase) >= 0) continue;
+
+                            string containerKey = ReadGuidProperty(devInfo, ref devData, KeyContainerId);
+                            if (string.IsNullOrEmpty(containerKey) || containerKey == "00000000-0000-0000-0000-000000000000")
+                                continue;
+
+                            string friendly = ReadStringProperty(devInfo, ref devData, KeyFriendlyName);
+                            string desc = ReadStringProperty(devInfo, ref devData, KeyDeviceDesc);
+                            int? bat = ReadByteBatteryProperty(devInfo, ref devData, KeyBtBattery);
+                            bool? connFlag = ReadBoolProperty(devInfo, ref devData, KeyIsConnected);
+                            bool charging = ReadChargingProperty(devInfo, ref devData, KeyBtBatteryStatus);
+
+                            MergedBucket bucket;
+                            if (!buckets.TryGetValue(containerKey, out bucket))
+                            {
+                                bucket = new MergedBucket { ContainerId = containerKey, InstanceId = instId };
+                                buckets[containerKey] = bucket;
+                            }
+
+                            if (isBthLe) bucket.IsBle = true;
+                            if (connFlag.HasValue)
+                            {
+                                bucket.HasExplicitConnectionFlag = true;
+                                if (connFlag.Value) bucket.AnyConnected = true;
+                            }
+                            if (bat.HasValue)
+                            {
+                                bucket.BatteryPercent = bat.Value;
+                            }
+                            if (charging) bucket.IsCharging = true;
+
+                            TryPickBetterName(bucket, friendly, instId, true);
+                            TryPickBetterName(bucket, desc, instId, false);
+                        }
+                    }
+                    finally
+                    {
+                        if (devInfo != IntPtr.Zero && devInfo != new IntPtr(-1))
+                        {
+                            try { SetupDiDestroyDeviceInfoList(devInfo); } catch (Exception) { }
+                        }
+                    }
                 }
 
                 foreach (MergedBucket b in buckets.Values)
                 {
-                    if (!b.AnyConnected) continue;
+                    bool isConnected = b.AnyConnected || (!b.HasExplicitConnectionFlag && b.BatteryPercent.HasValue);
+                    if (!isConnected) continue;
                     string cleanName = CleanPeripheralName(b.BestName);
                     if (string.IsNullOrEmpty(cleanName) || IsGenericServiceNoise(cleanName)) continue;
 
@@ -209,13 +236,6 @@ namespace PcActivityMonitor
                 });
             }
             catch (Exception) { }
-            finally
-            {
-                if (devInfo != IntPtr.Zero && devInfo != new IntPtr(-1))
-                {
-                    try { SetupDiDestroyDeviceInfoList(devInfo); } catch (Exception) { }
-                }
-            }
             return snap;
         }
 
@@ -243,16 +263,11 @@ namespace PcActivityMonitor
         {
             if (string.IsNullOrEmpty(raw)) return "";
             string s = raw.Trim();
-            string[] suffixes = new string[]
+            for (int i = 0; i < CleanupSuffixes.Length; i++)
             {
-                " Hands-Free AG", " Hands-Free", " Stereo", " Avrcp Transport",
-                " 免提", " 立体声"
-            };
-            for (int i = 0; i < suffixes.Length; i++)
-            {
-                if (s.EndsWith(suffixes[i], StringComparison.OrdinalIgnoreCase) && s.Length > suffixes[i].Length + 2)
+                if (s.EndsWith(CleanupSuffixes[i], StringComparison.OrdinalIgnoreCase) && s.Length > CleanupSuffixes[i].Length + 2)
                 {
-                    s = s.Substring(0, s.Length - suffixes[i].Length).Trim();
+                    s = s.Substring(0, s.Length - CleanupSuffixes[i].Length).Trim();
                 }
             }
             return s;

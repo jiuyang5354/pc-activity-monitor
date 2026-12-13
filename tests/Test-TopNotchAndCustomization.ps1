@@ -87,9 +87,10 @@ $dailyReading = $evalMi.Invoke($null, $eArgs)
 if ($dailyReading.ValueText -notlike '*GB*') { throw "Expected NetDailyTotal in GB, got $($dailyReading.ValueText)" }
 Write-Host ("  NetDailyTotal formatted cleanly: {0}" -f $dailyReading.ValueText)
 
-Write-Host '[3/5] Rendering TopNotchHubForm collapsed (Notch / Capsule / Indicator) & expanded (3 pages)...'
-$notchType = $asm.GetType('PcActivityMonitor.TopNotchHubForm', $true)
-$styleType = $asm.GetType('PcActivityMonitor.TopNotchStyle', $true)
+Write-Host '[3/5] Rendering 3-page Liquid Glass HudReadout (collapsed + 3 expanded pages) & TrayMonitorFlyoutForm...'
+$hudReadoutType = $asm.GetType('PcActivityMonitor.HudReadout', $true)
+$hudUiStateType = $asm.GetType('PcActivityMonitor.HudReadoutInteractionState', $true)
+$flyoutType = $asm.GetType('PcActivityMonitor.TrayMonitorFlyoutForm', $true)
 $btSnapType = $asm.GetType('PcActivityMonitor.BluetoothSnapshot', $true)
 $btInfoType = $asm.GetType('PcActivityMonitor.BluetoothPeripheralInfo', $true)
 
@@ -102,42 +103,50 @@ $frame.CpuHistory = [double[]]@(22.0, 35.0, 48.0, 61.0, 54.0, 42.0)
 $frame.GpuHistory = [double[]]@(18.0, 45.0, 72.0, 81.0, 68.0, 55.0)
 $frame.TimeHistory = [string[]]@('17:00:01', '17:00:02', '17:00:03', '17:00:04', '17:00:05', '17:00:06')
 
-$ctor = $notchType.GetConstructor($flags, $null, @($cfgType, $policyType), $null)
-$notch = $ctor.Invoke(@($clone, $policy))
+$uiState = [System.Activator]::CreateInstance($hudUiStateType, $true)
+$drawMi = $hudReadoutType.GetMethod('Draw', $flags)
+foreach ($pg in @(0, 1, 2)) {
+    $uiState.ActivePage = $pg
+    $bmp = New-Object System.Drawing.Bitmap(400, 200, [System.Drawing.Imaging.PixelFormat]::Format32bppPArgb)
+    try {
+        $g = [System.Drawing.Graphics]::FromImage($bmp)
+        try {
+            $dArgs = [System.Array]::CreateInstance([object], 18)
+            $dArgs.SetValue($g, 0)
+            $dArgs.SetValue((New-Object System.Drawing.Size(400, 200)), 1)
+            $dArgs.SetValue((New-Object System.Drawing.Rectangle(12, 12, 376, 176)), 2)
+            $dArgs.SetValue($null, 3)
+            $dArgs.SetValue($true, 4)
+            $dArgs.SetValue($false, 5)
+            $dArgs.SetValue([double]1.0, 6)
+            $dArgs.SetValue([float]0.0, 7)
+            $dArgs.SetValue([float]0.0, 8)
+            $dArgs.SetValue([float]0.0, 9)
+            $dArgs.SetValue($frame, 10)
+            $dArgs.SetValue($clone, 11)
+            $dArgs.SetValue($policy, 12)
+            $dArgs.SetValue((New-Object System.Drawing.Rectangle(340, 20, 24, 24)), 13)
+            $dArgs.SetValue($false, 14)
+            $dArgs.SetValue((New-Object System.Drawing.Rectangle(310, 20, 24, 24)), 15)
+            $dArgs.SetValue($false, 16)
+            $dArgs.SetValue($false, 17)
+            $drawMi = $hudReadoutType.GetMethods($flags) | Where-Object { $_.Name -eq 'Draw' } | Select-Object -First 1
+            $dArgs19 = [System.Array]::CreateInstance([object], 19)
+            for ($k = 0; $k -lt 18; $k++) { $dArgs19.SetValue($dArgs[$k], $k) }
+            $dArgs19.SetValue($uiState, 18)
+            $null = $drawMi.Invoke($null, $dArgs19)
+        } finally { $g.Dispose() }
+    } finally { $bmp.Dispose() }
+}
+
+$flyout = [System.Activator]::CreateInstance($flyoutType, $true)
 try {
-    $updTel = $notchType.GetMethod('UpdateTelemetry', $flags)
-    $tArr = [System.Array]::CreateInstance([object], 1); $tArr.SetValue($frame, 0)
-    $null = $updTel.Invoke($notch, $tArr)
-
-    $setExp = $notchType.GetMethod('SetExpandedForTest', $flags)
-    $renderMi = $notchType.GetMethod('RenderPreviewBitmap', $flags)
-
-    foreach ($stName in @('Notch', 'Capsule', 'Indicator')) {
-        $clone.NotchStyle = [System.Enum]::Parse($styleType, $stName)
-        $eArr = [System.Array]::CreateInstance([object], 2); $eArr.SetValue($false, 0); $eArr.SetValue(0, 1)
-        $null = $setExp.Invoke($notch, $eArr)
-        $rArr = [System.Array]::CreateInstance([object], 2); $rArr.SetValue(390, 0); $rArr.SetValue(52, 1)
-        $bmp = $renderMi.Invoke($notch, $rArr)
-        try {
-            if ($bmp.Width -ne 390 -or $bmp.Height -ne 52) { throw "Unexpected bitmap size for $stName" }
-        } finally { $bmp.Dispose() }
-    }
-
-    $clone.NotchStyle = [System.Enum]::Parse($styleType, 'Notch')
-    foreach ($pg in @(0, 1, 2)) {
-        $eArr = [System.Array]::CreateInstance([object], 2); $eArr.SetValue($true, 0); $eArr.SetValue($pg, 1)
-        $null = $setExp.Invoke($notch, $eArr)
-        $rArr = [System.Array]::CreateInstance([object], 2); $rArr.SetValue(490, 0); $rArr.SetValue(260, 1)
-        $bmp = $renderMi.Invoke($notch, $rArr)
-        try {
-            if ($bmp.Width -ne 490 -or $bmp.Height -ne 260) { throw "Unexpected expanded bitmap size for page $pg" }
-        } finally { $bmp.Dispose() }
-    }
-}
-finally {
-    $notch.Dispose()
-}
-Write-Host '  TopNotchHubForm rendered cleanly across all 3 collapsed styles & all 3 expanded pages.'
+    $flyout.UpdateData($frame, $null, $clone, $policy)
+    $bmpFly = New-Object System.Drawing.Bitmap($flyout.Width, $flyout.Height)
+    try { $flyout.DrawToBitmap($bmpFly, (New-Object System.Drawing.Rectangle(0, 0, $flyout.Width, $flyout.Height))) }
+    finally { $bmpFly.Dispose() }
+} finally { $flyout.Dispose() }
+Write-Host '  3-page Liquid Glass HudReadout & TrayMonitorFlyoutForm rendered cleanly.'
 
 Write-Host '[4/5] Verifying KippeFoldProgressLine closed-form spring fold & unfold...'
 $kippeType = $asm.GetType('PcActivityMonitor.KippeFoldProgressLine', $true)

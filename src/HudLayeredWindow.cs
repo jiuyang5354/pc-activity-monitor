@@ -12,6 +12,7 @@ namespace PcActivityMonitor
     {
         private Bitmap currentFrame;
         private bool colorKeyMode;
+        private int uploadFailures;
         private bool excludeFromCapture;
         private IntPtr memoryDC, dib, bits, originalBitmap;
         private Size dibCapacity;
@@ -72,7 +73,11 @@ namespace PcActivityMonitor
                 if (!Visible)
                 {
                     if (Bounds != bounds) Bounds = bounds;
-                    if (!Upload(Handle, bounds, frame))
+                    if (Upload(Handle, bounds, frame))
+                    {
+                        uploadFailures = 0;
+                    }
+                    else if (++uploadFailures >= 3)
                     {
                         SwitchToColorKeyFallback(bounds);
                     }
@@ -80,7 +85,11 @@ namespace PcActivityMonitor
                 }
                 else
                 {
-                    if (!Upload(Handle, bounds, frame))
+                    if (Upload(Handle, bounds, frame))
+                    {
+                        uploadFailures = 0;
+                    }
+                    else if (++uploadFailures >= 3)
                     {
                         SwitchToColorKeyFallback(bounds);
                     }
@@ -217,7 +226,7 @@ namespace PcActivityMonitor
 
         protected override void Dispose(bool disposing)
         {
-            if (disposing) ReleaseUploadSurface();
+            ReleaseUploadSurface();
             base.Dispose(disposing);
         }
 
@@ -354,9 +363,6 @@ namespace PcActivityMonitor
             int maxW = Math.Max(pillRect.Width, expandedPillSize.Width);
             int maxH = Math.Max(pillRect.Height, expandedPillSize.Height);
 
-            int cx = pillRect.X + pillRect.Width / 2;
-            int cy = pillRect.Y + pillRect.Height / 2;
-
             // Cover expansion in ALL 4 directions (down from Top, up from Bottom, right from Left, left from Right)
             int left = Math.Min(pillRect.Left, pillRect.Right - maxW) - padX;
             int right = Math.Max(pillRect.Right, pillRect.Left + maxW) + padX;
@@ -466,38 +472,5 @@ namespace PcActivityMonitor
         [DllImport("user32.dll")] private static extern bool SetWindowDisplayAffinity(IntPtr hwnd, uint affinity);
         [DllImport("user32.dll")] private static extern bool SetWindowPos(IntPtr hwnd, IntPtr insertAfter,
             int x, int y, int cx, int cy, uint flags);
-    }
-
-    internal static class HudWindowSync
-    {
-        public static void MoveHudStackAtomic(
-            IntPtr hudHwnd, Point hudLoc,
-            IntPtr overlayHwnd, Point overlayLoc,
-            IntPtr backdropHwnd)
-        {
-            const uint SwpNoSize = 0x0001, SwpNoZOrder = 0x0004, SwpNoActivate = 0x0010;
-            int count = (hudHwnd != IntPtr.Zero ? 1 : 0)
-                      + (overlayHwnd != IntPtr.Zero ? 1 : 0)
-                      + (backdropHwnd != IntPtr.Zero ? 1 : 0);
-            if (count == 0) return;
-
-            IntPtr hdwp = BeginDeferWindowPos(count);
-            if (hdwp == IntPtr.Zero) return;
-
-            if (overlayHwnd != IntPtr.Zero)
-                hdwp = DeferWindowPos(hdwp, overlayHwnd, IntPtr.Zero, overlayLoc.X, overlayLoc.Y, 0, 0, SwpNoSize | SwpNoZOrder | SwpNoActivate);
-            if (hdwp != IntPtr.Zero && hudHwnd != IntPtr.Zero)
-                hdwp = DeferWindowPos(hdwp, hudHwnd, IntPtr.Zero, hudLoc.X, hudLoc.Y, 0, 0, SwpNoSize | SwpNoZOrder | SwpNoActivate);
-            if (hdwp != IntPtr.Zero && backdropHwnd != IntPtr.Zero)
-                hdwp = DeferWindowPos(hdwp, backdropHwnd, IntPtr.Zero, overlayLoc.X, overlayLoc.Y, 0, 0, SwpNoSize | SwpNoZOrder | SwpNoActivate);
-
-            if (hdwp != IntPtr.Zero)
-                EndDeferWindowPos(hdwp);
-        }
-
-        [DllImport("user32.dll")] private static extern IntPtr BeginDeferWindowPos(int nNumWindows);
-        [DllImport("user32.dll")] private static extern IntPtr DeferWindowPos(IntPtr hWinPosInfo, IntPtr hWnd, IntPtr hWndInsertAfter,
-            int x, int y, int cx, int cy, uint uFlags);
-        [DllImport("user32.dll")] private static extern bool EndDeferWindowPos(IntPtr hWinPosInfo);
     }
 }

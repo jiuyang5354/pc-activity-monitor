@@ -7,6 +7,8 @@ using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
+using System.Security.AccessControl;
+using System.Security.Principal;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
@@ -25,10 +27,11 @@ namespace PcActivityMonitor
 
     internal static class Program
     {
-        public const string AppVersion = "3.3.2";
+        public const string AppVersion = "3.3.3";
         private const string SingleInstanceMutexName = "Local\\KoraActivityMonitorSingleInstance";
         internal static readonly int WakeExistingMessage = RegisterWindowMessageSafe("KoraActivityMonitor_WakeExisting");
         private static int _crashDialogShown;
+        private static int _legacyMigrated;
 
         internal static string GetAppDataDirectory()
         {
@@ -36,7 +39,14 @@ namespace PcActivityMonitor
             {
                 string localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
                 if (!string.IsNullOrEmpty(localAppData))
-                    return Path.Combine(localAppData, "PcActivityMonitor");
+                {
+                    string koraDir = Path.Combine(localAppData, "Kora");
+                    if (Interlocked.Exchange(ref _legacyMigrated, 1) == 0)
+                    {
+                        TryMigrateLegacyAppData(Path.Combine(localAppData, "PcActivityMonitor"), koraDir);
+                    }
+                    return koraDir;
+                }
             }
             catch (Exception) { }
 
@@ -44,11 +54,48 @@ namespace PcActivityMonitor
             {
                 string tempDir = Path.GetTempPath();
                 if (!string.IsNullOrEmpty(tempDir))
-                    return Path.Combine(tempDir, "PcActivityMonitor");
+                    return Path.Combine(tempDir, "Kora");
             }
             catch (Exception) { }
 
             return AppDomain.CurrentDomain.BaseDirectory ?? ".";
+        }
+
+        private static void TryMigrateLegacyAppData(string legacyDir, string koraDir)
+        {
+            try
+            {
+                if (!Directory.Exists(legacyDir)) return;
+                if (!Directory.Exists(koraDir)) Directory.CreateDirectory(koraDir);
+
+                string[] files = { "events.log", "device_profiles.tsv", "project_rules.tsv", "daily-activity.tsv" };
+                for (int i = 0; i < files.Length; i++)
+                {
+                    string src = Path.Combine(legacyDir, files[i]);
+                    string dst = Path.Combine(koraDir, files[i]);
+                    if (File.Exists(src) && !File.Exists(dst))
+                    {
+                        try { File.Copy(src, dst, false); } catch (Exception) { }
+                    }
+                }
+
+                string legacyDays = Path.Combine(legacyDir, "activity-days");
+                if (Directory.Exists(legacyDays))
+                {
+                    string koraDays = Path.Combine(koraDir, "activity-days");
+                    if (!Directory.Exists(koraDays)) Directory.CreateDirectory(koraDays);
+                    string[] dayFiles = Directory.GetFiles(legacyDays, "*.tsv");
+                    for (int i = 0; i < dayFiles.Length; i++)
+                    {
+                        string dst = Path.Combine(koraDays, Path.GetFileName(dayFiles[i]));
+                        if (!File.Exists(dst))
+                        {
+                            try { File.Copy(dayFiles[i], dst, false); } catch (Exception) { }
+                        }
+                    }
+                }
+            }
+            catch (Exception) { }
         }
 
         internal static string LogException(string stage, Exception error)
@@ -259,14 +306,14 @@ namespace PcActivityMonitor
 
             Application.ThreadException += delegate(object sender, ThreadExceptionEventArgs e)
             {
-                LogException("UIThreadException", e.Exception);
                 ShowFatalDialog("界面线程", e.Exception);
+                Environment.Exit(1);
             };
             AppDomain.CurrentDomain.UnhandledException += delegate(object sender, UnhandledExceptionEventArgs e)
             {
                 Exception ex = e.ExceptionObject as Exception ?? new Exception(Convert.ToString(e.ExceptionObject));
-                LogException("AppDomainUnhandledException", ex);
                 if (e.IsTerminating) ShowFatalDialog("未处理异常", ex);
+                else LogException("AppDomainUnhandledException", ex);
             };
             TaskScheduler.UnobservedTaskException += delegate(object sender, UnobservedTaskExceptionEventArgs e)
             {
@@ -275,16 +322,35 @@ namespace PcActivityMonitor
             };
 
             Mutex instanceMutex = null;
+            bool ownsMutex = false;
             try
             {
                 bool createdNew = true;
                 try
                 {
-                    instanceMutex = new Mutex(true, SingleInstanceMutexName, out createdNew);
+                    MutexSecurity mutexSec = null;
+                    try
+                    {
+                        using (WindowsIdentity id = WindowsIdentity.GetCurrent())
+                        {
+                            if (id != null && id.User != null)
+                            {
+                                mutexSec = new MutexSecurity();
+                                mutexSec.AddAccessRule(new MutexAccessRule(id.User, MutexRights.FullControl, AccessControlType.Allow));
+                            }
+                        }
+                    }
+                    catch (Exception) { mutexSec = null; }
+
+                    instanceMutex = mutexSec != null
+                        ? new Mutex(true, SingleInstanceMutexName, out createdNew, mutexSec)
+                        : new Mutex(true, SingleInstanceMutexName, out createdNew);
+                    ownsMutex = createdNew;
                 }
                 catch (UnauthorizedAccessException)
                 {
-                    createdNew = true;
+                    // Another instance (typically elevated) owns the mutex with a stricter DACL.
+                    createdNew = false;
                     instanceMutex = null;
                 }
                 catch (Exception)
@@ -299,10 +365,12 @@ namespace PcActivityMonitor
                     try
                     {
                         createdNew = instanceMutex.WaitOne(3500, false);
+                        ownsMutex = createdNew;
                     }
                     catch (AbandonedMutexException)
                     {
                         createdNew = true;
+                        ownsMutex = true;
                     }
                     catch (Exception) { }
                 }
@@ -320,6 +388,7 @@ namespace PcActivityMonitor
 
                 Application.EnableVisualStyles();
                 Application.SetCompatibleTextRenderingDefault(false);
+                Application.ApplicationExit += delegate { HudNativeGlassBackdrop.ShutdownEngine(); };
 
                 if (startDark) Theme.ApplyMode(true);
                 Application.Run(new MonitorWindow(initialTab, initialSize, selectFirstDevice, disableTray, startInBackground, justUpdated));
@@ -335,6 +404,11 @@ namespace PcActivityMonitor
             {
                 if (instanceMutex != null)
                 {
+                    if (ownsMutex)
+                    {
+                        try { instanceMutex.ReleaseMutex(); }
+                        catch (Exception) { }
+                    }
                     try { instanceMutex.Dispose(); }
                     catch (Exception) { }
                 }
@@ -466,9 +540,9 @@ namespace PcActivityMonitor
         {
             try
             {
-                string localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-                if (string.IsNullOrEmpty(localAppData)) return null;
-                return Path.Combine(Path.Combine(localAppData, "PcActivityMonitor"), "events.log");
+                string dir = Program.GetAppDataDirectory();
+                if (string.IsNullOrEmpty(dir)) return null;
+                return Path.Combine(dir, "events.log");
             }
             catch (Exception)
             {

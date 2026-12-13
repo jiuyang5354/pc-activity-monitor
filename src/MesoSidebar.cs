@@ -104,7 +104,7 @@ namespace PcActivityMonitor
             _navItems.Add(new NavItem { Label = "后台进程", Icon = IconKind.Process, CountText = "0", ShortcutText = "^4" });
             _navItems.Add(new NavItem { Label = "剪贴板", Icon = IconKind.Clipboard, CountText = "", ShortcutText = "^5" });
             _navItems.Add(new NavItem { Label = "活动记录", Icon = IconKind.Timeline, CountText = "0", ShortcutText = "^6" });
-            _navItems.Add(new NavItem { Label = "时间分布", Icon = IconKind.Timeline, CountText = "", ShortcutText = "^7" });
+            _navItems.Add(new NavItem { Label = "时间分布", Icon = IconKind.Clock, CountText = "", ShortcutText = "^7" });
 
             _navHoverY = SpringValue.SidebarGlide(NavStartY());
             _navHoverH = SpringValue.SidebarGlide(NavRowH());
@@ -287,13 +287,17 @@ namespace PcActivityMonitor
                 {
                     UsbPort a = _devices[i];
                     UsbPort b = connectedPorts[i];
-                    if (a.Key != b.Key ||
+                    if (a == null || b == null ||
+                        a.Key != b.Key ||
                         a.Device != b.Device ||
                         a.ProductName != b.ProductName ||
                         a.DeviceClass != b.DeviceClass ||
                         a.Speed != b.Speed ||
                         a.HasWarning != b.HasWarning ||
-                        a.DiagnosticHint != b.DiagnosticHint)
+                        a.DiagnosticHint != b.DiagnosticHint ||
+                        a.IsBluetooth != b.IsBluetooth ||
+                        a.BatteryPercent != b.BatteryPercent ||
+                        a.IsCharging != b.IsCharging)
                     {
                         unchanged = false;
                         break;
@@ -446,18 +450,17 @@ namespace PcActivityMonitor
                 _pulseActive = false;
             }
 
-            _railBeam.Step(dt);
+            bool railActive = _railBeam.Step(dt);
             bool pulseWave = _pulses.Step(dt);
             if (pulseWave)
             {
                 _railBeamAccum = 0f;
                 Invalidate();
             }
-            else
+            else if (railActive)
             {
                 _railBeamAccum += dt;
-                float interval = _railBeam.BurstStrength > 0.05f ? 0.033f : 0.050f;
-                if (_railBeamAccum >= interval)
+                if (_railBeamAccum >= 0.033f)
                 {
                     _railBeamAccum = 0f;
                     Invalidate(new Rectangle(Math.Max(0, Width - Theme.S(7)), 0, Theme.S(7), Height));
@@ -467,7 +470,7 @@ namespace PcActivityMonitor
             if (navDirty) Invalidate(NavAndPcRegion());
             if (devDirty) Invalidate(DeviceListViewport());
 
-            return true;
+            return navDirty || devDirty || _pulseActive || pulseWave || railActive;
         }
 
         private static bool StepPixelSpring(SpringValue spring, float dt, out bool dirty)
@@ -2020,9 +2023,9 @@ namespace PcActivityMonitor
 
         private static void DrawNavBadge(Graphics g, RectangleF rect, string text, bool active)
         {
-            Color fill = active ? Theme.AccentFill : Theme.Well;
+            Color fill = active ? Theme.WithAlpha(Theme.Canvas, Theme.IsDark ? 36 : 44) : Theme.Well;
             Color border = active ? Color.Transparent : Theme.Hairline;
-            Color ink = active ? Theme.Accent : Theme.TextMuted;
+            Color ink = active ? Theme.Canvas : Theme.TextMuted;
             using (GraphicsPath bp = Theme.CreateRoundedRect(rect, Theme.Sf(5f)))
             using (var bb = new SolidBrush(fill))
             {

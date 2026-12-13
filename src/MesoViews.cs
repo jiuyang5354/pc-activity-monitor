@@ -36,7 +36,9 @@ namespace PcActivityMonitor
         private readonly PulseWaveList _pulses = new PulseWaveList();
         private const int TileHeight = 256;
         private readonly Dictionary<int, Bitmap> _tiles = new Dictionary<int, Bitmap>();
+        private readonly HashSet<int> _dirtyTiles = new HashSet<int>();
         private readonly Queue<int> _tileOrder = new Queue<int>();
+        private int _tileWidth;
         private int _renderTileTop = -1;
         private Rectangle _renderClip;
         private readonly EventHandler _themeHandler;
@@ -115,7 +117,7 @@ namespace PcActivityMonitor
             if (!AnimationScheduler.CanAnimate(this)) return false;
             bool scrolling = _scroll.StepWheel(dt);
             if (scrolling && _spotlight.IsInside) UpdateHoverState(PointToClient(Cursor.Position));
-            _gridBeam.Step(dt);
+            bool beamActive = _gridBeam.Step(dt);
             bool sp = _spotlight.Step(dt);
             bool pw = _pulses.Step(dt);
             if (scrolling || sp || pw)
@@ -123,11 +125,10 @@ namespace PcActivityMonitor
                 _beamPaintAccum = 0f;
                 Invalidate();
             }
-            else
+            else if (beamActive)
             {
                 _beamPaintAccum += dt;
-                float interval = _gridBeam.BurstStrength > 0.05f ? 0.033f : 0.050f;
-                if (_beamPaintAccum >= interval)
+                if (_beamPaintAccum >= 0.033f)
                 {
                     _beamPaintAccum = 0f;
                     InvalidateHeader(_powerCardBounds);
@@ -136,7 +137,7 @@ namespace PcActivityMonitor
                     InvalidateHeader(_networkCardBounds);
                 }
             }
-            return true;
+            return scrolling || sp || pw || beamActive;
         }
 
         private void InvalidateHeader(Rectangle doc)
@@ -446,7 +447,7 @@ namespace PcActivityMonitor
 
         private void RecomputeLayout()
         {
-            ClearTiles();
+            InvalidateTiles();
             bool prevScrollable = _scroll.IsScrollable;
             int contentH = ComputeLayoutPass(prevScrollable);
             _scroll.UpdateMetrics(contentH, Math.Max(0, ClientSize.Height));
@@ -879,22 +880,55 @@ namespace PcActivityMonitor
         {
             foreach (Bitmap tile in _tiles.Values) tile.Dispose();
             _tiles.Clear();
+            _dirtyTiles.Clear();
             _tileOrder.Clear();
+            _tileWidth = 0;
+        }
+
+        private void InvalidateTiles()
+        {
+            if (Width <= 0 || _tileWidth != Width)
+            {
+                ClearTiles();
+                return;
+            }
+            foreach (int key in _tiles.Keys) _dirtyTiles.Add(key);
         }
 
         private Bitmap GetTile(int top)
         {
-            Bitmap tile;
-            if (_tiles.TryGetValue(top, out tile)) return tile;
-            // Keep only the visible document tiles plus a small margin for wheel reversal.
-            int maxTiles = (Height + TileHeight - 1) / TileHeight + 3;
-            if (_tiles.Count >= maxTiles)
+            if (_tileWidth != Width)
             {
-                int oldest = _tileOrder.Dequeue();
-                _tiles[oldest].Dispose();
-                _tiles.Remove(oldest);
+                ClearTiles();
+                _tileWidth = Width;
             }
-            tile = new Bitmap(Width, TileHeight, PixelFormat.Format32bppPArgb);
+
+            Bitmap tile;
+            bool existed = _tiles.TryGetValue(top, out tile);
+            if (existed && !_dirtyTiles.Remove(top)) return tile;
+
+            if (!existed)
+            {
+                // Keep only the visible document tiles plus a small margin for wheel reversal.
+                int maxTiles = (Height + TileHeight - 1) / TileHeight + 3;
+                if (_tiles.Count >= maxTiles && _tileOrder.Count > 0)
+                {
+                    int oldest = _tileOrder.Dequeue();
+                    Bitmap recycled;
+                    if (_tiles.TryGetValue(oldest, out recycled))
+                    {
+                        _tiles.Remove(oldest);
+                        _dirtyTiles.Remove(oldest);
+                        if (recycled.Width == Width && recycled.Height == TileHeight)
+                            tile = recycled;
+                        else
+                            recycled.Dispose();
+                    }
+                }
+                if (tile == null)
+                    tile = new Bitmap(Width, TileHeight, PixelFormat.Format32bppPArgb);
+            }
+
             _renderTileTop = top;
             _renderClip = Rectangle.Inflate(new Rectangle(0, 0, tile.Width, tile.Height), Theme.S(5), Theme.S(5));
             try
@@ -907,10 +941,18 @@ namespace PcActivityMonitor
                     DrawNetworkCard(layers);
                 });
             }
-            catch { tile.Dispose(); throw; }
+            catch
+            {
+                if (!existed) tile.Dispose();
+                throw;
+            }
             finally { _renderTileTop = -1; }
-            _tiles.Add(top, tile);
-            _tileOrder.Enqueue(top);
+
+            if (!existed)
+            {
+                _tiles.Add(top, tile);
+                _tileOrder.Enqueue(top);
+            }
             return tile;
         }
 
@@ -1360,6 +1402,7 @@ namespace PcActivityMonitor
             int rowH = Theme.S(52);
             int curY = card.Y + headerH + Theme.S(8);
 
+            using (var sep = new Pen(Theme.Hairline, 1f))
             for (int i = 0; i < count; i++)
             {
                 DisplayMonitorInfo disp = displays[i];
@@ -1367,10 +1410,7 @@ namespace PcActivityMonitor
 
                 if (i > 0)
                 {
-                    using (var sep = new Pen(Theme.Hairline, 1f))
-                    {
-                        g.DrawLine(sep, rowRect.X, rowRect.Y, rowRect.Right, rowRect.Y);
-                    }
+                    g.DrawLine(sep, rowRect.X, rowRect.Y, rowRect.Right, rowRect.Y);
                 }
 
                 float iconS = Theme.Sf(15f);
@@ -1519,6 +1559,7 @@ namespace PcActivityMonitor
             }
 
             int rowH = Theme.S(52);
+            using (var sep = new Pen(Theme.Hairline, 1f))
             for (int i = 0; i < count; i++)
             {
                 NetworkAdapterInfo nic = adapters[i];
@@ -1526,10 +1567,7 @@ namespace PcActivityMonitor
 
                 if (i > 0)
                 {
-                    using (var sep = new Pen(Theme.Hairline, 1f))
-                    {
-                        g.DrawLine(sep, rowRect.X, rowRect.Y, rowRect.Right, rowRect.Y);
-                    }
+                    g.DrawLine(sep, rowRect.X, rowRect.Y, rowRect.Right, rowRect.Y);
                 }
 
                 // Top line: Adapter name + Type pill (left) | Link speed (right)
@@ -2032,7 +2070,7 @@ namespace PcActivityMonitor
             };
             _hudMenu.Items.Add(fsHideItem);
 
-            var edgeMenu = new ToolStripMenuItem("液化融入屏幕边框 (05-liquid-dock)");
+            var edgeMenu = new ToolStripMenuItem("液化融入屏幕边框");
             var snapTop = new ToolStripMenuItem("融入顶部边框（横向胶囊）");
             snapTop.Checked = (_dockedEdge == 1);
             snapTop.Click += delegate { SnapLiquidIslandToEdge(1); };
@@ -2204,9 +2242,11 @@ namespace PcActivityMonitor
             _expansionValue = Math.Max(0f, Math.Min(1f, (curMin - colMin) / span));
         }
 
+        private const float ExpandedInteractiveThreshold = 0.85f;
+
         private void UpdateActionButtonRects(int pillW)
         {
-            bool showButtons = _expansionValue >= 0.85f;
+            bool showButtons = _expansionValue >= ExpandedInteractiveThreshold;
             _closeRect = showButtons
                 ? new Rectangle(pillW - Theme.S(36), Theme.S(9), Theme.S(24), Theme.S(24)) : Rectangle.Empty;
             _tweaksRect = showButtons
@@ -2363,11 +2403,11 @@ namespace PcActivityMonitor
                     _nativeBackdrop.SetPointer(_spotlight.X, _spotlight.Y, _spotlight.Alpha);
                 }
 
-                if (_expansionValue >= 0.88f && _closeRect.IsEmpty)
+                if (_expansionValue >= ExpandedInteractiveThreshold && _closeRect.IsEmpty)
                 {
                     UpdateActionButtonRects(Math.Max(Width, curPill.Width));
                 }
-                else if (_expansionValue < 0.88f && !_closeRect.IsEmpty)
+                else if (_expansionValue < ExpandedInteractiveThreshold && !_closeRect.IsEmpty)
                 {
                     UpdateActionButtonRects(curPill.Width);
                 }
@@ -2729,9 +2769,10 @@ namespace PcActivityMonitor
 
         public void SetAwakeLabel(string value)
         {
-            if (_awakeLabel == value) return;
-            _awakeLabel = value;
-            AccessibleDescription = value.Length == 0 ? "" : "保持唤醒 | " + value;
+            string safe = value ?? "";
+            if (_awakeLabel == safe) return;
+            _awakeLabel = safe;
+            AccessibleDescription = safe.Length == 0 ? "" : "保持唤醒 | " + safe;
             SnapSizeToCurrentTarget();
             RefreshReadout();
         }

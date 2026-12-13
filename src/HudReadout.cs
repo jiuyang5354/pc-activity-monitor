@@ -37,9 +37,7 @@ namespace PcActivityMonitor
 
     internal static class HudReadout
     {
-        private static readonly string[] RateUnits = { "B/s", "KB/s", "MB/s", "GB/s", "TB/s" };
         private static readonly string[] TabLabels = { "遥测", "电量", "工具" };
-        private static readonly Dictionary<int, Font> MorphFontCache = new Dictionary<int, Font>();
         private static readonly Dictionary<string, Font> ScaledFontCache = new Dictionary<string, Font>();
 
         private static Font ScaleFont(Font baseFont, int fontScalePercent)
@@ -57,23 +55,6 @@ namespace PcActivityMonitor
                 }
                 cached = new Font(baseFont.FontFamily, Math.Max(6f, baseFont.Size * (pct / 100f)), baseFont.Style, baseFont.Unit);
                 ScaledFontCache[key] = cached;
-            }
-            return cached;
-        }
-
-        private static Font GetMorphHeroFont(float fontSizePx)
-        {
-            int key = Math.Max(16, (int)Math.Round(fontSizePx * 2f));
-            Font cached;
-            if (!MorphFontCache.TryGetValue(key, out cached))
-            {
-                if (MorphFontCache.Count > 48)
-                {
-                    foreach (Font f in MorphFontCache.Values) f.Dispose();
-                    MorphFontCache.Clear();
-                }
-                cached = new Font(Theme.FontMonoDisk.FontFamily, key * 0.5f, FontStyle.Bold, GraphicsUnit.Pixel);
-                MorphFontCache[key] = cached;
             }
             return cached;
         }
@@ -133,10 +114,7 @@ namespace PcActivityMonitor
             try
             {
                 float radius = HudOverlayMargins.GetCornerRadius(p, Math.Min(pillBounds.Width, pillBounds.Height));
-                using (GraphicsPath clipPath = Theme.CreateRoundedRect(pillBounds, radius))
-                {
-                    g.SetClip(clipPath, CombineMode.Intersect);
-                }
+                g.SetClip(pillBounds);
                 g.TranslateTransform(pillBounds.X, pillBounds.Y);
 
                 using (StringFormat format = (StringFormat)StringFormat.GenericTypographic.Clone())
@@ -269,7 +247,7 @@ namespace PcActivityMonitor
                         var tr = new RectangleF(tweaksRect.X, tweaksRect.Y, tweaksRect.Width, tweaksRect.Height);
                         if (hoverTweaks || tweaksOpen)
                         {
-                            DrawGlassOrbHover(g, tr, opacity, tweaksOpen ? Theme.Accent : (darkBackdrop ? Color.White : Color.FromArgb(15, 23, 42)),
+                            DrawGlassOrbHover(g, tr, opacity, tweaksOpen ? accent : (darkBackdrop ? Color.White : Color.FromArgb(23, 22, 15)),
                                 tweaksOpen ? 68f : (darkBackdrop ? 46f : 32f), highContrast, ink);
                         }
                         DrawSlidersGlyph(g, tr, Fade(tweaksOpen ? teal : (hoverTweaks ? ink : muted), opacity), Fade(halo, opacity * 0.85f));
@@ -456,7 +434,10 @@ namespace PcActivityMonitor
                     }
 
                     int pct = bt.BatteryPercent ?? -1;
-                    Color barCol = pct < 0 ? muted : (pct <= 20 ? Theme.Red : (pct <= 40 ? Theme.Amber : Theme.Emerald));
+                    Color lowCol = darkBackdrop ? Color.FromArgb(255, 106, 43) : Color.FromArgb(232, 84, 15);
+                    Color warnCol = darkBackdrop ? Color.FromArgb(251, 191, 36) : Color.FromArgb(202, 118, 0);
+                    Color okCol = darkBackdrop ? Color.FromArgb(205, 242, 60) : Color.FromArgb(92, 124, 0);
+                    Color barCol = pct < 0 ? muted : (pct <= 20 ? lowCol : (pct <= 40 ? warnCol : okCol));
                     barCol = Fade(barCol, alpha);
 
                     Label(g, bt.Name, ScaleFont(Theme.FontSmall, fsPct), ink, halo, 18, rowY, 154, 20, format);
@@ -674,6 +655,7 @@ namespace PcActivityMonitor
                 }
             }
 
+            using (var dotBrush = new SolidBrush(dimDot))
             for (int c = 0; c < cols; c++)
             {
                 int srcIdx = end - cols + c;
@@ -695,15 +677,14 @@ namespace PcActivityMonitor
                     {
                         float decay = 0.42f + 0.58f * ((fromBottom + 1f) / Math.Max(1f, litRows));
                         float recency = isFocused ? 1.0f : (0.65f + 0.35f * (c / (float)(cols - 1)));
-                        Color col = Fade(ink, Math.Min(1f, decay * recency * colAtten));
+                        dotBrush.Color = Fade(ink, Math.Min(1f, decay * recency * colAtten));
                         float d = dotSize * (0.78f + 0.22f * decay) * (isFocused ? 1.15f : 1.0f);
-                        using (var br = new SolidBrush(col))
-                            g.FillEllipse(br, cx + (dotSize - d) * 0.5f, cy + (dotSize - d) * 0.5f, d, d);
+                        g.FillEllipse(dotBrush, cx + (dotSize - d) * 0.5f, cy + (dotSize - d) * 0.5f, d, d);
                     }
                     else if (!highContrast)
                     {
-                        using (var br = new SolidBrush(dimDot))
-                            g.FillEllipse(br, cx + dotSize * 0.2f, cy + dotSize * 0.2f, dotSize * 0.6f, dotSize * 0.6f);
+                        dotBrush.Color = dimDot;
+                        g.FillEllipse(dotBrush, cx + dotSize * 0.2f, cy + dotSize * 0.2f, dotSize * 0.6f, dotSize * 0.6f);
                     }
                 }
             }

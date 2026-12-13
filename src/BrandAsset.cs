@@ -296,7 +296,6 @@ namespace PcActivityMonitor
 
                 // The reconstructed squircle artwork already bakes an optically calibrated
                 // continuous-curvature specular bezel rim, so no secondary outer box is drawn.
-                if (darkRim && false) { }
             }
             finally
             {
@@ -306,6 +305,18 @@ namespace PcActivityMonitor
 
         public static Icon CreateAppIcon()
         {
+            try
+            {
+                using (Stream icoStream = typeof(BrandAsset).Assembly.GetManifestResourceStream("Kora.kora.ico"))
+                {
+                    if (icoStream != null)
+                    {
+                        return new Icon(icoStream, System.Windows.Forms.SystemInformation.IconSize);
+                    }
+                }
+            }
+            catch (Exception) { }
+
             try
             {
                 string loc = typeof(BrandAsset).Assembly.Location;

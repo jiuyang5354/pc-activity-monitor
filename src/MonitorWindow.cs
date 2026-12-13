@@ -159,19 +159,18 @@ namespace PcActivityMonitor
         private readonly DrawerSlideAnimator drawerAnimator;
         private readonly List<string> pendingHotplugBeamKeys = new List<string>();
 
-        // Mini HUD floating pill, Top-Edge Liquid Notch & Taskbar Monitor Bar (lazy-created)
+        // Mini HUD floating island, Taskbar shortcut & Tray Bento flyout (lazy-created)
         private MiniHudForm miniHud;
-        private TopNotchHubForm topNotch;
         private TaskbarMonitorBar taskbarBar;
         private TrayMonitorFlyoutForm trayFlyout;
         private CriticalAlertPopupForm alertPopup;
+        private readonly Queue<AlertNotification> pendingAlerts = new Queue<AlertNotification>();
         private ContextMenuStrip hudButtonMenu;
 
         // System tray controls
         private bool trayEnabled;
         private NotifyIcon trayIcon;
         private ContextMenuStrip trayMenu;
-        private ToolStripMenuItem trayNotchMenuItem;
         private ToolStripMenuItem trayHudMenuItem;
         private ToolStripMenuItem trayEdgeAutoHideItem;
         private ToolStripMenuItem trayTaskbarMenuItem;
@@ -221,6 +220,7 @@ namespace PcActivityMonitor
         private readonly string[] selectionKeys = new string[PageCount];
         private string overviewSelectedDeviceKey;
         private string imagePathKey, imagePath;
+        private bool imagePathExists;
         private string activityError, usbError;
         private string activityFilter = "ALL";
         private string clipboardFilter = "ALL";
@@ -736,15 +736,8 @@ namespace PcActivityMonitor
                 {
                     drawerAnimator.SnapClosed();
                 }
-                DisposeTopNotch();
                 DisposeTaskbarBar();
                 DisposeMiniHud();
-                if (trayFlyout != null)
-                {
-                    try { trayFlyout.Dispose(); } catch (Exception) { }
-                    trayFlyout = null;
-                }
-                DisposeTaskbarBar();
                 if (trayFlyout != null)
                 {
                     try { trayFlyout.Dispose(); } catch (Exception) { }
@@ -892,10 +885,6 @@ namespace PcActivityMonitor
 
             var showItem = new ToolStripMenuItem("显示主窗口");
             showItem.Click += delegate { RestoreFromTray(); };
-
-            trayNotchMenuItem = new ToolStripMenuItem("顶边液态刘海 (Notch)");
-            trayNotchMenuItem.Checked = false;
-            trayNotchMenuItem.Click += delegate { ToggleTopNotchDirectly(); };
 
             trayHudMenuItem = new ToolStripMenuItem("液态玻璃悬浮岛");
             trayHudMenuItem.Checked = false;
@@ -1151,6 +1140,7 @@ namespace PcActivityMonitor
                 trayAwakeItem.Text = keepAwake.Active ? "保持唤醒 · " + keepAwake.Label : "保持唤醒";
             }
             if (miniHud != null && !miniHud.IsDisposed) miniHud.SetAwakeLabel(keepAwake.Label);
+            if (trayFlyout != null && !trayFlyout.IsDisposed && trayFlyout.Visible) UpdateTrayFlyoutData();
         }
 
         protected override void SetVisibleCore(bool value)
@@ -1181,15 +1171,22 @@ namespace PcActivityMonitor
         private async void InitializeBackgroundStartup()
         {
             if (IsDisposed) return;
-            if (!_initialClipboardSeeded)
+            try
             {
-                _initialClipboardSeeded = true;
-                TryCaptureClipboardText(false);
+                if (!_initialClipboardSeeded)
+                {
+                    _initialClipboardSeeded = true;
+                    TryCaptureClipboardText(false);
+                }
+                EnsureConfiguredDesktopWidgetsVisible();
+                if (!timer.Enabled) timer.Start();
+                dailyTracker.Sample();
+                await Tick();
             }
-            EnsureConfiguredDesktopWidgetsVisible();
-            if (!timer.Enabled) timer.Start();
-            dailyTracker.Sample();
-            await Tick();
+            catch (Exception ex)
+            {
+                Program.LogException("MonitorWindow.InitializeBackgroundStartup", ex);
+            }
         }
 
         private void HideMainWindowToBackground(bool ensureHudVisible)
@@ -1370,10 +1367,7 @@ namespace PcActivityMonitor
                 };
                 miniHud.CycleKeepAwakeRequested += delegate
                 {
-                    if (!keepAwake.Active) StartKeepAwake(TimeSpan.FromMinutes(30));
-                    else if (keepAwake.Label != null && keepAwake.Label.IndexOf("∞", StringComparison.Ordinal) >= 0) keepAwake.Stop();
-                    else if (keepAwake.Label != null && keepAwake.Label.IndexOf("1h", StringComparison.OrdinalIgnoreCase) >= 0) StartKeepAwake(null);
-                    else StartKeepAwake(TimeSpan.FromHours(1));
+                    keepAwake.Cycle();
                     UpdateDesktopWidgetsTelemetry();
                 };
                 miniHud.CopyClipboardRequested += delegate(object sender, string text)
@@ -1440,85 +1434,16 @@ namespace PcActivityMonitor
             if (showToast) ShowToastNotification("已在任务栏显示 Kora 快捷监测图标（左键弹出面板，Shift+拖动微调位置）", IconKind.Hud, false);
         }
 
-        private void EnsureTopNotchVisible(bool showToast)
-        {
-            if (IsDisposed) return;
-            if (topNotch == null || topNotch.IsDisposed)
-            {
-                topNotch = new TopNotchHubForm(hudDisplayConfig, alertPolicy);
-                topNotch.RestoreMainRequested += delegate { RestoreFromTray(); };
-                topNotch.OpenConfigRequested += delegate { OpenDesktopMonitorConfig(); };
-                topNotch.TogglePauseRequested += async delegate
-                {
-                    SetPaused(!paused);
-                    if (!paused) await Tick();
-                    UpdateDesktopWidgetsTelemetry();
-                };
-                topNotch.CycleKeepAwakeRequested += delegate
-                {
-                    if (!keepAwake.Active) StartKeepAwake(TimeSpan.FromMinutes(30));
-                    else if (keepAwake.Label != null && keepAwake.Label.IndexOf("∞", StringComparison.Ordinal) >= 0) keepAwake.Stop();
-                    else StartKeepAwake(null);
-                    UpdateDesktopWidgetsTelemetry();
-                };
-                topNotch.CopyClipboardRequested += delegate(object sender, string text)
-                {
-                    if (!string.IsNullOrEmpty(text)) CopyClipboardEntry(text);
-                };
-                topNotch.InspectDeviceRequested += delegate(object sender, string devKey)
-                {
-                    RestoreFromTray();
-                    if (page != PageHome) SwitchPage(PageHome);
-                    if (!string.IsNullOrEmpty(devKey) && FindUsbPort(devKey) != null)
-                    {
-                        overviewSelectedDeviceKey = devKey;
-                        sidebar.SelectedDeviceKey = devKey;
-                        overviewView.SelectedDeviceKey = devKey;
-                        ShowDetails(true);
-                        drawerAnimator.OpenAnimated();
-                    }
-                };
-                topNotch.NotchStyleChanged += delegate(TopNotchStyle st)
-                {
-                    hudDisplayConfig.NotchStyle = st;
-                    hudDisplayConfig.SaveToDisk();
-                    topNotch.UpdateConfig(hudDisplayConfig, alertPolicy);
-                };
-                topNotch.CloseNotchRequested += delegate
-                {
-                    if (hudDisplayConfig.Mode == DesktopWidgetMode.TopNotchAndTaskbar)
-                        ApplyDesktopWidgetMode(DesktopWidgetMode.TaskbarBar, true, false);
-                    else
-                        ApplyDesktopWidgetMode(DesktopWidgetMode.Off, true, false);
-                };
-                topNotch.ExitAppRequested += delegate { ExitApplication(); };
-            }
-            else
-            {
-                topNotch.UpdateConfig(hudDisplayConfig, alertPolicy);
-            }
-            UpdateDesktopWidgetsTelemetry();
-            topNotch.ShowNotch();
-            SyncDesktopWidgetToggleStates();
-            if (showToast) ShowToastNotification("已开启顶边液态刘海（悬停展开 3 页控制中心）", IconKind.Hud, false);
-        }
-
         private void ApplyDesktopWidgetMode(DesktopWidgetMode nextMode, bool persist, bool showToast)
         {
             if (IsDisposed) return;
+            if (nextMode == DesktopWidgetMode.TopNotch) nextMode = DesktopWidgetMode.FloatingIsland;
+            else if (nextMode == DesktopWidgetMode.TopNotchAndTaskbar) nextMode = DesktopWidgetMode.Both;
+
             hudDisplayConfig.Mode = nextMode;
             if (nextMode != DesktopWidgetMode.Off)
                 hudDisplayConfig.PreferredMode = nextMode;
             if (persist) hudDisplayConfig.SaveToDisk();
-
-            if (hudDisplayConfig.WantsTopNotch)
-            {
-                EnsureTopNotchVisible(false);
-            }
-            else if (topNotch != null && !topNotch.IsDisposed)
-            {
-                topNotch.HideNotch();
-            }
 
             if (hudDisplayConfig.WantsFloatingIsland)
             {
@@ -1544,8 +1469,6 @@ namespace PcActivityMonitor
                 string msg;
                 switch (nextMode)
                 {
-                    case DesktopWidgetMode.TopNotch: msg = "已切换为液态玻璃悬浮岛"; break;
-                    case DesktopWidgetMode.TopNotchAndTaskbar: msg = "已同时开启液态玻璃悬浮岛与任务栏快捷监测图标"; break;
                     case DesktopWidgetMode.FloatingIsland: msg = "已切换为液态玻璃悬浮岛"; break;
                     case DesktopWidgetMode.TaskbarBar: msg = "已切换为任务栏快捷监测图标（左键点击弹出实时面板）"; break;
                     case DesktopWidgetMode.Both: msg = "已开启液态玻璃悬浮岛 + 任务栏快捷监测图标"; break;
@@ -1558,7 +1481,7 @@ namespace PcActivityMonitor
         private void ToggleDesktopMonitor()
         {
             if (IsDisposed) return;
-            bool anyActive = IsTopNotchActive() || IsFloatingIslandActive() || IsTaskbarBarActive();
+            bool anyActive = IsFloatingIslandActive() || IsTaskbarBarActive();
             if (anyActive)
             {
                 ApplyDesktopWidgetMode(DesktopWidgetMode.Off, true, true);
@@ -1570,16 +1493,6 @@ namespace PcActivityMonitor
                     : hudDisplayConfig.PreferredMode;
                 ApplyDesktopWidgetMode(target, true, true);
             }
-        }
-
-        private void ToggleTopNotchDirectly()
-        {
-            bool notchOn = IsTopNotchActive();
-            bool barOn = IsTaskbarBarActive();
-            DesktopWidgetMode next = notchOn
-                ? (barOn ? DesktopWidgetMode.TaskbarBar : DesktopWidgetMode.Off)
-                : (barOn ? DesktopWidgetMode.TopNotchAndTaskbar : DesktopWidgetMode.TopNotch);
-            ApplyDesktopWidgetMode(next, true, true);
         }
 
         private void ToggleFloatingIslandDirectly()
@@ -1594,12 +1507,11 @@ namespace PcActivityMonitor
 
         private void ToggleTaskbarBarDirectly()
         {
-            bool notchOn = IsTopNotchActive();
             bool islandOn = IsFloatingIslandActive();
             bool barOn = IsTaskbarBarActive();
             DesktopWidgetMode next = barOn
-                ? (notchOn ? DesktopWidgetMode.TopNotch : (islandOn ? DesktopWidgetMode.FloatingIsland : DesktopWidgetMode.Off))
-                : (notchOn ? DesktopWidgetMode.TopNotchAndTaskbar : (islandOn ? DesktopWidgetMode.Both : DesktopWidgetMode.TaskbarBar));
+                ? (islandOn ? DesktopWidgetMode.FloatingIsland : DesktopWidgetMode.Off)
+                : (islandOn ? DesktopWidgetMode.Both : DesktopWidgetMode.TaskbarBar);
             ApplyDesktopWidgetMode(next, true, true);
         }
 
@@ -1789,8 +1701,6 @@ namespace PcActivityMonitor
                     hudDisplayConfig.SaveToDisk();
                     alertPolicy.SaveToDisk();
                     alertEngine.ResetStreaks();
-                    if (topNotch != null && !topNotch.IsDisposed)
-                        topNotch.UpdateConfig(hudDisplayConfig, alertPolicy);
                     if (miniHud != null && !miniHud.IsDisposed)
                     {
                         miniHud.SetDisplayOptions(hudDisplayConfig, alertPolicy);
@@ -1820,11 +1730,6 @@ namespace PcActivityMonitor
             }
         }
 
-        private bool IsTopNotchActive()
-        {
-            return topNotch != null && !topNotch.IsDisposed && hudDisplayConfig.WantsTopNotch;
-        }
-
         private bool IsFloatingIslandActive()
         {
             return miniHud != null && !miniHud.IsDisposed && miniHud.Visible;
@@ -1837,16 +1742,11 @@ namespace PcActivityMonitor
 
         private void SyncDesktopWidgetToggleStates()
         {
-            bool notchOn = IsTopNotchActive();
             bool islandOn = IsFloatingIslandActive();
             bool barOn = IsTaskbarBarActive();
             if (hudButton != null && !hudButton.IsDisposed)
             {
-                hudButton.ActiveToggle = notchOn || islandOn || barOn;
-            }
-            if (trayNotchMenuItem != null && !trayNotchMenuItem.IsDisposed)
-            {
-                trayNotchMenuItem.Checked = notchOn;
+                hudButton.ActiveToggle = islandOn || barOn;
             }
             if (trayHudMenuItem != null && !trayHudMenuItem.IsDisposed)
             {
@@ -1909,11 +1809,12 @@ namespace PcActivityMonitor
 
         private void UpdateDesktopWidgetsTelemetry()
         {
-            MonitorTelemetryFrame frame = BuildTelemetryFrame();
-            if (topNotch != null && !topNotch.IsDisposed && hudDisplayConfig.WantsTopNotch)
-            {
-                topNotch.UpdateTelemetry(frame);
-            }
+            UpdateDesktopWidgetsTelemetry(null);
+        }
+
+        private void UpdateDesktopWidgetsTelemetry(MonitorTelemetryFrame sharedFrame)
+        {
+            MonitorTelemetryFrame frame = sharedFrame ?? BuildTelemetryFrame();
             if (miniHud != null && !miniHud.IsDisposed)
             {
                 miniHud.SetCpuHistory(cpuHistory);
@@ -1930,52 +1831,46 @@ namespace PcActivityMonitor
             }
         }
 
-        private void UpdateMiniHudTelemetry()
-        {
-            UpdateDesktopWidgetsTelemetry();
-        }
-
-        private void EvaluateHardwareAlerts()
+        private void EvaluateHardwareAlerts(MonitorTelemetryFrame sharedFrame)
         {
             if (IsDisposed || paused || alertPolicy == null) return;
-            MonitorTelemetryFrame frame = BuildTelemetryFrame();
+            MonitorTelemetryFrame frame = sharedFrame ?? BuildTelemetryFrame();
             List<AlertNotification> notes = alertEngine.Evaluate(frame, alertPolicy, DateTime.UtcNow);
             if (notes.Count == 0) return;
 
-            AlertNotification first = notes[0];
+            for (int i = 0; i < notes.Count; i++)
+            {
+                if (pendingAlerts.Count < 8) pendingAlerts.Enqueue(notes[i]);
+            }
+
             if (alertPopup == null || alertPopup.IsDisposed)
             {
                 alertPopup = new CriticalAlertPopupForm();
                 alertPopup.MuteSessionRequested += delegate
                 {
+                    pendingAlerts.Clear();
                     alertEngine.SessionPopupsMuted = true;
                     ShowToastNotification("本次运行已暂停硬件严重预警弹窗", IconKind.Alert, false);
                 };
                 alertPopup.DisableAllPopupsRequested += delegate
                 {
+                    pendingAlerts.Clear();
                     alertPolicy.PopupEnabled = false;
                     alertPolicy.SaveToDisk();
                     ShowToastNotification("已永久关闭硬件严重预警弹窗（可在设置中重新开启）", IconKind.Check, false);
                 };
-            }
-            alertPopup.ShowNotification(first);
-        }
-
-        private void DisposeTopNotch()
-        {
-            if (topNotch != null)
-            {
-                try
+                alertPopup.AlertDismissed += delegate
                 {
-                    if (!topNotch.IsDisposed)
+                    if (!IsDisposed && pendingAlerts.Count > 0 && alertPolicy != null && alertPolicy.PopupEnabled && !alertEngine.SessionPopupsMuted)
                     {
-                        topNotch.HideNotch();
-                        topNotch.Close();
-                        topNotch.Dispose();
+                        AlertNotification next = pendingAlerts.Dequeue();
+                        alertPopup.ShowNotification(next);
                     }
-                }
-                catch (Exception) { }
-                topNotch = null;
+                };
+            }
+            if (!alertPopup.Visible && pendingAlerts.Count > 0)
+            {
+                alertPopup.ShowNotification(pendingAlerts.Dequeue());
             }
         }
 
@@ -2678,7 +2573,6 @@ namespace PcActivityMonitor
             {
                 g.DrawLine(sep, left, topH - 1, ClientSize.Width, topH - 1);
             }
-            LatticeChrome.DrawCrosshair(g, left, topH - 1, Theme.Sf(3.8f), Theme.Crosshair, Theme.Sf(1.05f), 0f);
 
             if (subBarRows > 0)
             {
@@ -3081,9 +2975,11 @@ namespace PcActivityMonitor
             if (paused) timer.Stop();
             else timer.Start();
             ShowStatus();
-            if (miniHud != null && !miniHud.IsDisposed && miniHud.Visible)
+            if ((miniHud != null && !miniHud.IsDisposed && miniHud.Visible) ||
+                (taskbarBar != null && !taskbarBar.IsDisposed && hudDisplayConfig.WantsTaskbarBar) ||
+                (trayFlyout != null && !trayFlyout.IsDisposed && trayFlyout.Visible))
             {
-                UpdateMiniHudTelemetry();
+                UpdateDesktopWidgetsTelemetry();
             }
             ShowToastNotification(
                 paused ? "已暂停实时监控" : "已恢复实时监控",
@@ -3143,6 +3039,7 @@ namespace PcActivityMonitor
                     if (!IsDisposed && sampleRevision == revision)
                     {
                         hardware = hwSample;
+                        AppendHistory(netDownHistory, hwSample != null ? hwSample.TotalDownloadBps : 0.0);
                         DateTime nowUtc = DateTime.UtcNow;
                         if (DateTime.Today != dailyNetDate)
                         {
@@ -3254,13 +3151,24 @@ namespace PcActivityMonitor
                         pendingHotplugBeamKeys.Clear();
                     }
 
-                    if ((topNotch != null && !topNotch.IsDisposed && hudDisplayConfig.WantsTopNotch) ||
-                        (miniHud != null && !miniHud.IsDisposed && miniHud.Visible) ||
-                        (taskbarBar != null && !taskbarBar.IsDisposed && hudDisplayConfig.WantsTaskbarBar))
+                    try
                     {
-                        UpdateDesktopWidgetsTelemetry();
+                        bool anyWidgetVisible =
+                            (miniHud != null && !miniHud.IsDisposed && miniHud.Visible) ||
+                            (taskbarBar != null && !taskbarBar.IsDisposed && hudDisplayConfig.WantsTaskbarBar) ||
+                            (trayFlyout != null && !trayFlyout.IsDisposed && trayFlyout.Visible);
+                        bool shouldEvalAlerts = !paused && alertPolicy != null;
+                        if (anyWidgetVisible || shouldEvalAlerts)
+                        {
+                            MonitorTelemetryFrame sharedFrame = BuildTelemetryFrame();
+                            if (anyWidgetVisible) UpdateDesktopWidgetsTelemetry(sharedFrame);
+                            if (shouldEvalAlerts) EvaluateHardwareAlerts(sharedFrame);
+                        }
                     }
-                    EvaluateHardwareAlerts();
+                    catch (Exception widgetError)
+                    {
+                        Program.LogException("MonitorWindow.Tick.WidgetsAndAlerts", widgetError);
+                    }
                 }
             }
             finally
@@ -3339,7 +3247,6 @@ namespace PcActivityMonitor
             {
                 AppendHistory(socketHistory, sample.SocketCount);
             }
-            AppendHistory(netDownHistory, hardware != null ? hardware.TotalDownloadBps : 0.0);
 
             if (trayEnabled && trayIcon != null && !IsDisposed)
             {
@@ -4263,6 +4170,7 @@ namespace PcActivityMonitor
             {
                 imagePathKey = process.Key;
                 imagePath = ActivitySampler.ImagePath(process.Id, process.Started);
+                imagePathExists = !string.IsNullOrEmpty(imagePath) && File.Exists(imagePath);
             }
 
             string resolvedPath = imagePath;
@@ -4287,7 +4195,7 @@ namespace PcActivityMonitor
                 IsMono = true
             });
 
-            if (!string.IsNullOrEmpty(resolvedPath) && File.Exists(resolvedPath))
+            if (imagePathExists && !string.IsNullOrEmpty(resolvedPath))
             {
                 string targetPath = resolvedPath;
                 model.Actions.Add(new InspectorAction
@@ -4635,7 +4543,6 @@ namespace PcActivityMonitor
                     _clipboardListening = false;
                 }
 
-                DisposeTopNotch();
                 DisposeTaskbarBar();
                 DisposeMiniHud();
                 if (trayFlyout != null)
@@ -4643,6 +4550,17 @@ namespace PcActivityMonitor
                     try { trayFlyout.Dispose(); } catch (Exception) { }
                     trayFlyout = null;
                 }
+                if (alertPopup != null)
+                {
+                    try { alertPopup.Dispose(); } catch (Exception) { }
+                    alertPopup = null;
+                }
+                if (hudButtonMenu != null)
+                {
+                    try { hudButtonMenu.Dispose(); } catch (Exception) { }
+                    hudButtonMenu = null;
+                }
+                try { sensorSampler.Dispose(); } catch (Exception) { }
 
                 if (drawerAnimator != null)
                 {
@@ -4709,7 +4627,6 @@ namespace PcActivityMonitor
             hudDisplayConfig.WidgetClickThrough = !hudDisplayConfig.WidgetClickThrough;
             hudDisplayConfig.SaveToDisk();
             if (miniHud != null && !miniHud.IsDisposed) miniHud.SetDisplayOptions(hudDisplayConfig, alertPolicy);
-            if (topNotch != null && !topNotch.IsDisposed) topNotch.UpdateConfig(hudDisplayConfig, alertPolicy);
             if (taskbarBar != null && !taskbarBar.IsDisposed) taskbarBar.UpdateConfig(hudDisplayConfig, alertPolicy);
             SyncDesktopWidgetToggleStates();
             string msg = hudDisplayConfig.WidgetClickThrough
@@ -4839,7 +4756,7 @@ namespace PcActivityMonitor
 
             public bool Advance(float dt)
             {
-                if (!Visible || IsDisposed) return false;
+                if (!AnimationScheduler.CanAnimate(this)) return false;
                 _gridBeam.Step(dt);
                 bool sp = _spotlight.Step(dt);
                 if (sp || _gridBeam.BurstStrength > 0.05f)

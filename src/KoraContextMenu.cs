@@ -103,11 +103,10 @@ namespace PcActivityMonitor
                 if (mi != null)
                 {
                     mi.Font = mi.Checked ? Theme.FontBodyMedium : Theme.FontBody;
-                    mi.ForeColor = IsDestructiveItem(mi) ? Theme.Red : (mi.Checked ? Theme.Accent : Theme.TextPrimary);
+                    mi.ForeColor = IsDestructiveItem(mi) ? Theme.Signal : Theme.TextPrimary;
                     mi.Padding = new Padding(itemPadH, itemPadV, Theme.S(12), itemPadV);
                     mi.Margin = new Padding(0, Theme.S(1), 0, Theme.S(1));
                     mi.AutoSize = true;
-                    if (mi.Height < minItemH) mi.Height = minItemH;
 
                     if (mi.HasDropDownItems)
                     {
@@ -298,7 +297,6 @@ namespace PcActivityMonitor
             float radius = Theme.Sf(10f);
 
             Color fill;
-            Color border = Color.Empty;
 
             if (highlighted)
             {
@@ -322,13 +320,6 @@ namespace PcActivityMonitor
             using (var br = new SolidBrush(fill))
             {
                 g.FillPath(br, gp);
-                if (!border.IsEmpty && border.A > 0)
-                {
-                    using (var pen = new Pen(border, 1f))
-                    {
-                        g.DrawPath(pen, gp);
-                    }
-                }
             }
         }
 
@@ -382,8 +373,6 @@ namespace PcActivityMonitor
                 ink = Theme.TextMuted;
             else if (destructive)
                 ink = highlighted ? Theme.OnSignal : Theme.Signal;
-            else if (checkedItem)
-                ink = Theme.TextPrimary;
             else
                 ink = Theme.TextPrimary;
 

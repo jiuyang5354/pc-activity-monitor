@@ -62,7 +62,7 @@ namespace PcActivityMonitor
 
         public void Assign(IWin32Window owner, string app, string title, string project)
         {
-            if (string.IsNullOrWhiteSpace(app)) return;
+            if (string.IsNullOrWhiteSpace(app) || string.IsNullOrWhiteSpace(project)) return;
             Change(owner, s => {
                 string known;
                 if (!s.Names.TryGetValue(project, out known)) throw new InvalidOperationException("该项目已移除。");
@@ -186,10 +186,15 @@ namespace PcActivityMonitor
                     if ((parts.Length == 2 || parts.Length == 3) && parts[0] == "P")
                     {
                         string name = Decode(parts[1]);
-                        if (!string.IsNullOrWhiteSpace(name)) next.Names[name] = name;
-                        int rating;
-                        if (parts.Length == 3 && int.TryParse(parts[2], out rating) && rating >= 0 && rating <= 100)
-                            next.Ratings[name] = rating;
+                        if (!string.IsNullOrWhiteSpace(name))
+                        {
+                            next.Names[name] = name;
+                            int rating;
+                            if (parts.Length == 3 &&
+                                int.TryParse(parts[2], System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out rating) &&
+                                rating >= 0 && rating <= 100)
+                                next.Ratings[name] = rating;
+                        }
                     }
                     else if (parts.Length == 3 && parts[0] == "R")
                     {
@@ -208,7 +213,8 @@ namespace PcActivityMonitor
         {
             try
             {
-                Directory.CreateDirectory(Path.GetDirectoryName(file));
+                string dir = Path.GetDirectoryName(file);
+                if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
                 using (File.Open(file + ".lock", FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None))
                 {
                     State next = Read();
@@ -225,7 +231,7 @@ namespace PcActivityMonitor
                             }
                             foreach (var rule in next.Assignments) writer.WriteLine("R\t" + Encode(rule.Key) + "\t" + Encode(rule.Value));
                         }
-                        if (File.Exists(file)) File.Replace(temporary, file, null);
+                        if (File.Exists(file)) File.Replace(temporary, file, null, true);
                         else File.Move(temporary, file);
                         state = next;
                     }

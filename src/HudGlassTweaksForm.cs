@@ -295,6 +295,7 @@ namespace PcActivityMonitor
                 _pointerInside = false;
             }
             _backdrop.SetDockConfig(false, Rectangle.Empty, HudOverlayMargins.Current(), CardCornerRadiusPx, _settings.MergeRadius);
+            if (!IsDisposed && Visible) Hide();
         }
 
         private void SyncNativeConfigOnly()
@@ -489,37 +490,37 @@ namespace PcActivityMonitor
             bool darkSurface = nativeGlass ? !_isLightBackdrop : Theme.IsDark;
 
             Color inkPrimary = nativeGlass
-                ? (darkSurface ? Color.FromArgb(248, 250, 252) : Color.FromArgb(14, 21, 36))
+                ? (darkSurface ? Color.FromArgb(246, 244, 238) : Color.FromArgb(23, 22, 15))
                 : Theme.TextPrimary;
             Color inkSecondary = nativeGlass
-                ? (darkSurface ? Color.FromArgb(216, 226, 236, 248) : Color.FromArgb(210, 38, 50, 72))
+                ? (darkSurface ? Color.FromArgb(216, 224, 220, 210) : Color.FromArgb(210, 62, 59, 50))
                 : Theme.TextSecondary;
             Color inkMuted = nativeGlass
-                ? (darkSurface ? Color.FromArgb(182, 206, 220, 236) : Color.FromArgb(172, 60, 74, 96))
+                ? (darkSurface ? Color.FromArgb(182, 182, 178, 168) : Color.FromArgb(172, 94, 90, 80))
                 : Theme.TextMuted;
             Color accent = nativeGlass
-                ? (darkSurface ? Color.FromArgb(110, 178, 255) : Color.FromArgb(29, 88, 226))
+                ? (darkSurface ? Color.FromArgb(205, 242, 60) : Color.FromArgb(92, 124, 0))
                 : Theme.Accent;
             Color halo = nativeGlass
-                ? (darkSurface ? Color.FromArgb(148, 3, 7, 14) : Color.FromArgb(118, 255, 255, 255))
+                ? (darkSurface ? Color.FromArgb(148, 12, 11, 9) : Color.FromArgb(118, 250, 249, 245))
                 : Color.Empty;
             Color pillBgIdle = nativeGlass
-                ? (darkSurface ? Color.FromArgb(28, 255, 255, 255) : Color.FromArgb(22, 15, 23, 42))
+                ? (darkSurface ? Color.FromArgb(28, 255, 255, 255) : Color.FromArgb(22, 23, 22, 15))
                 : Theme.Well;
             Color pillBgHover = nativeGlass
-                ? (darkSurface ? Color.FromArgb(52, 255, 255, 255) : Color.FromArgb(40, 15, 23, 42))
+                ? (darkSurface ? Color.FromArgb(52, 255, 255, 255) : Color.FromArgb(40, 23, 22, 15))
                 : Theme.RaisedHover;
             Color pillBgActive = nativeGlass
-                ? (darkSurface ? Color.FromArgb(62, 96, 165, 250) : Color.FromArgb(36, 37, 99, 235))
+                ? (darkSurface ? Color.FromArgb(56, 205, 242, 60) : Color.FromArgb(34, 92, 124, 0))
                 : Theme.AccentFill;
             Color pillBorderIdle = nativeGlass
-                ? (darkSurface ? Color.FromArgb(44, 255, 255, 255) : Color.FromArgb(32, 15, 23, 42))
+                ? (darkSurface ? Color.FromArgb(44, 255, 255, 255) : Color.FromArgb(32, 23, 22, 15))
                 : Theme.Hairline;
             Color pillBorderActive = nativeGlass
-                ? (darkSurface ? Color.FromArgb(130, 147, 197, 253) : Color.FromArgb(120, 37, 99, 235))
+                ? (darkSurface ? Color.FromArgb(140, 205, 242, 60) : Color.FromArgb(120, 92, 124, 0))
                 : Theme.AccentBorder;
             Color trackWell = nativeGlass
-                ? (darkSurface ? Color.FromArgb(54, 255, 255, 255) : Color.FromArgb(42, 15, 23, 42))
+                ? (darkSurface ? Color.FromArgb(54, 255, 255, 255) : Color.FromArgb(42, 23, 22, 15))
                 : Theme.Well;
 
             if (!nativeGlass)

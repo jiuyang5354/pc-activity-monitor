@@ -98,6 +98,13 @@ KLG_API int Klg_GetMotionState(
 // Returns current 05-liquid-dock edge state (0=Free, 1=Top, 2=Bottom, 3=Left, 4=Right).
 KLG_API int Klg_GetDockedEdge(int panelId);
 
+// Configures 4-edge liquid border fusion parameters (smoothK, detach threshold, snap threshold in DIP).
+KLG_API void Klg_SetEdgeDockConfig(
+    int panelId, int enabled, float smoothKDip, float detachDip, float snapDip);
+
+// Snaps the panel to a screen border (0=Free, 1=Top, 2=Bottom, 3=Left, 4=Right).
+KLG_API void Klg_SnapToEdge(int panelId, int edge);
+
 // --- Desktop Liquid Glass Fusion Dock (same DComp stage + smin bridge) ---
 
 // Configures or disables the companion secondary Liquid Glass panel (e.g. Liquid Glass Tweaks
@@ -170,6 +177,9 @@ KLG_API void Klg_GetDiagnostics(
     int* outOutputIndex,
     int* outFramesCaptured,
     int* outFramesPresented);
+
+// Gracefully stops the background render thread and releases all D3D11/DComp/DXGI resources.
+KLG_API void Klg_Shutdown(void);
 
 #ifdef __cplusplus
 }

@@ -861,14 +861,23 @@ namespace PcActivityMonitor
             advancing = true;
             wakeRequested = false;
 
+            bool scheduledNext = false;
             try
             {
                 frameItems.AddRange(items);
                 for (int i = 0; i < frameItems.Count; i++)
                 {
                     IAnimatable item = frameItems[i];
-                    if (registered.Contains(item) && item.Advance(dt))
-                        movingItems.Add(item);
+                    if (!registered.Contains(item)) continue;
+                    try
+                    {
+                        if (item.Advance(dt))
+                            movingItems.Add(item);
+                    }
+                    catch (Exception ex)
+                    {
+                        Program.LogException("AnimationScheduler.Advance", ex);
+                    }
                 }
 
                 bool anyMoving = false;
@@ -882,16 +891,20 @@ namespace PcActivityMonitor
                 }
 
                 if (items.Count == 0 || (!anyMoving && !wakeRequested))
+                {
                     Stop();
+                }
                 else
                 {
                     if (timer == null) timer = new AnimationFrameClock(OnTick);
                     if (!clock.IsRunning) clock.Restart();
                     timer.RequestFrame();
+                    scheduledNext = true;
                 }
             }
             finally
             {
+                if (!scheduledNext) Stop();
                 frameItems.Clear();
                 movingItems.Clear();
                 advancing = false;

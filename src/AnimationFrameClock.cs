@@ -28,6 +28,7 @@ namespace PcActivityMonitor
         private bool running;
         private bool afterPaint;
         private bool sawIdle;
+        private bool disposed;
         private readonly bool useLegacyResolution;
         private bool resolutionHeld;
 
@@ -161,19 +162,20 @@ namespace PcActivityMonitor
         {
             lock (gate)
             {
-                if (destination == IntPtr.Zero) return;
+                if (disposed) return;
+                disposed = true;
                 destination = IntPtr.Zero;
             }
             Stop();
             if (waiter != null)
             {
-                quitting.Set();
+                if (quitting != null) quitting.Set();
                 waiter.Join();
-                quitting.Dispose();
             }
+            if (quitting != null) quitting.Dispose();
             if (timer != null) timer.Dispose();
             if (fallback != null) fallback.Dispose();
-            DestroyHandle();
+            if (Handle != IntPtr.Zero) DestroyHandle();
         }
 
         [DllImport("kernel32.dll", EntryPoint = "CreateWaitableTimerExW", CharSet = CharSet.Unicode)]

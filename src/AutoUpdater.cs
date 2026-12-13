@@ -241,11 +241,13 @@ namespace PcActivityMonitor
             catch (WebException webEx)
             {
                 string detail = webEx.Message;
-                HttpWebResponse errResp = webEx.Response as HttpWebResponse;
-                if (errResp != null)
+                using (HttpWebResponse errResp = webEx.Response as HttpWebResponse)
                 {
-                    if ((int)errResp.StatusCode == 403) detail = "GitHub API 访问频率受限，请稍后再试或直接前往浏览器下载。";
-                    else detail = "HTTP " + (int)errResp.StatusCode + " " + errResp.StatusDescription;
+                    if (errResp != null)
+                    {
+                        if ((int)errResp.StatusCode == 403) detail = "GitHub API 访问频率受限，请稍后再试或直接前往浏览器下载。";
+                        else detail = "HTTP " + (int)errResp.StatusCode + " " + errResp.StatusDescription;
+                    }
                 }
                 return new UpdateCheckResult
                 {
@@ -361,68 +363,76 @@ namespace PcActivityMonitor
                 string zipPath = Path.Combine(verFolder, "package.zip");
                 string extractDir = Path.Combine(verFolder, "extracted");
                 Directory.CreateDirectory(verFolder);
-
-                Report(onProgress, "正在连接下载服务器…", 0, release.AssetSizeBytes, 0);
-
-                HttpWebRequest req = (HttpWebRequest)WebRequest.Create(release.DownloadUrl);
-                req.Method = "GET";
-                req.UserAgent = "Kora/" + Program.AppVersion;
-                req.Timeout = 20000;
-                req.ReadWriteTimeout = 30000;
-                req.AllowAutoRedirect = true;
-
-                long totalBytes = release.AssetSizeBytes;
-                long received = 0;
-                using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
+                try
                 {
-                    if (resp.ContentLength > 0) totalBytes = resp.ContentLength;
-                    using (Stream netStream = resp.GetResponseStream())
-                    using (var fs = new FileStream(zipPath, FileMode.Create, FileAccess.Write, FileShare.None))
+                    Report(onProgress, "正在连接下载服务器…", 0, release.AssetSizeBytes, 0);
+
+                    HttpWebRequest req = (HttpWebRequest)WebRequest.Create(release.DownloadUrl);
+                    req.Method = "GET";
+                    req.UserAgent = "Kora/" + Program.AppVersion;
+                    req.Timeout = 20000;
+                    req.ReadWriteTimeout = 30000;
+                    req.AllowAutoRedirect = true;
+
+                    long totalBytes = release.AssetSizeBytes;
+                    long received = 0;
+                    using (ct.Register(delegate { try { req.Abort(); } catch (Exception) { } }))
+                    using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
                     {
-                        byte[] buf = new byte[32768];
-                        int read;
-                        long lastReportTick = 0;
-                        while ((read = netStream.Read(buf, 0, buf.Length)) > 0)
+                        if (resp.ContentLength > 0) totalBytes = resp.ContentLength;
+                        using (Stream netStream = resp.GetResponseStream())
+                        using (var fs = new FileStream(zipPath, FileMode.Create, FileAccess.Write, FileShare.None))
                         {
-                            ct.ThrowIfCancellationRequested();
-                            fs.Write(buf, 0, read);
-                            received += read;
-                            long tick = Environment.TickCount & 0x7FFFFFFF;
-                            if (tick - lastReportTick >= 80 || (totalBytes > 0 && received >= totalBytes))
+                            byte[] buf = new byte[32768];
+                            int read;
+                            var progressSw = Stopwatch.StartNew();
+                            long lastReportMs = -80;
+                            while ((read = netStream.Read(buf, 0, buf.Length)) > 0)
                             {
-                                lastReportTick = tick;
-                                int pct = totalBytes > 0 ? (int)Math.Min(100, (received * 100) / totalBytes) : 0;
-                                Report(onProgress, "正在下载安装包…", received, totalBytes, pct);
+                                ct.ThrowIfCancellationRequested();
+                                fs.Write(buf, 0, read);
+                                received += read;
+                                long nowMs = progressSw.ElapsedMilliseconds;
+                                if (nowMs - lastReportMs >= 80 || (totalBytes > 0 && received >= totalBytes))
+                                {
+                                    lastReportMs = nowMs;
+                                    int pct = totalBytes > 0 ? (int)Math.Min(100, (received * 100) / totalBytes) : 0;
+                                    Report(onProgress, "正在下载安装包…", received, totalBytes, pct);
+                                }
                             }
                         }
                     }
-                }
 
-                ct.ThrowIfCancellationRequested();
+                    ct.ThrowIfCancellationRequested();
 
-                // Verify SHA-256 integrity if expected hash is provided
-                if (!string.IsNullOrEmpty(release.ExpectedSha256))
-                {
-                    Report(onProgress, "正在校验安装包 SHA-256 完整性…", received, totalBytes, 100);
-                    string actualHash = ComputeFileSha256(zipPath);
-                    if (!string.Equals(actualHash, release.ExpectedSha256, StringComparison.OrdinalIgnoreCase))
+                    // Verify SHA-256 integrity if expected hash is provided
+                    if (!string.IsNullOrEmpty(release.ExpectedSha256))
                     {
-                        try { Directory.Delete(verFolder, true); } catch (Exception) { }
-                        throw new InvalidOperationException("安装包 SHA-256 校验不通过，已中止更新以保障安全。");
+                        Report(onProgress, "正在校验安装包 SHA-256 完整性…", received, totalBytes, 100);
+                        string actualHash = ComputeFileSha256(zipPath);
+                        if (!string.Equals(actualHash, release.ExpectedSha256, StringComparison.OrdinalIgnoreCase))
+                        {
+                            throw new InvalidOperationException("安装包 SHA-256 校验不通过，已中止更新以保障安全。");
+                        }
                     }
+
+                    Report(onProgress, "正在解压新版本文件…", received, totalBytes, 100);
+                    ZipFile.ExtractToDirectory(zipPath, extractDir);
+
+                    string stagedExe = FindExtractedKoraExe(extractDir);
+                    if (string.IsNullOrEmpty(stagedExe))
+                    {
+                        throw new InvalidOperationException("更新包中未找到 Kora.exe，无法继续安装。");
+                    }
+
+                    return Path.GetDirectoryName(stagedExe);
                 }
-
-                Report(onProgress, "正在解压新版本文件…", received, totalBytes, 100);
-                ZipFile.ExtractToDirectory(zipPath, extractDir);
-
-                string stagedExe = FindExtractedKoraExe(extractDir);
-                if (string.IsNullOrEmpty(stagedExe))
+                catch
                 {
-                    try { Directory.Delete(verFolder, true); } catch (Exception) { }
-                    throw new InvalidOperationException("更新包中未找到 Kora.exe，无法继续安装。");
+                    try { if (Directory.Exists(verFolder)) Directory.Delete(verFolder, true); } catch (Exception) { }
+                    if (ct.IsCancellationRequested) throw new OperationCanceledException(ct);
+                    throw;
                 }
-
-                return Path.GetDirectoryName(stagedExe);
             }, ct);
         }
 
@@ -437,6 +447,22 @@ namespace PcActivityMonitor
             Directory.CreateDirectory(workRoot);
             string scriptPath = Path.Combine(workRoot, "apply_update.cmd");
 
+            string cleanupDir = stagedDir;
+            try
+            {
+                DirectoryInfo cur = new DirectoryInfo(stagedDir);
+                while (cur != null && cur.Parent != null)
+                {
+                    if (string.Equals(cur.Parent.FullName.TrimEnd('\\', '/'), workRoot.TrimEnd('\\', '/'), StringComparison.OrdinalIgnoreCase))
+                    {
+                        cleanupDir = cur.FullName;
+                        break;
+                    }
+                    cur = cur.Parent;
+                }
+            }
+            catch (Exception) { }
+
             var sb = new StringBuilder();
             sb.AppendLine("@echo off");
             sb.AppendLine("chcp 65001 >nul");
@@ -444,18 +470,33 @@ namespace PcActivityMonitor
             sb.AppendLine("set \"PID=" + currentPid.ToString(CultureInfo.InvariantCulture) + "\"");
             sb.AppendLine("set \"SRC=" + stagedDir + "\"");
             sb.AppendLine("set \"DST=" + targetInstallDir + "\"");
-            sb.AppendLine("for /L %%i in (1,1,40) do (");
+            sb.AppendLine("set \"CLEAN=" + cleanupDir + "\"");
+            sb.AppendLine("for /L %%i in (1,1,20) do (");
             sb.AppendLine("    tasklist /FI \"PID eq %PID%\" 2>nul | find \"%PID%\" >nul");
             sb.AppendLine("    if errorlevel 1 goto copy_files");
-            sb.AppendLine("    ping -n 1 -w 300 127.0.0.1 >nul");
+            sb.AppendLine("    ping -n 2 127.0.0.1 >nul");
             sb.AppendLine(")");
             sb.AppendLine(":copy_files");
-            sb.AppendLine("ping -n 1 -w 250 127.0.0.1 >nul");
-            sb.AppendLine("for %%F in (Kora.exe KoraLiquidGlassNative.dll Shaders.hlsl) do (");
-            sb.AppendLine("    if exist \"%SRC%\\%%F\" copy /Y \"%SRC%\\%%F\" \"%DST%\\%%F\" >nul");
+            sb.AppendLine("ping -n 2 127.0.0.1 >nul");
+            sb.AppendLine("set \"COPY_OK=0\"");
+            sb.AppendLine("for /L %%r in (1,1,8) do (");
+            sb.AppendLine("    copy /Y \"%SRC%\\Kora.exe\" \"%DST%\\Kora.exe\" >nul 2>&1");
+            sb.AppendLine("    if not errorlevel 1 (");
+            sb.AppendLine("        set \"COPY_OK=1\"");
+            sb.AppendLine("        goto copy_extras");
+            sb.AppendLine("    )");
+            sb.AppendLine("    ping -n 2 127.0.0.1 >nul");
             sb.AppendLine(")");
-            sb.AppendLine("start \"\" \"%DST%\\Kora.exe\" --updated");
-            sb.AppendLine("rmdir /S /Q \"%SRC%\\..\" >nul 2>&1");
+            sb.AppendLine(":copy_extras");
+            sb.AppendLine("for %%F in (KoraLiquidGlassNative.dll Shaders.hlsl) do (");
+            sb.AppendLine("    if exist \"%SRC%\\%%F\" copy /Y \"%SRC%\\%%F\" \"%DST%\\%%F\" >nul 2>&1");
+            sb.AppendLine(")");
+            sb.AppendLine("if \"%COPY_OK%\"==\"1\" (");
+            sb.AppendLine("    start \"\" \"%DST%\\Kora.exe\" --updated");
+            sb.AppendLine(") else (");
+            sb.AppendLine("    start \"\" \"%DST%\\Kora.exe\"");
+            sb.AppendLine(")");
+            sb.AppendLine("rmdir /S /Q \"%CLEAN%\" >nul 2>&1");
             sb.AppendLine("del /F /Q \"%~f0\" >nul 2>&1");
 
             File.WriteAllText(scriptPath, sb.ToString(), new UTF8Encoding(false));

@@ -20,6 +20,7 @@ namespace PcActivityMonitor
         Usb,
         Process,
         Timeline,
+        Clock,
         Search,
         Refresh,
         Pause,
@@ -521,6 +522,7 @@ namespace PcActivityMonitor
 
         public static void DrawRoundedCard(Graphics g, Rectangle bounds, float radius, Color fill, Color border, bool topHighlight)
         {
+            if (g == null || bounds.Width < 2 || bounds.Height < 2) return;
             var rect = new RectangleF(bounds.X, bounds.Y, bounds.Width - 1f, bounds.Height - 1f);
             using (GraphicsPath path = CreateRoundedRect(rect, radius))
             using (var brush = new SolidBrush(fill))
@@ -528,13 +530,14 @@ namespace PcActivityMonitor
                 g.FillPath(brush, path);
                 if (IsDark && topHighlight && TopHighlight.A > 0)
                 {
-                    GraphicsState state = g.Save();
-                    g.SetClip(path, CombineMode.Intersect);
-                    using (var hlPen = new Pen(TopHighlight, 1f))
+                    float inset = Math.Max(2f, Math.Min(radius, rect.Width * 0.45f));
+                    if (rect.Width > inset * 2f + 1f)
                     {
-                        g.DrawLine(hlPen, rect.X + radius * 0.5f, rect.Y + 1f, rect.Right - radius * 0.5f, rect.Y + 1f);
+                        using (var hlPen = new Pen(TopHighlight, 1f))
+                        {
+                            g.DrawLine(hlPen, rect.X + inset, rect.Y + 1f, rect.Right - inset, rect.Y + 1f);
+                        }
                     }
-                    g.Restore(state);
                 }
                 if (border.A > 0)
                 {
@@ -1042,6 +1045,16 @@ namespace PcActivityMonitor
                     case IconKind.Moon:
                         g.DrawArc(pen, ox + 3f * u, oy + 2.6f * u, 10.4f * u, 10.8f * u, 70f, 220f);
                         g.DrawArc(pen, ox + 6.2f * u, oy + 2.8f * u, 7.6f * u, 8.2f * u, 105f, 155f);
+                        break;
+
+                    case IconKind.Clock:
+                        g.DrawEllipse(pen, ox + 2.4f * u, oy + 2.4f * u, 11.2f * u, 11.2f * u);
+                        g.DrawLines(pen, new[]
+                        {
+                            new PointF(ox + 8f * u, oy + 4.8f * u),
+                            new PointF(ox + 8f * u, oy + 8.2f * u),
+                            new PointF(ox + 10.6f * u, oy + 9.6f * u)
+                        });
                         break;
 
                     case IconKind.ChevronRight:

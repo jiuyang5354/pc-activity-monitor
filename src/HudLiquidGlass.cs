@@ -874,45 +874,42 @@ namespace PcActivityMonitor
             GraphicsState st = g.Save();
             try
             {
-                using (GraphicsPath clipPath = Theme.CreateRoundedRect(pillRect, radius))
+                g.SetClip(pillRect);
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                float maxR = Math.Max(pillRect.Width * 0.72f, Theme.Sf(90f));
+                float specGain = Math.Max(0.45f, _settings.Specular);
+                float chrom = _settings.Chromatic;
+
+                for (int i = 0; i < _ripples.Count; i++)
                 {
-                    g.SetClip(clipPath, CombineMode.Intersect);
-                    g.SmoothingMode = SmoothingMode.AntiAlias;
-                    float maxR = Math.Max(pillRect.Width * 0.72f, Theme.Sf(90f));
-                    float specGain = Math.Max(0.45f, _settings.Specular);
-                    float chrom = _settings.Chromatic;
+                    WaterRipple rp = _ripples[i];
+                    float t = Clamp01(rp.Age / rp.Duration);
+                    float eased = 1f - (1f - t) * (1f - t) * (1f - t);
+                    float r = Math.Max(Theme.Sf(5f), eased * maxR);
+                    float fade = (1f - t) * (1f - t);
 
-                    for (int i = 0; i < _ripples.Count; i++)
+                    float cx = pillRect.X + rp.LocalX;
+                    float cy = pillRect.Y + rp.LocalY;
+
+                    int mainA = ClampByte(fade * 108f * specGain);
+                    if (mainA > 2)
                     {
-                        WaterRipple rp = _ripples[i];
-                        float t = Clamp01(rp.Age / rp.Duration);
-                        float eased = 1f - (1f - t) * (1f - t) * (1f - t);
-                        float r = Math.Max(Theme.Sf(5f), eased * maxR);
-                        float fade = (1f - t) * (1f - t);
-
-                        float cx = pillRect.X + rp.LocalX;
-                        float cy = pillRect.Y + rp.LocalY;
-
-                        int mainA = ClampByte(fade * 108f * specGain);
-                        if (mainA > 2)
+                        using (Pen p = new Pen(Color.FromArgb(mainA, 255, 255, 255), Theme.Sf(1.45f)))
                         {
-                            using (Pen p = new Pen(Color.FromArgb(mainA, 255, 255, 255), Theme.Sf(1.45f)))
-                            {
-                                g.DrawEllipse(p, cx - r, cy - r, r * 2f, r * 2f);
-                            }
+                            g.DrawEllipse(p, cx - r, cy - r, r * 2f, r * 2f);
                         }
+                    }
 
-                        // Subtle chromatic trailing refraction wave (scales with Chromatic setting)
-                        if (chrom > 0.06f && r > Theme.Sf(10f))
+                    // Subtle chromatic trailing refraction wave (scales with Chromatic setting)
+                    if (chrom > 0.06f && r > Theme.Sf(10f))
+                    {
+                        float r2 = r - Theme.Sf(2.8f + chrom * 4f);
+                        int cA = ClampByte(fade * (45f + chrom * 115f));
+                        if (cA > 2 && r2 > 2f)
                         {
-                            float r2 = r - Theme.Sf(2.8f + chrom * 4f);
-                            int cA = ClampByte(fade * (45f + chrom * 115f));
-                            if (cA > 2 && r2 > 2f)
+                            using (Pen cp = new Pen(Color.FromArgb(cA, 125, 211, 252), Theme.Sf(1.1f)))
                             {
-                                using (Pen cp = new Pen(Color.FromArgb(cA, 125, 211, 252), Theme.Sf(1.1f)))
-                                {
-                                    g.DrawEllipse(cp, cx - r2, cy - r2, r2 * 2f, r2 * 2f);
-                                }
+                                g.DrawEllipse(cp, cx - r2, cy - r2, r2 * 2f, r2 * 2f);
                             }
                         }
                     }
@@ -936,60 +933,57 @@ namespace PcActivityMonitor
             GraphicsState st = g.Save();
             try
             {
-                using (GraphicsPath clipPath = Theme.CreateRoundedRect(pillRect, radius))
+                g.SetClip(pillRect);
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+
+                float lightBlend = _smoothLightness;
+                int coreAlpha = (int)Math.Round(pointerAlpha * (24f + 14f * lightBlend) * specMul);
+                int midAlpha = (int)Math.Round(pointerAlpha * (8f + 5f * lightBlend) * specMul);
+
+                if (coreAlpha > 1)
                 {
-                    g.SetClip(clipPath, CombineMode.Intersect);
-                    g.SmoothingMode = SmoothingMode.AntiAlias;
-
-                    float lightBlend = _smoothLightness;
-                    int coreAlpha = (int)Math.Round(pointerAlpha * (24f + 14f * lightBlend) * specMul);
-                    int midAlpha = (int)Math.Round(pointerAlpha * (8f + 5f * lightBlend) * specMul);
-
-                    if (coreAlpha > 1)
+                    var ellipse = new RectangleF(cx - spotR, cy - spotR, spotR * 2f, spotR * 2f);
+                    using (var p = new GraphicsPath())
                     {
-                        var ellipse = new RectangleF(cx - spotR, cy - spotR, spotR * 2f, spotR * 2f);
-                        using (var p = new GraphicsPath())
+                        p.AddEllipse(ellipse);
+                        using (var pgb = new PathGradientBrush(p))
                         {
-                            p.AddEllipse(ellipse);
-                            using (var pgb = new PathGradientBrush(p))
+                            pgb.CenterPoint = new PointF(cx, cy);
+                            pgb.CenterColor = Color.FromArgb(Math.Min(120, coreAlpha), 255, 255, 255);
+                            pgb.SurroundColors = new Color[] { Color.FromArgb(0, 224, 242, 254) };
+                            ColorBlend cb = new ColorBlend(3);
+                            cb.Positions = new float[] { 0f, 0.58f, 1f };
+                            cb.Colors = new Color[]
                             {
-                                pgb.CenterPoint = new PointF(cx, cy);
-                                pgb.CenterColor = Color.FromArgb(Math.Min(120, coreAlpha), 255, 255, 255);
-                                pgb.SurroundColors = new Color[] { Color.FromArgb(0, 224, 242, 254) };
-                                ColorBlend cb = new ColorBlend(3);
-                                cb.Positions = new float[] { 0f, 0.58f, 1f };
-                                cb.Colors = new Color[]
-                                {
-                                    Color.FromArgb(0, 224, 242, 254),
-                                    Color.FromArgb(Math.Min(70, midAlpha), 244, 250, 255),
-                                    Color.FromArgb(Math.Min(120, coreAlpha), 255, 255, 255)
-                                };
-                                pgb.InterpolationColors = cb;
-                                g.FillEllipse(pgb, ellipse);
-                            }
+                                Color.FromArgb(0, 224, 242, 254),
+                                Color.FromArgb(Math.Min(70, midAlpha), 244, 250, 255),
+                                Color.FromArgb(Math.Min(120, coreAlpha), 255, 255, 255)
+                            };
+                            pgb.InterpolationColors = cb;
+                            g.FillEllipse(pgb, ellipse);
                         }
                     }
+                }
 
-                    float edgeR = Math.Max(Theme.Sf(30f), pillRect.Height * 0.65f);
-                    int rimAlpha = (int)Math.Round(pointerAlpha * (lightBlend > 0.5f ? 88f : 108f) * specMul);
-                    if (rimAlpha > 3)
+                float edgeR = Math.Max(Theme.Sf(30f), pillRect.Height * 0.65f);
+                int rimAlpha = (int)Math.Round(pointerAlpha * (lightBlend > 0.5f ? 88f : 108f) * specMul);
+                if (rimAlpha > 3)
+                {
+                    RectangleF inner = new RectangleF(
+                        pillRect.X + 0.6f, pillRect.Y + 0.6f,
+                        pillRect.Width - 1.2f, pillRect.Height - 1.2f);
+                    using (GraphicsPath rimPath = Theme.CreateRoundedRect(inner, Math.Max(2f, radius - 0.6f)))
+                    using (GraphicsPath glowDisk = new GraphicsPath())
                     {
-                        RectangleF inner = new RectangleF(
-                            pillRect.X + 0.6f, pillRect.Y + 0.6f,
-                            pillRect.Width - 1.2f, pillRect.Height - 1.2f);
-                        using (GraphicsPath rimPath = Theme.CreateRoundedRect(inner, Math.Max(2f, radius - 0.6f)))
-                        using (GraphicsPath glowDisk = new GraphicsPath())
+                        glowDisk.AddEllipse(cx - edgeR, cy - edgeR, edgeR * 2f, edgeR * 2f);
+                        using (PathGradientBrush rimBrush = new PathGradientBrush(glowDisk))
                         {
-                            glowDisk.AddEllipse(cx - edgeR, cy - edgeR, edgeR * 2f, edgeR * 2f);
-                            using (PathGradientBrush rimBrush = new PathGradientBrush(glowDisk))
+                            rimBrush.CenterPoint = new PointF(cx, cy);
+                            rimBrush.CenterColor = Color.FromArgb(Math.Min(210, rimAlpha), 255, 255, 255);
+                            rimBrush.SurroundColors = new Color[] { Color.FromArgb(0, 255, 255, 255) };
+                            using (Pen rimPen = new Pen(rimBrush, Theme.Sf(1.05f)))
                             {
-                                rimBrush.CenterPoint = new PointF(cx, cy);
-                                rimBrush.CenterColor = Color.FromArgb(Math.Min(210, rimAlpha), 255, 255, 255);
-                                rimBrush.SurroundColors = new Color[] { Color.FromArgb(0, 255, 255, 255) };
-                                using (Pen rimPen = new Pen(rimBrush, Theme.Sf(1.05f)))
-                                {
-                                    g.DrawPath(rimPen, rimPath);
-                                }
+                                g.DrawPath(rimPen, rimPath);
                             }
                         }
                     }

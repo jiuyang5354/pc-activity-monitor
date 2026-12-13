@@ -19,7 +19,16 @@ namespace PcActivityMonitor
 
         public event EventHandler Changed;
         public bool Active { get { return elapsed.IsRunning; } }
+        public TimeSpan? RequestedDuration { get { return duration; } }
         public string Label { get { return label; } }
+
+        public void Cycle()
+        {
+            if (!Active) Start(TimeSpan.FromMinutes(30));
+            else if (!duration.HasValue) Stop();
+            else if (duration.Value <= TimeSpan.FromMinutes(30)) Start(TimeSpan.FromHours(1));
+            else Start(null);
+        }
 
         public KeepAwake() { timer.Tick += OnTick; }
 

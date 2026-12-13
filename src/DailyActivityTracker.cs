@@ -61,9 +61,16 @@ namespace PcActivityMonitor
             if (writer == null && !TryOpenWriter(now)) return;
             var input = new LastInputInfo { Size = (uint)Marshal.SizeOf(typeof(LastInputInfo)) };
             string app = null, title = null;
-            if (GetLastInputInfo(ref input) && CanReadDesktop())
+            bool hasInput = GetLastInputInfo(ref input);
+            if (!hasInput)
+            {
+                previousTime = DateTime.MinValue;
+                return;
+            }
+            if (CanReadDesktop())
                 ReadForeground(out app, out title);
-            uint idleMilliseconds = unchecked((uint)Environment.TickCount - input.Time);
+            int signedDelta = unchecked((int)((uint)Environment.TickCount - input.Time));
+            uint idleMilliseconds = signedDelta > 0 ? (uint)signedDelta : 0u;
             bool rolledOver = current != null && current.Date != now.Date;
             try
             {
@@ -283,7 +290,15 @@ namespace PcActivityMonitor
             CachedDay cached;
             if (readCache.TryGetValue(date, out cached) && cached.Modified == modified) return cached.Data;
             DailyActivitySnapshot data = ReadDayFile(path, date);
-            if (readCache.Count >= 16 && !readCache.ContainsKey(date)) readCache.Clear();
+            if (readCache.Count >= 64 && !readCache.ContainsKey(date))
+            {
+                DateTime oldest = DateTime.MaxValue;
+                foreach (DateTime k in readCache.Keys)
+                {
+                    if (k < oldest) oldest = k;
+                }
+                if (oldest != DateTime.MaxValue) readCache.Remove(oldest);
+            }
             readCache[date] = new CachedDay { Modified = modified, Data = data };
             return data;
         }
@@ -326,7 +341,7 @@ namespace PcActivityMonitor
                     output.WriteLine(s.Start.Ticks.ToString(Invariant) + "\t" + s.End.Ticks.ToString(Invariant) +
                         "\t" + Encode(s.App) + "\t" + Encode(s.Title));
             }
-            if (File.Exists(path)) File.Replace(temp, path, null);
+            if (File.Exists(path)) File.Replace(temp, path, null, true);
             else File.Move(temp, path);
         }
 

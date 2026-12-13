@@ -54,9 +54,9 @@ namespace PcActivityMonitor
     /// Zero-driver, user-mode hardware sensor sampler:
     ///  - CPU real-time frequency via CallNtPowerInformation + PDH % Processor Performance
     ///  - NVIDIA GPU telemetry via driver-bundled nvml.dll (temp, power, clocks, VRAM, fan, usage)
-    ///  - AMD GPU best-effort telemetry via atiadlxx.dll
-    ///  - NVMe/SATA disk temperature via IOCTL_STORAGE_QUERY_PROPERTY (no-admin best effort)
-    ///  - Optional zero-driver HWiNFO Shared Memory bridge (Global\HWiNFO_SENS_SM2) for CPU temp/watts & board fans
+    ///  - Native Windows ACPI CPU Thermal Zone fallback (zero-admin + elevated WMI)
+    ///  - NVMe/SATA disk temperature via IOCTL_STORAGE_QUERY_PROPERTY (and elevated WMI/SMART)
+    ///  - Optional zero-driver HWiNFO Shared Memory & LibreHardwareMonitor/OpenHardwareMonitor WMI bridges
     /// </summary>
     internal sealed class HardwareSensorSampler : IDisposable
     {
@@ -140,6 +140,7 @@ namespace PcActivityMonitor
                 }
 
                 // 5. Native Disk temperature (IOCTL DeviceTemp + NVMe Health Log + MSFT_StorageReliabilityCounter + SMART WMI)
+                bool diskProbeActive = false;
                 if (!snap.DiskTempC.HasValue)
                 {
                     long nowTick = Stopwatch.GetTimestamp();
@@ -148,7 +149,11 @@ namespace PcActivityMonitor
                         _cachedDiskTemp = _diskTemp.SamplePrimaryDiskTempC();
                         _lastDiskTempTick = nowTick;
                     }
-                    snap.DiskTempC = _cachedDiskTemp;
+                    if (_cachedDiskTemp.HasValue)
+                    {
+                        snap.DiskTempC = _cachedDiskTemp;
+                        diskProbeActive = true;
+                    }
                 }
 
                 // Compose concise honest source summary
@@ -156,7 +161,7 @@ namespace PcActivityMonitor
                 if (snap.CpuFreqGhz.HasValue) sources.Add("CPU 频率");
                 if (snap.AcpiThermalActive) sources.Add("ACPI 热区");
                 if (snap.NvmlActive) sources.Add("NVML");
-                if (snap.DiskTempC.HasValue) sources.Add("SMART/NVMe");
+                if (diskProbeActive) sources.Add("SMART/NVMe");
                 if (snap.LibreHmActive) sources.Add("LibreHM");
                 if (snap.HwInfoActive) sources.Add("HWiNFO");
                 if (sources.Count == 0 && snap.GpuUsagePercent.HasValue) sources.Add("PDH");
@@ -177,6 +182,17 @@ namespace PcActivityMonitor
             }
         }
 
+        private static ManagementObjectSearcher CreateBoundedSearcher(string scopePath, string query)
+        {
+            var opts = new EnumerationOptions
+            {
+                Timeout = TimeSpan.FromSeconds(2),
+                ReturnImmediately = true,
+                Rewindable = false
+            };
+            return new ManagementObjectSearcher(new ManagementScope(scopePath), new ObjectQuery(query), opts);
+        }
+
         // ----------------------------------------------------------- CPU Frequency Probe
         private sealed class CpuFrequencyProbe : IDisposable
         {
@@ -185,57 +201,63 @@ namespace PcActivityMonitor
             private bool _pdhInitAttempted;
             private bool _pdhReady;
             private bool _primed;
+            private double _cachedBaseMaxMhz;
 
             public void Sample(out double? currentGhz, out double? maxGhz)
             {
                 currentGhz = null;
                 maxGhz = null;
 
-                double baseMaxMhz = 0.0;
+                double? perfPct = SamplePdhProcessorPerformance();
+                double baseMaxMhz = _cachedBaseMaxMhz;
                 double fallbackCurMhz = 0.0;
-                try
+                bool needPowerCall = baseMaxMhz <= 0.0 || !(perfPct.HasValue && perfPct.Value > 5.0 && perfPct.Value < 350.0);
+                if (needPowerCall)
                 {
-                    int cpuCount = Math.Max(1, Environment.ProcessorCount);
-                    int elemSize = Marshal.SizeOf(typeof(PROCESSOR_POWER_INFORMATION));
-                    int bufSize = elemSize * cpuCount;
-                    IntPtr ptr = Marshal.AllocHGlobal(bufSize);
                     try
                     {
-                        uint status = CallNtPowerInformation(11 /* ProcessorInformation */, IntPtr.Zero, 0, ptr, (uint)bufSize);
-                        if (status == 0)
+                        int cpuCount = Math.Max(1, Environment.ProcessorCount);
+                        int elemSize = Marshal.SizeOf(typeof(PROCESSOR_POWER_INFORMATION));
+                        int bufSize = elemSize * cpuCount;
+                        IntPtr ptr = Marshal.AllocHGlobal(bufSize);
+                        try
                         {
-                            double sumCur = 0.0;
-                            double sumMax = 0.0;
-                            int valid = 0;
-                            for (int i = 0; i < cpuCount; i++)
+                            uint status = CallNtPowerInformation(11 /* ProcessorInformation */, IntPtr.Zero, 0, ptr, (uint)bufSize);
+                            if (status == 0)
                             {
-                                IntPtr itemPtr = IntPtr.Add(ptr, i * elemSize);
-                                PROCESSOR_POWER_INFORMATION info = (PROCESSOR_POWER_INFORMATION)Marshal.PtrToStructure(itemPtr, typeof(PROCESSOR_POWER_INFORMATION));
-                                if (info.MaxMhz > 0)
+                                double sumCur = 0.0;
+                                double sumMax = 0.0;
+                                int valid = 0;
+                                for (int i = 0; i < cpuCount; i++)
                                 {
-                                    sumMax += info.MaxMhz;
-                                    sumCur += info.CurrentMhz > 0 ? info.CurrentMhz : info.MaxMhz;
-                                    valid++;
+                                    IntPtr itemPtr = IntPtr.Add(ptr, i * elemSize);
+                                    PROCESSOR_POWER_INFORMATION info = (PROCESSOR_POWER_INFORMATION)Marshal.PtrToStructure(itemPtr, typeof(PROCESSOR_POWER_INFORMATION));
+                                    if (info.MaxMhz > 0)
+                                    {
+                                        sumMax += info.MaxMhz;
+                                        sumCur += info.CurrentMhz > 0 ? info.CurrentMhz : info.MaxMhz;
+                                        valid++;
+                                    }
+                                }
+                                if (valid > 0)
+                                {
+                                    baseMaxMhz = sumMax / valid;
+                                    _cachedBaseMaxMhz = baseMaxMhz;
+                                    fallbackCurMhz = sumCur / valid;
                                 }
                             }
-                            if (valid > 0)
-                            {
-                                baseMaxMhz = sumMax / valid;
-                                fallbackCurMhz = sumCur / valid;
-                            }
+                        }
+                        finally
+                        {
+                            Marshal.FreeHGlobal(ptr);
                         }
                     }
-                    finally
-                    {
-                        Marshal.FreeHGlobal(ptr);
-                    }
+                    catch (Exception) { }
                 }
-                catch (Exception) { }
 
                 if (baseMaxMhz <= 0.0) return;
                 maxGhz = Math.Round(baseMaxMhz / 1000.0, 2);
 
-                double? perfPct = SamplePdhProcessorPerformance();
                 if (perfPct.HasValue && perfPct.Value > 5.0 && perfPct.Value < 350.0)
                 {
                     currentGhz = Math.Round((baseMaxMhz * (perfPct.Value / 100.0)) / 1000.0, 2);
@@ -279,7 +301,7 @@ namespace PcActivityMonitor
                     uint type;
                     PDH_FMT_COUNTERVALUE val;
                     if (PdhGetFormattedCounterValue(_pdhCounter, 0x00000200u /* PDH_FMT_DOUBLE */, out type, out val) == 0 &&
-                        val.CStatus == 0 && !double.IsNaN(val.doubleValue) && !double.IsInfinity(val.doubleValue))
+                        (val.CStatus == 0 || val.CStatus == 1) && !double.IsNaN(val.doubleValue) && !double.IsInfinity(val.doubleValue))
                     {
                         return val.doubleValue;
                     }
@@ -439,6 +461,7 @@ namespace PcActivityMonitor
                     uint count = 0;
                     if (getCount(out count) != 0 || count == 0)
                     {
+                        CleanupLibrary();
                         return false;
                     }
 
@@ -455,7 +478,12 @@ namespace PcActivityMonitor
                             }
                         }
                     }
-                    return _primaryDevice != IntPtr.Zero;
+                    if (_primaryDevice == IntPtr.Zero)
+                    {
+                        CleanupLibrary();
+                        return false;
+                    }
+                    return true;
                 }
                 catch (Exception)
                 {
@@ -584,6 +612,7 @@ namespace PcActivityMonitor
             private long _lastSampleTick;
             private double? _cachedTempC;
             private bool _cimUnavailable;
+            private bool _wmiUnavailable;
 
             public double? SampleCpuTempC()
             {
@@ -597,7 +626,7 @@ namespace PcActivityMonitor
                 {
                     result = QueryPerfThermalZones();
                 }
-                if (!result.HasValue && CachedIsAdmin)
+                if (!result.HasValue && CachedIsAdmin && !_wmiUnavailable)
                 {
                     result = QueryWmiAcpiThermalZones();
                 }
@@ -612,7 +641,7 @@ namespace PcActivityMonitor
                 {
                     double? preferred = null;
                     double? hottest = null;
-                    using (var searcher = new ManagementObjectSearcher(@"root\cimv2",
+                    using (var searcher = CreateBoundedSearcher(@"root\cimv2",
                         "SELECT Name, Temperature, HighPrecisionTemperature FROM Win32_PerfFormattedData_Counters_ThermalZoneInformation"))
                     using (ManagementObjectCollection results = searcher.Get())
                     {
@@ -665,12 +694,12 @@ namespace PcActivityMonitor
                 }
             }
 
-            private static double? QueryWmiAcpiThermalZones()
+            private double? QueryWmiAcpiThermalZones()
             {
                 try
                 {
                     double? hottest = null;
-                    using (var searcher = new ManagementObjectSearcher(@"root\wmi", "SELECT CurrentTemperature FROM MSAcpi_ThermalZoneTemperature"))
+                    using (var searcher = CreateBoundedSearcher(@"root\wmi", "SELECT CurrentTemperature FROM MSAcpi_ThermalZoneTemperature"))
                     using (ManagementObjectCollection results = searcher.Get())
                     {
                         foreach (ManagementObject obj in results)
@@ -692,6 +721,11 @@ namespace PcActivityMonitor
                     }
                     return hottest;
                 }
+                catch (ManagementException)
+                {
+                    _wmiUnavailable = true;
+                    return null;
+                }
                 catch (Exception)
                 {
                     return null;
@@ -709,6 +743,9 @@ namespace PcActivityMonitor
             private const uint GENERIC_READ = 0x80000000;
             private const uint GENERIC_WRITE = 0x40000000;
 
+            private bool _storageWmiUnavailable;
+            private bool _ataWmiUnavailable;
+
             public double? SamplePrimaryDiskTempC()
             {
                 double? hottest = null;
@@ -724,12 +761,21 @@ namespace PcActivityMonitor
                 }
                 if (hottest.HasValue) return hottest;
 
+                if (!CachedIsAdmin) return null;
+
                 // 2. Windows Storage Management WMI (MSFT_StorageReliabilityCounter — NVMe + SATA when elevated)
-                hottest = QueryStorageReliabilityWmi();
-                if (hottest.HasValue) return hottest;
+                if (!_storageWmiUnavailable)
+                {
+                    hottest = QueryStorageReliabilityWmi();
+                    if (hottest.HasValue) return hottest;
+                }
 
                 // 3. Classic ATA SMART WMI fallback (MSStorageDriver_ATAPISmartData — SATA SSD/HDD when elevated)
-                return QueryAtaSmartWmi();
+                if (!_ataWmiUnavailable)
+                {
+                    return QueryAtaSmartWmi();
+                }
+                return null;
             }
 
             private static double? QueryDriveTemp(string devicePath)
@@ -747,7 +793,12 @@ namespace PcActivityMonitor
                         using (SafeFileHandle handle = CreateFileW(devicePath, accessModes[a], 3 /* FILE_SHARE_READ | FILE_SHARE_WRITE */,
                             IntPtr.Zero, 3 /* OPEN_EXISTING */, 0, IntPtr.Zero))
                         {
-                            if (handle.IsInvalid) continue;
+                            if (handle.IsInvalid)
+                            {
+                                int err = Marshal.GetLastWin32Error();
+                                if (err == 2 /* ERROR_FILE_NOT_FOUND */ || err == 3 /* ERROR_PATH_NOT_FOUND */) break;
+                                continue;
+                            }
 
                             // 1A. StorageDeviceTemperatureProperty (54)
                             double? stdTemp = QueryStandardTemperatureProperty(handle);
@@ -825,7 +876,8 @@ namespace PcActivityMonitor
                 int dataOff = (int)BitConverter.ToUInt32(buf, headerSize + 16);
                 int dataLen = (int)BitConverter.ToUInt32(buf, headerSize + 20);
                 int payloadStart = headerSize + dataOff;
-                if (dataLen < 4 || payloadStart < headerSize || payloadStart + 3 > buf.Length) return null;
+                int validLen = Math.Min(buf.Length, (int)returned);
+                if (dataLen < 4 || payloadStart < headerSize || payloadStart + 3 > validLen) return null;
 
                 // NVMe Health Info Log bytes [1..2] = Composite Temperature in Kelvin (uint16 LE)
                 ushort kelvin = BitConverter.ToUInt16(buf, payloadStart + 1);
@@ -834,12 +886,12 @@ namespace PcActivityMonitor
                 return null;
             }
 
-            private static double? QueryStorageReliabilityWmi()
+            private double? QueryStorageReliabilityWmi()
             {
                 try
                 {
                     double? hottest = null;
-                    using (var searcher = new ManagementObjectSearcher(@"root\Microsoft\Windows\Storage",
+                    using (var searcher = CreateBoundedSearcher(@"root\Microsoft\Windows\Storage",
                         "SELECT Temperature FROM MSFT_StorageReliabilityCounter"))
                     using (ManagementObjectCollection results = searcher.Get())
                     {
@@ -861,18 +913,23 @@ namespace PcActivityMonitor
                     }
                     return hottest;
                 }
+                catch (ManagementException)
+                {
+                    _storageWmiUnavailable = true;
+                    return null;
+                }
                 catch (Exception)
                 {
                     return null;
                 }
             }
 
-            private static double? QueryAtaSmartWmi()
+            private double? QueryAtaSmartWmi()
             {
                 try
                 {
                     double? hottest = null;
-                    using (var searcher = new ManagementObjectSearcher(@"root\wmi",
+                    using (var searcher = CreateBoundedSearcher(@"root\wmi",
                         "SELECT VendorSpecific FROM MSStorageDriver_ATAPISmartData"))
                     using (ManagementObjectCollection results = searcher.Get())
                     {
@@ -903,6 +960,11 @@ namespace PcActivityMonitor
                     }
                     return hottest;
                 }
+                catch (ManagementException)
+                {
+                    _ataWmiUnavailable = true;
+                    return null;
+                }
                 catch (Exception)
                 {
                     return null;
@@ -930,19 +992,32 @@ namespace PcActivityMonitor
 
             private string _activeNamespace;
             private long _lastProbeTick;
+            private double? _cachedCpuTempC;
+            private double? _cachedDiskTempC;
+            private double? _cachedGpuTempC;
+            private double? _cachedCpuPowerWatts;
+            private int? _cachedFanRpm;
 
             public bool TryEnrich(HardwareSensorSnapshot snap)
             {
                 long now = Stopwatch.GetTimestamp();
                 double minInterval = string.IsNullOrEmpty(_activeNamespace) ? 15.0 : 1.5;
                 if (_lastProbeTick != 0 && (now - _lastProbeTick) / (double)Stopwatch.Frequency < minInterval)
-                    return !string.IsNullOrEmpty(_activeNamespace);
+                {
+                    if (!string.IsNullOrEmpty(_activeNamespace))
+                    {
+                        ApplyCached(snap);
+                        return true;
+                    }
+                    return false;
+                }
                 _lastProbeTick = now;
 
                 if (!string.IsNullOrEmpty(_activeNamespace))
                 {
                     if (QueryNamespace(_activeNamespace, snap)) return true;
                     _activeNamespace = null;
+                    ClearCache();
                 }
 
                 for (int i = 0; i < Namespaces.Length; i++)
@@ -953,15 +1028,39 @@ namespace PcActivityMonitor
                         return true;
                     }
                 }
+                ClearCache();
                 return false;
             }
 
-            private static bool QueryNamespace(string ns, HardwareSensorSnapshot snap)
+            private void ClearCache()
+            {
+                _cachedCpuTempC = null;
+                _cachedDiskTempC = null;
+                _cachedGpuTempC = null;
+                _cachedCpuPowerWatts = null;
+                _cachedFanRpm = null;
+            }
+
+            private void ApplyCached(HardwareSensorSnapshot snap)
+            {
+                if (!snap.CpuTempC.HasValue && _cachedCpuTempC.HasValue) snap.CpuTempC = _cachedCpuTempC;
+                if (!snap.DiskTempC.HasValue && _cachedDiskTempC.HasValue) snap.DiskTempC = _cachedDiskTempC;
+                if (!snap.GpuTempC.HasValue && _cachedGpuTempC.HasValue) snap.GpuTempC = _cachedGpuTempC;
+                if (!snap.CpuPowerWatts.HasValue && _cachedCpuPowerWatts.HasValue) snap.CpuPowerWatts = _cachedCpuPowerWatts;
+                if (!snap.SystemFanRpm.HasValue && _cachedFanRpm.HasValue) snap.SystemFanRpm = _cachedFanRpm;
+            }
+
+            private bool QueryNamespace(string ns, HardwareSensorSnapshot snap)
             {
                 try
                 {
                     bool matched = false;
-                    using (var searcher = new ManagementObjectSearcher(ns,
+                    double? cpuTemp = null;
+                    double? diskTemp = null;
+                    double? gpuTemp = null;
+                    double? cpuPower = null;
+                    int? fanRpm = null;
+                    using (var searcher = CreateBoundedSearcher(ns,
                         "SELECT Name, SensorType, Identifier, Value FROM Sensor WHERE SensorType='Temperature' OR SensorType='Power' OR SensorType='Fan'"))
                     using (ManagementObjectCollection results = searcher.Get())
                     {
@@ -979,40 +1078,40 @@ namespace PcActivityMonitor
 
                                 if (sType == "Temperature" && val >= 5.0 && val <= 135.0)
                                 {
-                                    if (!snap.CpuTempC.HasValue && (ident.Contains("cpu") || name.Contains("cpu")) &&
+                                    if (!cpuTemp.HasValue && (ident.Contains("cpu") || name.Contains("cpu")) &&
                                         (name.Contains("package") || name.Contains("tctl") || name.Contains("tdie") ||
                                          name.Contains("core max") || name.Contains("core average") || name == "cpu total"))
                                     {
-                                        snap.CpuTempC = Math.Round(val, 1);
+                                        cpuTemp = Math.Round(val, 1);
                                         matched = true;
                                     }
                                     else if (ident.Contains("/nvme/") || ident.Contains("/hdd/") || ident.Contains("/ssd/") || ident.Contains("/storage/"))
                                     {
-                                        if (!snap.DiskTempC.HasValue || val > snap.DiskTempC.Value)
+                                        if (!diskTemp.HasValue || val > diskTemp.Value)
                                         {
-                                            snap.DiskTempC = Math.Round(val, 0);
+                                            diskTemp = Math.Round(val, 0);
                                             matched = true;
                                         }
                                     }
-                                    else if (!snap.GpuTempC.HasValue && ident.Contains("gpu") && (name.Contains("gpu core") || name.Contains("gpu temperature")))
+                                    else if (!gpuTemp.HasValue && ident.Contains("gpu") && (name.Contains("gpu core") || name.Contains("gpu temperature")))
                                     {
-                                        snap.GpuTempC = Math.Round(val, 1);
+                                        gpuTemp = Math.Round(val, 1);
                                         matched = true;
                                     }
                                 }
                                 else if (sType == "Power" && val >= 0.0 && val < 1500.0)
                                 {
-                                    if (!snap.CpuPowerWatts.HasValue && ident.Contains("cpu") && (name.Contains("package") || name.Contains("ppt")))
+                                    if (!cpuPower.HasValue && ident.Contains("cpu") && (name.Contains("package") || name.Contains("ppt")))
                                     {
-                                        snap.CpuPowerWatts = Math.Round(val, 1);
+                                        cpuPower = Math.Round(val, 1);
                                         matched = true;
                                     }
                                 }
                                 else if (sType == "Fan" && val > 0.0 && val < 15000.0)
                                 {
-                                    if (!snap.SystemFanRpm.HasValue)
+                                    if (!fanRpm.HasValue)
                                     {
-                                        snap.SystemFanRpm = (int)Math.Round(val);
+                                        fanRpm = (int)Math.Round(val);
                                         matched = true;
                                     }
                                 }
@@ -1022,6 +1121,15 @@ namespace PcActivityMonitor
                                 obj.Dispose();
                             }
                         }
+                    }
+                    if (matched)
+                    {
+                        _cachedCpuTempC = cpuTemp;
+                        _cachedDiskTempC = diskTemp;
+                        _cachedGpuTempC = gpuTemp;
+                        _cachedCpuPowerWatts = cpuPower;
+                        _cachedFanRpm = fanRpm;
+                        ApplyCached(snap);
                     }
                     return matched;
                 }
@@ -1039,14 +1147,20 @@ namespace PcActivityMonitor
             private const uint ReadingTemp = 1;
             private const uint ReadingFan = 3;
             private const uint ReadingPower = 5;
+            private long _lastMissingTick;
 
             public bool TryEnrich(HardwareSensorSnapshot snap)
             {
+                long now = Stopwatch.GetTimestamp();
+                if (_lastMissingTick != 0 && (now - _lastMissingTick) / (double)Stopwatch.Frequency < 15.0)
+                    return false;
+
                 try
                 {
                     using (MemoryMappedFile mmf = MemoryMappedFile.OpenExisting(@"Global\HWiNFO_SENS_SM2", MemoryMappedFileRights.Read))
                     using (MemoryMappedViewAccessor view = mmf.CreateViewAccessor(0, 0, MemoryMappedFileAccess.Read))
                     {
+                        _lastMissingTick = 0;
                         long cap = view.Capacity;
                         if (cap < 44) return false;
 
@@ -1061,6 +1175,7 @@ namespace PcActivityMonitor
                         if (endPos > cap) return false;
 
                         byte[] labelBuf = new byte[128];
+                        byte[] unitBuf = new byte[16];
                         bool matchedAny = false;
 
                         for (uint i = 0; i < readingCount; i++)
@@ -1076,6 +1191,14 @@ namespace PcActivityMonitor
                             string label = ReadCString(labelBuf).ToLowerInvariant();
                             double val = view.ReadDouble(baseOff + 284);
                             if (double.IsNaN(val) || double.IsInfinity(val)) continue;
+
+                            if (rType == ReadingTemp)
+                            {
+                                view.ReadArray(baseOff + 268, unitBuf, 0, 16);
+                                string unit = ReadCString(unitBuf);
+                                if (unit.IndexOf('F') >= 0 || unit.IndexOf('f') >= 0)
+                                    val = (val - 32.0) * 5.0 / 9.0;
+                            }
 
                             if (rType == ReadingTemp && val > 5.0 && val < 135.0)
                             {
@@ -1129,9 +1252,9 @@ namespace PcActivityMonitor
                         return matchedAny;
                     }
                 }
-                catch (FileNotFoundException) { return false; }
-                catch (UnauthorizedAccessException) { return false; }
-                catch (Exception) { return false; }
+                catch (FileNotFoundException) { _lastMissingTick = now; return false; }
+                catch (UnauthorizedAccessException) { _lastMissingTick = now; return false; }
+                catch (Exception) { _lastMissingTick = now; return false; }
             }
 
             private static string ReadCString(byte[] buf)

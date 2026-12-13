@@ -308,6 +308,11 @@ namespace PcActivityMonitor
             }
             if (_variant == ButtonVariant.Primary)
             {
+                if (Theme.IsDark)
+                {
+                    return _pressed ? Theme.LerpColor(Theme.Accent, Color.Black, 0.22f)
+                        : (_hovered ? Theme.LerpColor(Theme.Accent, Color.Black, 0.08f) : Theme.Accent);
+                }
                 return _pressed ? Theme.LerpColor(Theme.Accent, Color.Black, 0.2f)
                     : (_hovered ? Theme.LerpColor(Theme.Accent, Color.White, 0.14f) : Theme.Accent);
             }
@@ -370,7 +375,7 @@ namespace PcActivityMonitor
             {
                 _pressed = true;
                 _pressScale.Target = 0.962f;
-                Color pulseCol = _variant == ButtonVariant.Primary ? Color.White : Theme.Accent;
+                Color pulseCol = _variant == ButtonVariant.Primary ? (Theme.IsDark ? Theme.OnLime : Color.White) : Theme.Accent;
                 _pulses.Spawn(e.X, e.Y, Math.Max(Width, Height) * 0.85f, pulseCol, 0.44f);
                 if (_icon == IconKind.Refresh)
                 {
@@ -422,6 +427,7 @@ namespace PcActivityMonitor
 
         protected override void OnPaint(PaintEventArgs e)
         {
+            if (Width < 2 || Height < 2) return;
             Graphics g = e.Graphics;
             g.SmoothingMode = SmoothingMode.AntiAlias;
 
@@ -436,7 +442,7 @@ namespace PcActivityMonitor
             }
             else
             {
-                fg = _variant == ButtonVariant.Primary ? Color.White
+                fg = _variant == ButtonVariant.Primary ? (Theme.IsDark ? Theme.OnLime : Color.White)
                     : (_variant == ButtonVariant.Subtle && !_activeToggle && !_hovered ? Theme.TextSecondary : Theme.TextPrimary);
             }
             if (!Enabled) fg = Theme.TextMuted;
@@ -491,22 +497,14 @@ namespace PcActivityMonitor
 
                     if (_spotlight.Alpha > 0.01f && Enabled)
                     {
-                        Color spotCol = _variant == ButtonVariant.Primary ? Color.White : (_successActive ? Theme.Emerald : Theme.Accent);
+                        Color spotCol = _variant == ButtonVariant.Primary ? (Theme.IsDark ? Theme.OnLime : Color.White) : (_successActive ? Theme.Emerald : Theme.Accent);
                         LatticeChrome.DrawSurfaceSpotlightClipped(g, path, _spotlight.X, _spotlight.Y, Theme.Sf(72f), spotCol, _spotlight.Alpha * 0.9f);
                     }
 
                     if (_pulses.HasActive)
                     {
-                        GraphicsState ps = g.Save();
-                        try
-                        {
-                            g.SetClip(path, CombineMode.Intersect);
-                            _pulses.Draw(g, rect);
-                        }
-                        finally
-                        {
-                            g.Restore(ps);
-                        }
+                        // Avoid g.SetClip(GraphicsPath, Intersect) on OnPaint Graphics (Win11 26H2 GdipGetClip hazard)
+                        _pulses.Draw(g, rect);
                     }
 
                     Color br = _borderTween.Value;
@@ -814,7 +812,8 @@ namespace PcActivityMonitor
             float inset = (trackH - thumbSize) * 0.5f;
             float thumbX = trackRect.X + inset + _thumbT.Value * (trackW - thumbSize - inset * 2f);
             float thumbY = trackRect.Y + inset;
-            using (var thumbBrush = new SolidBrush(Color.White))
+            Color thumbInk = (Theme.IsDark && _checked) ? Theme.OnLime : Color.White;
+            using (var thumbBrush = new SolidBrush(thumbInk))
             {
                 g.FillEllipse(thumbBrush, thumbX, thumbY, thumbSize, thumbSize);
             }
@@ -844,6 +843,7 @@ namespace PcActivityMonitor
         private readonly PointerSpotlightTracker _spotlight = new PointerSpotlightTracker();
         private readonly TweenValue _focusBeamAlpha = new TweenValue(0f, 0.22f, CubicBezier.EaseOutStrong);
         private float _beamPhase;
+        private float _beamPaintAccum;
         private string _placeholder = "搜索进程或 PID";
         private string _shortcutHint = "Ctrl+F";
         private bool _hovered;
@@ -1051,17 +1051,24 @@ namespace PcActivityMonitor
 
         public bool Advance(float dt)
         {
-            if (!Visible || IsDisposed) return false;
+            if (!AnimationScheduler.CanAnimate(this)) return false;
             bool a = _borderTween.Step(dt);
             bool b = _spotlight.Step(dt);
             bool c = _focusBeamAlpha.Step(dt);
             bool d = false;
+            bool repaint = a || b || c;
             if (_focusBeamAlpha.Value > 0.01f)
             {
                 _beamPhase = (_beamPhase + dt * 0.42f) % 1f;
                 d = true;
+                _beamPaintAccum += dt;
+                if (_beamPaintAccum >= 0.033f)
+                {
+                    _beamPaintAccum = 0f;
+                    repaint = true;
+                }
             }
-            if (a || b || c || d) Invalidate();
+            if (repaint) Invalidate();
             return a || b || c || d;
         }
 
@@ -1149,6 +1156,7 @@ namespace PcActivityMonitor
 
         protected override void OnPaint(PaintEventArgs e)
         {
+            if (Width < 2 || Height < 2) return;
             Graphics g = e.Graphics;
             g.SmoothingMode = SmoothingMode.AntiAlias;
 
@@ -1640,7 +1648,7 @@ namespace PcActivityMonitor
 
         public bool Advance(float dt)
         {
-            if (!Visible || IsDisposed) return false;
+            if (!AnimationScheduler.CanAnimate(this)) return false;
             bool a = _rolling.Step(dt);
             bool b = _barFill.Step(dt);
             bool c = _morphProgress.Step(dt);
@@ -2289,6 +2297,7 @@ namespace PcActivityMonitor
             float dotCy = 0f;
             bool hasDot = false;
 
+            using (var br = new SolidBrush(activeAccent))
             for (int i = 0; i < visibleCount; i++)
             {
                 int slot = startSlot + i;
@@ -2317,11 +2326,8 @@ namespace PcActivityMonitor
                     if (cy < plot.Y + Theme.Sf(1.5f)) continue;
 
                     float colorMix = Math.Max(0.20f, Math.Min(1.0f, 0.28f + 0.42f * depthFrac + 0.38f * recency + (isTop ? 0.16f : 0f)));
-                    Color dotCol = colorMix >= 0.98f ? activeAccent : Theme.LerpColor(Theme.Well, activeAccent, colorMix);
-                    using (var br = new SolidBrush(dotCol))
-                    {
-                        g.FillEllipse(br, cx - r, cy - r, r * 2f, r * 2f);
-                    }
+                    br.Color = colorMix >= 0.98f ? activeAccent : Theme.LerpColor(Theme.Well, activeAccent, colorMix);
+                    g.FillEllipse(br, cx - r, cy - r, r * 2f, r * 2f);
                 }
 
                 // Live frontier breathing beacon on newest column when not scrubbing
@@ -2731,23 +2737,15 @@ namespace PcActivityMonitor
 
                     if (Theme.IsDark && Theme.TopHighlight.A > 0)
                     {
-                        GraphicsState hlState = g.Save();
-                        try
+                        int hlAlpha = (int)Math.Round(Theme.TopHighlight.A * alpha);
+                        float inset = Math.Max(2f, Math.Min(radius, strokeRect.Width * 0.45f));
+                        if (hlAlpha > 0 && strokeRect.Width > inset * 2f + 1f)
                         {
-                            g.SetClip(path, CombineMode.Intersect);
-                            int hlAlpha = (int)Math.Round(Theme.TopHighlight.A * alpha);
-                            if (hlAlpha > 0)
+                            using (var hlPen = new Pen(Theme.WithAlpha(Theme.TopHighlight, hlAlpha), 1f))
                             {
-                                using (var hlPen = new Pen(Theme.WithAlpha(Theme.TopHighlight, hlAlpha), 1f))
-                                {
-                                    g.DrawLine(hlPen, strokeRect.X + radius * 0.5f, strokeRect.Y + 1f,
-                                        strokeRect.Right - radius * 0.5f, strokeRect.Y + 1f);
-                                }
+                                g.DrawLine(hlPen, strokeRect.X + inset, strokeRect.Y + 1f,
+                                    strokeRect.Right - inset, strokeRect.Y + 1f);
                             }
-                        }
-                        finally
-                        {
-                            g.Restore(hlState);
                         }
                     }
 
@@ -3177,6 +3175,7 @@ namespace PcActivityMonitor
 
         protected override void OnPaint(PaintEventArgs e)
         {
+            if (Width < 2 || Height < 2) return;
             Graphics g = e.Graphics;
             g.SmoothingMode = SmoothingMode.AntiAlias;
 
@@ -3201,7 +3200,7 @@ namespace PcActivityMonitor
                 var hRect = new RectangleF(_hoverX.Value, pad, _hoverW.Value, itemH);
                 Color hColor = Theme.IsDark
                     ? Color.FromArgb((int)Math.Round(30f * hAlpha), 255, 255, 255)
-                    : Color.FromArgb((int)Math.Round(18f * hAlpha), 15, 23, 42);
+                    : Theme.WithAlpha(Theme.TextPrimary, (int)Math.Round(18f * hAlpha));
                 using (GraphicsPath hp = Theme.CreateRoundedRect(hRect, innerR))
                 using (var hb = new SolidBrush(hColor))
                 {

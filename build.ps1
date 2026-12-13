@@ -55,6 +55,7 @@ if ($refDir) {
         '/reference:System.Windows.Forms.dll',
         '/reference:System.Drawing.dll',
         '/reference:System.Management.dll',
+        '/reference:System.IO.Compression.dll',
         '/reference:System.IO.Compression.FileSystem.dll',
         "/reference:$(Join-Path $wpfDir 'UIAutomationProvider.dll')",
         "/reference:$(Join-Path $wpfDir 'UIAutomationTypes.dll')",
@@ -71,7 +72,7 @@ $sources = @(Get-ChildItem -LiteralPath (Join-Path $PSScriptRoot 'src') -Filter 
     Select-Object -ExpandProperty FullName)
 $iconArg = @()
 if (Test-Path -LiteralPath $iconFile -PathType Leaf) {
-    $iconArg = @("/win32icon:$iconFile")
+    $iconArg = @("/win32icon:$iconFile", "/resource:$iconFile,Kora.kora.ico")
 }
 $manifestArg = @()
 if (Test-Path -LiteralPath $manifestFile -PathType Leaf) {

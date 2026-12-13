@@ -402,7 +402,9 @@ std::atomic<int> g_supportedCache{-1};
 std::atomic<int> g_lastError{kErrOk};
 std::atomic<int> g_framesCaptured{0};
 
-std::once_flag g_workerOnce;
+std::mutex g_workerLifeMutex;
+bool g_workerStarted = false;
+std::atomic<bool> g_shutdownRequested{false};
 HANDLE g_workerReadyEvent = nullptr;
 HANDLE g_wakeEvent = nullptr;
 HANDLE g_ctrlEvent = nullptr;
@@ -732,7 +734,7 @@ bool EnsureDeviceCreated(int preferredAdapter)
     return true;
 }
 
-bool EnsureDuplication(int outputIndex)
+bool EnsureDuplication(int outputIndex, bool* outDeviceLost = nullptr)
 {
     if (!g_device) return false;
     if (g_duplication && g_duplicationOutputIndex == outputIndex) return true;
@@ -744,6 +746,12 @@ bool EnsureDuplication(int outputIndex)
 
     g_duplication.Reset();
     g_hasDesktopFrame = false;
+
+    if (g_device->GetDeviceRemovedReason() != S_OK)
+    {
+        if (outDeviceLost) *outDeviceLost = true;
+        return false;
+    }
 
     ComPtr<IDXGIDevice> dxgiDevice;
     if (FAILED(g_device.As(&dxgiDevice))) return false;
@@ -765,6 +773,7 @@ bool EnsureDuplication(int outputIndex)
     QueryOutputColorInfo(g_duplicationDesc.DeviceName, g_outputIsHdr, g_sdrWhiteScale);
     g_lastColorCheckMs = nowMs;
 
+    HRESULT hrDupl = S_OK;
     ComPtr<IDXGIOutput5> output5;
     if (SUCCEEDED(output.As(&output5)) && output5)
     {
@@ -772,7 +781,7 @@ bool EnsureDuplication(int outputIndex)
             DXGI_FORMAT_R16G16B16A16_FLOAT,
             DXGI_FORMAT_B8G8R8A8_UNORM
         };
-        output5->DuplicateOutput1(g_device.Get(), 0, ARRAYSIZE(formats), formats, &g_duplication);
+        hrDupl = output5->DuplicateOutput1(g_device.Get(), 0, ARRAYSIZE(formats), formats, &g_duplication);
     }
 
     if (!g_duplication)
@@ -783,8 +792,14 @@ bool EnsureDuplication(int outputIndex)
             g_lastError.store(kErrDuplication);
             return false;
         }
-        if (FAILED(output1->DuplicateOutput(g_device.Get(), &g_duplication)))
+        hrDupl = output1->DuplicateOutput(g_device.Get(), &g_duplication);
+        if (FAILED(hrDupl))
         {
+            if (hrDupl == DXGI_ERROR_DEVICE_REMOVED || hrDupl == DXGI_ERROR_DEVICE_RESET ||
+                g_device->GetDeviceRemovedReason() != S_OK)
+            {
+                if (outDeviceLost) *outDeviceLost = true;
+            }
             g_lastError.store(kErrDuplication);
             return false;
         }
@@ -794,7 +809,7 @@ bool EnsureDuplication(int outputIndex)
     return true;
 }
 
-bool PumpDesktopMirror(UINT timeoutMs)
+bool PumpDesktopMirror(UINT timeoutMs, bool* outDeviceLost = nullptr)
 {
     if (!g_duplication) return false;
 
@@ -807,6 +822,11 @@ bool PumpDesktopMirror(UINT timeoutMs)
         g_duplication.Reset();
         g_duplicationOutputIndex = -1;
         g_hasDesktopFrame = false;
+        if (hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET ||
+            (g_device && g_device->GetDeviceRemovedReason() != S_OK))
+        {
+            if (outDeviceLost) *outDeviceLost = true;
+        }
         return false;
     }
 
@@ -1031,7 +1051,8 @@ bool EnsureSwapSurface(
     IDCompositionVisual3* parentVisual,
     int reqW, int reqH,
     int minCapW, int minCapH,
-    int tileW, int tileH)
+    int tileW, int tileH,
+    bool* outDeviceLost = nullptr)
 {
     int needW = std::max(1, reqW);
     int needH = std::max(1, reqH);
@@ -1051,35 +1072,68 @@ bool EnsureSwapSurface(
         scDesc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
         scDesc.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
 
-        if (FAILED(g_dxgiFactory->CreateSwapChainForComposition(g_device.Get(), &scDesc, nullptr, &s.swapChain)))
+        bool addedToParent = false;
+        auto cleanupPartial = [&]() {
+            if (addedToParent && parentVisual && s.visual)
+                parentVisual->RemoveVisual(s.visual.Get());
+            s.Reset();
+        };
+
+        HRESULT hrSc = g_dxgiFactory->CreateSwapChainForComposition(g_device.Get(), &scDesc, nullptr, &s.swapChain);
+        if (FAILED(hrSc))
         {
             scDesc.BufferCount = 2;
             scDesc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL;
-            if (FAILED(g_dxgiFactory->CreateSwapChainForComposition(g_device.Get(), &scDesc, nullptr, &s.swapChain)))
+            hrSc = g_dxgiFactory->CreateSwapChainForComposition(g_device.Get(), &scDesc, nullptr, &s.swapChain);
+            if (FAILED(hrSc))
+            {
+                if (hrSc == DXGI_ERROR_DEVICE_REMOVED || hrSc == DXGI_ERROR_DEVICE_RESET ||
+                    (g_device && g_device->GetDeviceRemovedReason() != S_OK))
+                {
+                    if (outDeviceLost) *outDeviceLost = true;
+                }
+                cleanupPartial();
                 return false;
+            }
         }
 
         ComPtr<ID3D11Texture2D> backBuffer;
-        if (FAILED(s.swapChain->GetBuffer(0, __uuidof(ID3D11Texture2D), &backBuffer))) return false;
-        if (FAILED(g_device->CreateRenderTargetView(backBuffer.Get(), nullptr, &s.rtv))) return false;
+        if (FAILED(s.swapChain->GetBuffer(0, __uuidof(ID3D11Texture2D), &backBuffer)) ||
+            FAILED(g_device->CreateRenderTargetView(backBuffer.Get(), nullptr, &s.rtv)))
+        {
+            cleanupPartial();
+            return false;
+        }
 
         ComPtr<IDCompositionVisual2> visual2;
-        if (FAILED(g_dcompDevice->CreateVisual(&visual2))) return false;
-        if (FAILED(visual2.As(&s.visual))) return false;
-        if (FAILED(s.visual->SetContent(s.swapChain.Get()))) return false;
+        if (FAILED(g_dcompDevice->CreateVisual(&visual2)) ||
+            FAILED(visual2.As(&s.visual)) ||
+            FAILED(s.visual->SetContent(s.swapChain.Get())))
+        {
+            cleanupPartial();
+            return false;
+        }
         s.visual->SetOpacity(0.0f);
         s.lastOpacity = 0.0f;
 
         if (parentVisual)
         {
             if (FAILED(parentVisual->AddVisual(s.visual.Get(), FALSE, nullptr)))
+            {
+                cleanupPartial();
                 return false;
+            }
+            addedToParent = true;
         }
 
         s.capW = capW;
         s.capH = capH;
         DXGI_FORMAT initFmt = (g_desktopFormat != DXGI_FORMAT_UNKNOWN) ? g_desktopFormat : DXGI_FORMAT_B8G8R8A8_UNORM;
-        if (!CreateSurfaceCropTex(s, capW, capH, initFmt)) return false;
+        if (!CreateSurfaceCropTex(s, capW, capH, initFmt))
+        {
+            cleanupPartial();
+            return false;
+        }
         return true;
     }
 
@@ -1088,16 +1142,27 @@ bool EnsureSwapSurface(
         int nextCapW = AlignUp(std::max(needW, s.capW), tileW);
         int nextCapH = AlignUp(std::max(needH, s.capH), tileH);
         s.rtv.Reset();
-        if (SUCCEEDED(s.swapChain->ResizeBuffers(0, (UINT)nextCapW, (UINT)nextCapH, DXGI_FORMAT_B8G8R8A8_UNORM, 0)))
+        HRESULT hrResize = s.swapChain->ResizeBuffers(0, (UINT)nextCapW, (UINT)nextCapH, DXGI_FORMAT_B8G8R8A8_UNORM, 0);
+        if (FAILED(hrResize))
         {
-            s.capW = nextCapW;
-            s.capH = nextCapH;
-            ComPtr<ID3D11Texture2D> backBuffer;
-            if (SUCCEEDED(s.swapChain->GetBuffer(0, __uuidof(ID3D11Texture2D), &backBuffer)))
-                g_device->CreateRenderTargetView(backBuffer.Get(), nullptr, &s.rtv);
-            DXGI_FORMAT fmt = (g_desktopFormat != DXGI_FORMAT_UNKNOWN) ? g_desktopFormat : DXGI_FORMAT_B8G8R8A8_UNORM;
-            CreateSurfaceCropTex(s, nextCapW, nextCapH, fmt);
+            if (hrResize == DXGI_ERROR_DEVICE_REMOVED || hrResize == DXGI_ERROR_DEVICE_RESET ||
+                (g_device && g_device->GetDeviceRemovedReason() != S_OK))
+            {
+                if (outDeviceLost) *outDeviceLost = true;
+            }
+            return false;
         }
+        s.capW = nextCapW;
+        s.capH = nextCapH;
+        ComPtr<ID3D11Texture2D> backBuffer;
+        if (FAILED(s.swapChain->GetBuffer(0, __uuidof(ID3D11Texture2D), &backBuffer)) ||
+            FAILED(g_device->CreateRenderTargetView(backBuffer.Get(), nullptr, &s.rtv)))
+        {
+            return false;
+        }
+        DXGI_FORMAT fmt = (g_desktopFormat != DXGI_FORMAT_UNKNOWN) ? g_desktopFormat : DXGI_FORMAT_B8G8R8A8_UNORM;
+        if (!CreateSurfaceCropTex(s, nextCapW, nextCapH, fmt))
+            return false;
     }
 
     return s.rtv != nullptr;
@@ -1396,7 +1461,7 @@ void ReassertPanelZOrder(RenderPanelObj& p)
         SetWindowPos(p.hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
 }
 
-void ApplyPanelBoundsOnRenderThread(RenderPanelObj& p, int reqX, int reqY, int reqW, int reqH)
+void ApplyPanelBoundsOnRenderThread(RenderPanelObj& p, int reqX, int reqY, int reqW, int reqH, bool& deviceLost)
 {
     int w = std::max(1, reqW);
     int h = std::max(1, reqH);
@@ -1415,7 +1480,8 @@ void ApplyPanelBoundsOnRenderThread(RenderPanelObj& p, int reqX, int reqY, int r
 
     if (resized && p.hudSurf.swapChain && (w > p.hudSurf.capW || h > p.hudSurf.capH))
     {
-        EnsureSwapSurface(p.hudSurf, p.rootVisual.Get(), w, h, p.hudSurf.capW, p.hudSurf.capH, 64, 32);
+        EnsureSwapSurface(p.hudSurf, p.rootVisual.Get(), w, h, p.hudSurf.capW, p.hudSurf.capH, 64, 32, &deviceLost);
+        if (deviceLost) return;
     }
 
     p.curX = reqX;
@@ -1426,11 +1492,25 @@ void ApplyPanelBoundsOnRenderThread(RenderPanelObj& p, int reqX, int reqY, int r
     int newAdapter = p.adapterIndex, newOut = p.outputIndex;
     if (FindOutputForPoint(p.curX + p.curW / 2, p.curY + p.curH / 2, newAdapter, newOut))
     {
+        if (newAdapter >= 0 && g_deviceAdapterIndex >= 0 && newAdapter != g_deviceAdapterIndex)
+        {
+            // Panel moved onto a monitor attached to a different GPU adapter (e.g. iGPU <-> dGPU).
+            // Trigger clean device recovery so D3D11 + DXGI duplication migrate seamlessly.
+            p.adapterIndex = newAdapter;
+            p.outputIndex = newOut;
+            if (p.shared)
+            {
+                p.shared->diagAdapter.store(newAdapter, std::memory_order_relaxed);
+                p.shared->diagOutput.store(newOut, std::memory_order_relaxed);
+            }
+            deviceLost = true;
+            return;
+        }
         if (newAdapter == g_deviceAdapterIndex && newOut != p.outputIndex)
         {
             p.outputIndex = newOut;
             if (p.shared) p.shared->diagOutput.store(newOut, std::memory_order_relaxed);
-            EnsureDuplication(newOut);
+            EnsureDuplication(newOut, &deviceLost);
         }
     }
 }
@@ -1522,7 +1602,7 @@ bool DrawGlassPass(
     if (p.shared) p.shared->diagPresented.store(p.framesPresented, std::memory_order_relaxed);
     surf.expectSelfEcho = true;
     surf.lastPresentMs = nowMs;
-    surf.lastPresentRect = { vpScreenX, vpScreenY, vpScreenX + std::max(vpW, surf.capW), vpScreenY + std::max(vpH, surf.capH) };
+    surf.lastPresentRect = { vpScreenX, vpScreenY, vpScreenX + vpW, vpScreenY + vpH };
 
     UpdateSurfacePlacement(surf, p.stageMode, p.stageOriginX, p.stageOriginY, vpScreenX, vpScreenY, vpW, vpH, dcompNeedsCommit);
     return true;
@@ -2226,7 +2306,8 @@ bool RenderOnePanelLockFree(RenderPanelObj& p, double nowMs, float dtSeconds, bo
 
     if (boundsChanged)
     {
-        ApplyPanelBoundsOnRenderThread(p, reqX, reqY, reqW, reqH);
+        ApplyPanelBoundsOnRenderThread(p, reqX, reqY, reqW, reqH, deviceLost);
+        if (deviceLost) return false;
     }
     if (p.curW <= 0 || p.curH <= 0) return false;
 
@@ -2511,8 +2592,9 @@ bool RenderOnePanelLockFree(RenderPanelObj& p, double nowMs, float dtSeconds, bo
 
         int minFuseW = (int)std::ceil(860.0f * dpi);
         int minFuseH = (int)std::ceil(560.0f * dpi);
-        if (!EnsureSwapSurface(p.fusionSurf, p.rootVisual.Get(), fuseW, fuseH, minFuseW, minFuseH, 128, 64))
+        if (!EnsureSwapSurface(p.fusionSurf, p.rootVisual.Get(), fuseW, fuseH, minFuseW, minFuseH, 128, 64, &deviceLost))
         {
+            if (deviceLost) return false;
             wantMerged = false; // Graceful fallback to separated visuals
         }
         else
@@ -2590,10 +2672,14 @@ bool RenderOnePanelLockFree(RenderPanelObj& p, double nowMs, float dtSeconds, bo
     int hudVpH = std::max(1, hudVpB - hudVpY);
     if (hudVpW > p.hudSurf.capW || hudVpH > p.hudSurf.capH)
     {
-        if (EnsureSwapSurface(p.hudSurf, p.rootVisual.Get(), hudVpW, hudVpH, std::max(p.hudSurf.capW, hudVpW), std::max(p.hudSurf.capH, hudVpH), 64, 32))
+        if (EnsureSwapSurface(p.hudSurf, p.rootVisual.Get(), hudVpW, hudVpH, std::max(p.hudSurf.capW, hudVpW), std::max(p.hudSurf.capH, hudVpH), 64, 32, &deviceLost))
         {
             dcompNeedsCommit = true;
             hudDirty = true;
+        }
+        else if (deviceLost)
+        {
+            return false;
         }
     }
 
@@ -2620,7 +2706,7 @@ bool RenderOnePanelLockFree(RenderPanelObj& p, double nowMs, float dtSeconds, bo
     {
         int minDockW = (int)std::ceil(420.0f * dpi);
         int minDockH = (int)std::ceil(440.0f * dpi);
-        if (EnsureSwapSurface(p.dockSurf, p.rootVisual.Get(), p.dockW, p.dockH, minDockW, minDockH, 64, 32))
+        if (EnsureSwapSurface(p.dockSurf, p.rootVisual.Get(), p.dockW, p.dockH, minDockW, minDockH, 64, 32, &deviceLost))
         {
             CreateLumaRing(p.dockLuma);
             bool dockDesktopTouched = DoesDesktopUpdateTouchSurface(p.dockSurf, p.dockX, p.dockY, p.dockW, p.dockH, desktopUpdated, nowMs);
@@ -2848,13 +2934,26 @@ void RecoverLostDeviceOnRenderThread()
     }
     if (!EnsureDeviceCreated(adapterIdx)) return;
 
+    g_lastDuplRetryMs = -1000.0;
     EnsureDuplication(outputIdx);
 
     for (auto& kv : g_renderPanels)
     {
         RenderPanelObj& p = *kv.second;
+        p.adapterIndex = g_deviceAdapterIndex;
+        p.outputIndex = outputIdx;
+        if (p.shared)
+        {
+            p.shared->diagAdapter.store(g_deviceAdapterIndex, std::memory_order_relaxed);
+            p.shared->diagOutput.store(outputIdx, std::memory_order_relaxed);
+        }
         if (!p.hwnd || !IsWindow(p.hwnd)) continue;
-        float dpi = (p.shared && p.shared->dpiScale > 0.25f) ? p.shared->dpiScale : 1.0f;
+        float dpi = 1.0f;
+        if (p.shared)
+        {
+            std::lock_guard<std::mutex> lock(g_mutex);
+            if (p.shared->dpiScale > 0.25f) dpi = p.shared->dpiScale;
+        }
         if (!CreatePanelGpuResources(p, std::max(1, p.curW), std::max(1, p.curH), dpi))
             continue;
         if (p.hudOverlay.activeW > 0 && p.hudOverlay.activeH > 0 && !p.hudOverlay.uploadScratch.empty())
@@ -2973,21 +3072,47 @@ void WorkerThreadMain()
     double lastDesktopPollMs = -1000.0;
     bool keepAnimating = false;
 
+    auto anyPanelVisibleOrFading = []() -> bool {
+        if (g_renderPanels.empty()) return false;
+        std::lock_guard<std::mutex> lock(g_mutex);
+        for (const auto& kv : g_renderPanels)
+        {
+            const RenderPanelObj& p = *kv.second;
+            if (p.currentOpacity > 0.001f) return true;
+            if (p.shared && p.shared->targetOpacity > 0.001f) return true;
+        }
+        return false;
+    };
+
     for (;;)
     {
-        bool hasPanels = !g_renderPanels.empty();
-        if (hasPanels && keepAnimating && g_pDCompWaitClock)
+        bool anyActive = anyPanelVisibleOrFading();
+        if (!anyActive && g_duplication)
+        {
+            // Release DXGI Desktop Duplication while all panels are hidden (zero DWM/GPU overhead).
+            g_duplication.Reset();
+            g_duplicationOutputIndex = -1;
+            g_hasDesktopFrame = false;
+            keepAnimating = false;
+        }
+
+        if (anyActive && keepAnimating && g_pDCompWaitClock)
         {
             g_pDCompWaitClock(1, &g_ctrlEvent, 25);
         }
         else
         {
             DWORD waitMs = INFINITE;
-            if (hasPanels)
+            if (anyActive)
             {
-                if (!g_hasDesktopFrame)
+                if (!g_duplication)
                 {
-                    waitMs = 4;
+                    // Match EnsureDuplication's 350ms backoff (prevents 250Hz spin during fullscreen/UAC).
+                    waitMs = 350;
+                }
+                else if (!g_hasDesktopFrame)
+                {
+                    waitMs = 8;
                 }
                 else if (keepAnimating)
                 {
@@ -3004,25 +3129,68 @@ void WorkerThreadMain()
         }
 
         MSG msg;
+        bool shouldExit = g_shutdownRequested.load(std::memory_order_acquire);
         while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE))
         {
             if (msg.message == WM_QUIT)
             {
-                CoUninitialize();
-                return;
+                shouldExit = true;
+                break;
             }
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
+        if (shouldExit || g_shutdownRequested.load(std::memory_order_acquire))
+        {
+            g_duplication.Reset();
+            g_duplicationOutputIndex = -1;
+            g_desktopTex.Reset();
+            g_hasDesktopFrame = false;
+            for (auto& kv : g_renderPanels)
+            {
+                ReleasePanelGpuResources(*kv.second);
+                if (!kv.second->externalHwnd && kv.second->hwnd)
+                    DestroyWindow(kv.second->hwnd);
+            }
+            g_renderPanels.clear();
+            {
+                std::lock_guard<std::mutex> lock(g_mutex);
+                g_sharedPanels.clear();
+            }
+            if (g_dcompDevice) g_dcompDevice->Commit();
+            g_sampler.Reset();
+            g_psLuma.Reset();
+            g_ps.Reset();
+            g_vs.Reset();
+            g_dcompDevice.Reset();
+            g_context.Reset();
+            g_device.Reset();
+            g_dxgiFactory.Reset();
+            g_deviceAdapterIndex = -1;
+            if (g_messageWnd)
+            {
+                DestroyWindow(g_messageWnd);
+                g_messageWnd = nullptr;
+            }
+            CoUninitialize();
+            return;
+        }
 
-        if (g_renderPanels.empty())
+        if (!anyPanelVisibleOrFading())
         {
             keepAnimating = false;
             continue;
         }
 
+        bool deviceLost = false;
         int desiredOutput = g_renderPanels.begin()->second->outputIndex;
-        if (!g_duplication) EnsureDuplication(desiredOutput);
+        if (!g_duplication) EnsureDuplication(desiredOutput, &deviceLost);
+        if (deviceLost)
+        {
+            RecoverLostDeviceOnRenderThread();
+            keepAnimating = false;
+            continue;
+        }
 
         double nowMs = NowMs();
 
@@ -3044,10 +3212,16 @@ void WorkerThreadMain()
         }
 
         bool desktopUpdated = false;
-        if (!g_hasDesktopFrame || (nowMs - lastDesktopPollMs) >= 15.0)
+        if (g_duplication && (!g_hasDesktopFrame || (nowMs - lastDesktopPollMs) >= 15.0))
         {
-            desktopUpdated = PumpDesktopMirror(g_hasDesktopFrame ? 0 : 12);
+            desktopUpdated = PumpDesktopMirror(g_hasDesktopFrame ? 0 : 12, &deviceLost);
             lastDesktopPollMs = nowMs;
+        }
+        if (deviceLost)
+        {
+            RecoverLostDeviceOnRenderThread();
+            keepAnimating = false;
+            continue;
         }
 
         float dt = (float)((nowMs - lastTickMs) / 1000.0);
@@ -3055,7 +3229,6 @@ void WorkerThreadMain()
         lastTickMs = nowMs;
 
         bool dcompCommit = false;
-        bool deviceLost = false;
         keepAnimating = false;
         for (auto& kv : g_renderPanels)
         {
@@ -3075,14 +3248,22 @@ void WorkerThreadMain()
 
 void EnsureWorkerRunning()
 {
-    std::call_once(g_workerOnce, []() {
-        g_workerReadyEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-        g_wakeEvent = CreateEventW(nullptr, FALSE, FALSE, nullptr);
-        g_ctrlEvent = CreateEventW(nullptr, FALSE, FALSE, nullptr);
-        g_worker = std::thread(WorkerThreadMain);
-        g_worker.detach();
-        WaitForSingleObject(g_workerReadyEvent, 5000);
-    });
+    if (g_shutdownRequested.load(std::memory_order_acquire)) return;
+    HANDLE readyEvt = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(g_workerLifeMutex);
+        if (g_shutdownRequested.load(std::memory_order_acquire)) return;
+        if (!g_workerStarted)
+        {
+            g_workerReadyEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+            g_wakeEvent = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+            g_ctrlEvent = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+            g_worker = std::thread(WorkerThreadMain);
+            g_workerStarted = true;
+        }
+        readyEvt = g_workerReadyEvent;
+    }
+    if (readyEvt) WaitForSingleObject(readyEvt, 5000);
 }
 
 } // anonymous namespace
@@ -3175,9 +3356,41 @@ extern "C" KLG_API int Klg_CreatePanel(
 
 extern "C" KLG_API void Klg_DestroyPanel(int panelId)
 {
-    if (panelId == 0 || !g_messageWnd) return;
+    if (panelId == 0 || !g_messageWnd || g_shutdownRequested.load(std::memory_order_acquire)) return;
     if (g_ctrlEvent) SetEvent(g_ctrlEvent);
     SendMessageW(g_messageWnd, WM_KLG_DESTROY_PANEL, (WPARAM)panelId, 0);
+}
+
+extern "C" KLG_API void Klg_Shutdown(void)
+{
+    g_shutdownRequested.store(true, std::memory_order_release);
+    std::thread workerToJoin;
+    HANDLE hReady = nullptr, hWake = nullptr, hCtrl = nullptr;
+    DWORD tid = 0;
+    {
+        std::lock_guard<std::mutex> lock(g_workerLifeMutex);
+        if (!g_workerStarted) return;
+        tid = g_workerThreadId;
+        hReady = g_workerReadyEvent;
+        hWake = g_wakeEvent;
+        hCtrl = g_ctrlEvent;
+        workerToJoin = std::move(g_worker);
+        g_workerStarted = false;
+    }
+    if (tid != 0) PostThreadMessageW(tid, WM_QUIT, 0, 0);
+    if (hCtrl) SetEvent(hCtrl);
+    if (hWake) SetEvent(hWake);
+    if (workerToJoin.joinable() && GetCurrentThreadId() != tid)
+    {
+        workerToJoin.join();
+    }
+    if (hReady) CloseHandle(hReady);
+    if (hWake) CloseHandle(hWake);
+    if (hCtrl) CloseHandle(hCtrl);
+    g_workerReadyEvent = nullptr;
+    g_wakeEvent = nullptr;
+    g_ctrlEvent = nullptr;
+    g_workerThreadId = 0;
 }
 
 extern "C" KLG_API void Klg_SetStageOrigin(int panelId, int stageOriginX, int stageOriginY)

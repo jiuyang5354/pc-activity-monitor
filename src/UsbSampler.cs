@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.ComponentModel;
+using System.Globalization;
 using System.Linq;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -172,24 +173,30 @@ namespace PcActivityMonitor
 
             Guid hubGuid = HubInterface;
             IntPtr set = GetHubDeviceSet(ref hubGuid, null, IntPtr.Zero, 0x12);
-            if (set == new IntPtr(-1)) throw new Win32Exception(Marshal.GetLastWin32Error());
-            try
+            if (set == new IntPtr(-1))
             {
-                for (uint index = 0; ; index++)
-                {
-                    var entry = new InterfaceData { Size = (uint)Marshal.SizeOf(typeof(InterfaceData)) };
-                    if (!SetupDiEnumDeviceInterfaces(set, IntPtr.Zero, ref hubGuid, index, ref entry))
-                    {
-                        int error = Marshal.GetLastWin32Error();
-                        if (error == 259) break;
-                        throw new Win32Exception(error);
-                    }
-                    result.HubCount++;
-                    if (!ReadHub(set, ref entry, result.HubCount, driverKeys, childByVidPid, result, metas))
-                        result.UnreadableHubs++;
-                }
+                if (devices.Count == 0) throw new Win32Exception(Marshal.GetLastWin32Error());
             }
-            finally { SetupDiDestroyDeviceInfoList(set); }
+            else
+            {
+                try
+                {
+                    for (uint index = 0; ; index++)
+                    {
+                        var entry = new InterfaceData { Size = (uint)Marshal.SizeOf(typeof(InterfaceData)) };
+                        if (!SetupDiEnumDeviceInterfaces(set, IntPtr.Zero, ref hubGuid, index, ref entry))
+                        {
+                            int error = Marshal.GetLastWin32Error();
+                            if (error == 259) break;
+                            throw new Win32Exception(error);
+                        }
+                        result.HubCount++;
+                        if (!ReadHub(set, ref entry, result.HubCount, driverKeys, childByVidPid, result, metas))
+                            result.UnreadableHubs++;
+                    }
+                }
+                finally { SetupDiDestroyDeviceInfoList(set); }
+            }
 
             if (result.Ports.Count == 0 && devices.Count != 0)
             {
@@ -199,8 +206,13 @@ namespace PcActivityMonitor
                 {
                     Match location = PortLocation.Match(device.Location);
                     Match id = VendorProduct.Match(device.Id);
-                    int hubIdx = location.Success ? int.Parse(location.Groups[2].Value) : 0;
-                    int portNum = location.Success ? int.Parse(location.Groups[1].Value) : 0;
+                    int hubIdx = 0;
+                    int portNum = 0;
+                    if (location.Success)
+                    {
+                        int.TryParse(location.Groups[2].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out hubIdx);
+                        int.TryParse(location.Groups[1].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out portNum);
+                    }
                     string vidPid = id.Groups[1].Value.ToUpperInvariant() + ":" + id.Groups[2].Value.ToUpperInvariant();
                     List<PnpDevice> children = FindMatchingChildren(device, vidPid, childByVidPid);
 
@@ -377,9 +389,33 @@ namespace PcActivityMonitor
                 string descProd = null;
                 if (state == 1 && (iManufacturer > 0 || iProduct > 0))
                 {
-                    ushort langId = 0x0409;
-                    if (iProduct > 0) descProd = ReadStringDescriptor(handle, port, iProduct, ref langId);
-                    if (iManufacturer > 0) descMfg = ReadStringDescriptor(handle, port, iManufacturer, ref langId);
+                    string descCacheKey = (row.Key ?? "") + "|" + (row.HardwareId ?? "") + "|" +
+                        iManufacturer.ToString(CultureInfo.InvariantCulture) + "|" + iProduct.ToString(CultureInfo.InvariantCulture);
+                    CachedStringDescriptors cachedDesc;
+                    lock (StringDescCacheLock)
+                    {
+                        StringDescCache.TryGetValue(descCacheKey, out cachedDesc);
+                    }
+                    if (cachedDesc != null)
+                    {
+                        descProd = cachedDesc.Product;
+                        descMfg = cachedDesc.Manufacturer;
+                    }
+                    else
+                    {
+                        ushort langId = 0x0409;
+                        if (iProduct > 0) descProd = ReadStringDescriptor(handle, port, iProduct, ref langId);
+                        if (iManufacturer > 0) descMfg = ReadStringDescriptor(handle, port, iManufacturer, ref langId);
+                        lock (StringDescCacheLock)
+                        {
+                            if (StringDescCache.Count >= 128) StringDescCache.Clear();
+                            StringDescCache[descCacheKey] = new CachedStringDescriptors
+                            {
+                                Product = descProd,
+                                Manufacturer = descMfg
+                            };
+                        }
+                    }
                 }
 
                 string prodName = ResolveProductName(descProd, device, children);
@@ -986,6 +1022,16 @@ namespace PcActivityMonitor
                 buffer, (uint)buffer.Length, out returned, IntPtr.Zero);
         }
 
+        private sealed class CachedStringDescriptors
+        {
+            public string Product;
+            public string Manufacturer;
+        }
+
+        private static readonly object StringDescCacheLock = new object();
+        private static readonly Dictionary<string, CachedStringDescriptors> StringDescCache =
+            new Dictionary<string, CachedStringDescriptors>(StringComparer.OrdinalIgnoreCase);
+
         private static List<PnpDevice> ReadPnpDevices()
         {
             var devices = new List<PnpDevice>();
@@ -993,18 +1039,20 @@ namespace PcActivityMonitor
             if (set == new IntPtr(-1)) return devices;
             try
             {
+                var idBuilder = new StringBuilder(512);
+                var propBuf = new byte[2048];
                 for (uint index = 0; ; index++)
                 {
                     var data = new DeviceData { Size = (uint)Marshal.SizeOf(typeof(DeviceData)) };
                     if (!SetupDiEnumDeviceInfo(set, index, ref data)) break;
-                    var idBuilder = new StringBuilder(512);
+                    idBuilder.Length = 0;
                     if (!SetupDiGetDeviceInstanceId(set, ref data, idBuilder, idBuilder.Capacity, IntPtr.Zero)) continue;
                     string id = idBuilder.ToString();
-                    string friendly = SanitizeText(Property(set, ref data, 12));
-                    string desc = SanitizeText(Property(set, ref data, 0));
-                    string busDesc = SanitizeText(BusReportedDeviceDesc(set, ref data));
-                    string mfg = SanitizeText(Property(set, ref data, 11));
-                    string devClass = SanitizeText(Property(set, ref data, 7));
+                    string friendly = SanitizeText(Property(set, ref data, 12, propBuf));
+                    string desc = SanitizeText(Property(set, ref data, 0, propBuf));
+                    string busDesc = SanitizeText(BusReportedDeviceDesc(set, ref data, propBuf));
+                    string mfg = SanitizeText(Property(set, ref data, 11, propBuf));
+                    string devClass = SanitizeText(Property(set, ref data, 7, propBuf));
                     Match vp = VendorProduct.Match(id);
                     string vidPid = vp.Success
                         ? (vp.Groups[1].Value.ToUpperInvariant() + ":" + vp.Groups[2].Value.ToUpperInvariant())
@@ -1020,10 +1068,10 @@ namespace PcActivityMonitor
                         BusReportedDesc = busDesc,
                         Manufacturer = mfg,
                         DeviceClass = devClass,
-                        CompatibleIds = MultiProperty(set, ref data, 2),
-                        DriverKey = Property(set, ref data, 9),
-                        Location = Property(set, ref data, 13) ?? "",
-                        Path = Property(set, ref data, 35)
+                        CompatibleIds = MultiProperty(set, ref data, 2, propBuf),
+                        DriverKey = Property(set, ref data, 9, propBuf),
+                        Location = Property(set, ref data, 13, propBuf) ?? "",
+                        Path = Property(set, ref data, 35, propBuf)
                     });
                 }
             }
@@ -1033,12 +1081,12 @@ namespace PcActivityMonitor
 
         private static string DeviceName(IntPtr set, ref DeviceData data)
         {
-            return Property(set, ref data, 12) ?? Property(set, ref data, 0) ?? "USB 设备";
+            var buf = new byte[2048];
+            return Property(set, ref data, 12, buf) ?? Property(set, ref data, 0, buf) ?? "USB 设备";
         }
 
-        private static string BusReportedDeviceDesc(IntPtr set, ref DeviceData data)
+        private static string BusReportedDeviceDesc(IntPtr set, ref DeviceData data, byte[] bytes)
         {
-            var bytes = new byte[1024];
             uint propType, required;
             DevPropKey key = KeyBusReportedDeviceDesc;
             if (!SetupDiGetDevicePropertyW(set, ref data, ref key, out propType, bytes, (uint)bytes.Length, out required, 0))
@@ -1051,7 +1099,11 @@ namespace PcActivityMonitor
 
         private static string Property(IntPtr set, ref DeviceData data, uint property)
         {
-            var bytes = new byte[2048];
+            return Property(set, ref data, property, new byte[2048]);
+        }
+
+        private static string Property(IntPtr set, ref DeviceData data, uint property, byte[] bytes)
+        {
             uint type, used;
             if (!SetupDiGetDeviceRegistryProperty(set, ref data, property, out type, bytes, (uint)bytes.Length, out used))
                 return null;
@@ -1061,10 +1113,9 @@ namespace PcActivityMonitor
             return value.Length == 0 ? null : value;
         }
 
-        private static List<string> MultiProperty(IntPtr set, ref DeviceData data, uint property)
+        private static List<string> MultiProperty(IntPtr set, ref DeviceData data, uint property, byte[] bytes)
         {
             var list = new List<string>();
-            var bytes = new byte[2048];
             uint type, used;
             if (!SetupDiGetDeviceRegistryProperty(set, ref data, property, out type, bytes, (uint)bytes.Length, out used))
                 return list;

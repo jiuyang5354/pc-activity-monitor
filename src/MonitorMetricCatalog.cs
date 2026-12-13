@@ -199,7 +199,12 @@ namespace PcActivityMonitor
         public static MetricReading Evaluate(MonitorMetricId id, MonitorTelemetryFrame frame, AlertPolicy policy)
         {
             MetricDefinition def = GetDefinition(id);
-            double? numeric = ExtractNumericValue(id, frame);
+            BluetoothPeripheralInfo bt = (id == MonitorMetricId.BtPrimaryBattery && frame != null && frame.Bluetooth != null)
+                ? (frame.Bluetooth.GetLowestDischargingBatteryDevice() ?? frame.Bluetooth.GetLowestBatteryDevice())
+                : null;
+            double? numeric = id == MonitorMetricId.BtPrimaryBattery
+                ? (bt != null && bt.BatteryPercent.HasValue ? (double?)bt.BatteryPercent.Value : null)
+                : ExtractNumericValue(id, frame);
             bool hasVal = numeric.HasValue && Valid(numeric.Value);
 
             string label = def.DisplayName;
@@ -209,15 +214,12 @@ namespace PcActivityMonitor
                 label = "电量 | 充电";
                 shortLabel = "BAT⚡";
             }
-            else if (id == MonitorMetricId.BtPrimaryBattery && frame != null && frame.Bluetooth != null)
+            else if (bt != null)
             {
-                BluetoothPeripheralInfo bt = frame.Bluetooth.GetLowestBatteryDevice();
-                if (bt != null)
-                {
-                    label = bt.IsCharging ? (bt.Name + " ⚡") : bt.Name;
-                    if (label.Length > 10) label = label.Substring(0, 9) + "…";
-                    shortLabel = bt.IsCharging ? "BT⚡" : "BT";
-                }
+                string btName = bt.Name ?? "蓝牙外设";
+                label = bt.IsCharging ? (btName + " ⚡") : btName;
+                if (label.Length > 10) label = label.Substring(0, 9) + "…";
+                shortLabel = bt.IsCharging ? "BT⚡" : "BT";
             }
 
             if (frame != null && frame.DisplayConfig != null)
@@ -231,10 +233,9 @@ namespace PcActivityMonitor
 
             // Never alert on low battery while actively charging
             bool suppressAlert = (id == MonitorMetricId.Battery && frame != null && (frame.BatteryCharging || !frame.HasBattery));
-            if (id == MonitorMetricId.BtPrimaryBattery && frame != null && frame.Bluetooth != null)
+            if (id == MonitorMetricId.BtPrimaryBattery && (bt == null || bt.IsCharging))
             {
-                BluetoothPeripheralInfo bt = frame.Bluetooth.GetLowestBatteryDevice();
-                if (bt == null || bt.IsCharging) suppressAlert = true;
+                suppressAlert = true;
             }
             MetricSeverity severity = (policy != null && !suppressAlert && hasVal)
                 ? policy.EvaluateSeverity(id, numeric)
@@ -354,10 +355,13 @@ namespace PcActivityMonitor
             return compact ? FormatCompactRate(bytesPerSec) : FormatRate(bytesPerSec);
         }
 
+        private static readonly string[] TotalByteUnits = new string[] { "B", "KB", "MB", "GB", "TB" };
+        private static readonly string[] CompactTotalByteUnits = new string[] { "B", "K", "M", "G", "T" };
+
         public static string FormatTotalBytes(double bytes, bool compact)
         {
             if (!Valid(bytes) || bytes < 0.0) return "—";
-            string[] units = compact ? new string[] { "B", "K", "M", "G", "T" } : new string[] { "B", "KB", "MB", "GB", "TB" };
+            string[] units = compact ? CompactTotalByteUnits : TotalByteUnits;
             int u = 0;
             while (bytes >= 1024.0 && u < units.Length - 1) { bytes /= 1024.0; u++; }
             string fmt = (u == 0 || bytes >= 100.0) ? "0" : (bytes >= 10.0 ? "0.0" : "0.00");
@@ -376,7 +380,7 @@ namespace PcActivityMonitor
         {
             if (!Valid(value) || value < 0.0) return "—";
             int unit = 0;
-            while (value >= 1000.0 && unit < RateUnits.Length - 1) { value /= 1000.0; unit++; }
+            while (value >= 1024.0 && unit < RateUnits.Length - 1) { value /= 1024.0; unit++; }
             return value.ToString(unit == 0 || value >= 100.0 ? "0" : "0.#", CultureInfo.InvariantCulture) + " " + RateUnits[unit];
         }
 
@@ -384,7 +388,7 @@ namespace PcActivityMonitor
         {
             if (!Valid(value) || value < 0.0) return "—";
             int unit = 0;
-            while (value >= 1000.0 && unit < CompactRateUnits.Length - 1) { value /= 1000.0; unit++; }
+            while (value >= 1024.0 && unit < CompactRateUnits.Length - 1) { value /= 1024.0; unit++; }
             return value.ToString(unit == 0 || value >= 100.0 ? "0" : "0.#", CultureInfo.InvariantCulture) + CompactRateUnits[unit];
         }
 

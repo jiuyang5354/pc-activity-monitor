@@ -60,7 +60,7 @@ namespace PcActivityMonitor
             hits.Clear();
             if (Width <= 0 || Height <= 0) return;
             Graphics g = e.Graphics;
-            g.Clear(Theme.CardSurface);
+            g.Clear(Theme.Canvas);
             if (hourly) DrawHours(g); else DrawTimeline(g);
         }
 
@@ -80,15 +80,16 @@ namespace PcActivityMonitor
         internal static Color AppColor(string app)
         {
             uint index = 0;
-            foreach (char c in app) index = unchecked(index * 31 + c);
+            if (!string.IsNullOrEmpty(app))
+                foreach (char c in app) index = unchecked(index * 31 + c);
             switch (index % 6)
             {
-                case 0: return Color.FromArgb(91, 109, 195);
-                case 1: return Color.FromArgb(149, 92, 173);
-                case 2: return Color.FromArgb(38, 123, 148);
-                case 3: return Color.FromArgb(57, 124, 103);
-                case 4: return Color.FromArgb(140, 98, 62);
-                default: return Color.FromArgb(62, 110, 166);
+                case 0: return Theme.IsDark ? Color.FromArgb(182, 214, 52) : Color.FromArgb(106, 138, 12);   // Acid Olive
+                case 1: return Theme.IsDark ? Color.FromArgb(245, 118, 56) : Color.FromArgb(216, 86, 28);    // Signal Orange
+                case 2: return Theme.IsDark ? Color.FromArgb(228, 174, 58) : Color.FromArgb(186, 124, 18);   // Warm Amber
+                case 3: return Theme.IsDark ? Color.FromArgb(128, 184, 134) : Color.FromArgb(72, 128, 86);   // Warm Sage
+                case 4: return Theme.IsDark ? Color.FromArgb(186, 136, 98) : Color.FromArgb(148, 98, 62);    // Terracotta
+                default: return Theme.IsDark ? Color.FromArgb(158, 152, 138) : Color.FromArgb(118, 112, 98); // Warm Stone
             }
         }
 

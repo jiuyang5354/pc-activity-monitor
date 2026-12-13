@@ -61,6 +61,7 @@ namespace PcActivityMonitor
         private static readonly object CacheLock = new object();
         private static long _lastCheckTick;
         private static bool _cachedDetected;
+        private static int _refreshInFlight;
 
         public static bool IsShadowPlayOverlayRunning()
         {
@@ -70,40 +71,84 @@ namespace PcActivityMonitor
         public static bool IsShadowPlayOverlayRunning(bool forceRefresh)
         {
             long now = System.Diagnostics.Stopwatch.GetTimestamp();
+            bool needRefresh;
+            bool cached;
             lock (CacheLock)
             {
-                if (!forceRefresh && _lastCheckTick != 0 &&
-                    (now - _lastCheckTick) / (double)System.Diagnostics.Stopwatch.Frequency < 3.0)
-                {
-                    return _cachedDetected;
-                }
+                cached = _cachedDetected;
+                needRefresh = forceRefresh || _lastCheckTick == 0 ||
+                    (now - _lastCheckTick) / (double)System.Diagnostics.Stopwatch.Frequency >= 3.0;
             }
 
-            bool found = false;
-            for (int i = 0; i < RecorderProcessNames.Length; i++)
+            if (!needRefresh) return cached;
+
+            if (forceRefresh)
             {
-                try
+                bool found = ProbeRecorderProcesses();
+                lock (CacheLock)
                 {
-                    System.Diagnostics.Process[] procs = System.Diagnostics.Process.GetProcessesByName(RecorderProcessNames[i]);
-                    if (procs != null)
+                    _lastCheckTick = System.Diagnostics.Stopwatch.GetTimestamp();
+                    _cachedDetected = found;
+                }
+                return found;
+            }
+
+            if (System.Threading.Interlocked.CompareExchange(ref _refreshInFlight, 1, 0) == 0)
+            {
+                System.Threading.ThreadPool.QueueUserWorkItem(delegate
+                {
+                    try
                     {
-                        bool any = procs.Length > 0;
-                        for (int k = 0; k < procs.Length; k++)
+                        bool found = ProbeRecorderProcesses();
+                        lock (CacheLock)
                         {
-                            try { procs[k].Dispose(); } catch (Exception) { }
+                            _lastCheckTick = System.Diagnostics.Stopwatch.GetTimestamp();
+                            _cachedDetected = found;
                         }
-                        if (any) { found = true; break; }
+                    }
+                    catch (Exception) { }
+                    finally
+                    {
+                        System.Threading.Interlocked.Exchange(ref _refreshInFlight, 0);
+                    }
+                });
+            }
+            return cached;
+        }
+
+        private static bool ProbeRecorderProcesses()
+        {
+            System.Diagnostics.Process[] all = null;
+            try
+            {
+                all = System.Diagnostics.Process.GetProcesses();
+                if (all == null) return false;
+                for (int i = 0; i < all.Length; i++)
+                {
+                    System.Diagnostics.Process p = all[i];
+                    if (p == null) continue;
+                    string name = null;
+                    try { name = p.ProcessName; } catch (Exception) { }
+                    if (string.IsNullOrEmpty(name)) continue;
+                    for (int r = 0; r < RecorderProcessNames.Length; r++)
+                    {
+                        if (string.Equals(name, RecorderProcessNames[r], StringComparison.OrdinalIgnoreCase))
+                            return true;
                     }
                 }
-                catch (Exception) { }
             }
-
-            lock (CacheLock)
+            catch (Exception) { }
+            finally
             {
-                _lastCheckTick = now;
-                _cachedDetected = found;
+                if (all != null)
+                {
+                    for (int i = 0; i < all.Length; i++)
+                    {
+                        try { if (all[i] != null) all[i].Dispose(); } catch (Exception) { }
+                    }
+                }
             }
-            return found;
+            return false;
         }
 
         public static bool ShouldAvoidCaptureExclusion(HudDisplayConfig cfg)
