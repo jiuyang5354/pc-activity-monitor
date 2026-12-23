@@ -367,7 +367,7 @@ namespace PcActivityMonitor
                     rf = new RectangleF(rf.X + dx, rf.Y + dy, rf.Width * s, rf.Height * s);
                 }
 
-                using (GraphicsPath gp = Theme.CreateRoundedRect(rf, Theme.Sf(4f)))
+                using (GraphicsPath gp = KoraChrome.Chamfer(rf, Theme.Sf(3f))) // Kora creative v9: chamfered heatmap cell
                 using (var br = new SolidBrush(drawCol))
                 {
                     g.FillPath(br, gp);
@@ -392,7 +392,7 @@ namespace PcActivityMonitor
 
                 for (int l = 0; l < 5; l++)
                 {
-                    using (GraphicsPath lg = Theme.CreateRoundedRect(_legendRects[l], Theme.Sf(3f)))
+                    using (GraphicsPath lg = KoraChrome.Chamfer(_legendRects[l], Theme.Sf(1.5f)))
                     using (var lb = new SolidBrush(LevelColor(l)))
                     {
                         g.FillPath(lb, lg);

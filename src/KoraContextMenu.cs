@@ -316,7 +316,7 @@ namespace PcActivityMonitor
                 fill = Theme.IsDark ? Color.FromArgb(20, 205, 242, 60) : Color.FromArgb(22, 124, 160, 0);
             }
 
-            using (GraphicsPath gp = Theme.CreateRoundedRect(pill, radius))
+            using (GraphicsPath gp = KoraChrome.Chamfer(pill, Math.Min(radius, Theme.Sf(4f)))) // Kora creative v9: chamfered menu item
             using (var br = new SolidBrush(fill))
             {
                 g.FillPath(br, gp);

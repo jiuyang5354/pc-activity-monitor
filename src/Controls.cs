@@ -2241,7 +2241,7 @@ namespace PcActivityMonitor
             }
 
             var pillRect = new RectangleF(pillX, pillY, pillW, pillH);
-            using (GraphicsPath path = Theme.CreateRoundedRect(pillRect, pillH * 0.5f))
+            using (GraphicsPath path = KoraChrome.Chamfer(pillRect, Theme.Sf(4f))) // Kora creative v9: chamfered delta tag
             using (var bg = new SolidBrush(fill))
             using (var pen = new Pen(border, 1f))
             {
@@ -2647,7 +2647,7 @@ namespace PcActivityMonitor
             _lastRegionRect = regionBounds;
 
             float radius = Theme.Sf(10f) * scale;
-            using (GraphicsPath path = Theme.CreateRoundedRect(regionBounds, radius))
+            using (GraphicsPath path = KoraChrome.Chamfer(regionBounds, radius)) // Kora creative v9: chamfered toast
             {
                 Region next = new Region(path);
                 Region prev = Region;
@@ -2740,7 +2740,7 @@ namespace PcActivityMonitor
                 }
 
                 var strokeRect = new RectangleF(shiftedRest.X + 0.5f, shiftedRest.Y + 0.5f, shiftedRest.Width - 1f, shiftedRest.Height - 1f);
-                using (GraphicsPath path = Theme.CreateRoundedRect(strokeRect, radius))
+                using (GraphicsPath path = KoraChrome.Chamfer(strokeRect, radius))
                 {
                     using (var fillBrush = new SolidBrush(surface))
                     {
