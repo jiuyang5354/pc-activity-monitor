@@ -153,6 +153,7 @@ namespace PcActivityMonitor
         // Pages 2..5 main views
         private readonly CardFramePanel leftCardHost = new CardFramePanel();
         private readonly ClipboardFilmStrip clipFilm = new ClipboardFilmStrip(); // Kora creative v9: clipboard film strip
+        private readonly ActivityScopeStrip actScope = new ActivityScopeStrip(); // Kora creative v9: activity oscilloscope
         private readonly MonitorTableView tableView = new MonitorTableView();
         private readonly ActivityTimelineView timelineView = new ActivityTimelineView();
         private readonly InspectorPanelControl inspector = new InspectorPanelControl();
@@ -588,6 +589,7 @@ namespace PcActivityMonitor
             };
             timelineView.SelectedEntryChanged += delegate
             {
+                actScope.SetSelected(timelineView.SelectedId);
                 if (updatingRows || string.IsNullOrEmpty(timelineView.SelectedId)) return;
                 selectionKeys[PageActivity] = timelineView.SelectedId;
                 ShowDetails(true);
@@ -596,6 +598,11 @@ namespace PcActivityMonitor
             leftCardHost.AccessibleName = "主数据容器";
             leftCardHost.AddContentControls(tableView, timelineView);
             leftCardHost.SetStrip(clipFilm);
+            leftCardHost.SetAltStrip(actScope);
+            actScope.EventActivated += delegate(object sender, string id)
+            {
+                if (page == PageActivity && !string.IsNullOrEmpty(id)) timelineView.SelectExternal(id);
+            };
             clipFilm.FrameActivated += delegate(object sender, int idx)
             {
                 if (page != PageClipboard || idx < 0 || idx >= tableView.RowCount) return;
@@ -3617,6 +3624,7 @@ namespace PcActivityMonitor
             clipPauseSwitch.Visible = page == PageClipboard;
             clearClipButton.Visible = page == PageClipboard;
             if (page != PageClipboard) leftCardHost.SetStripVisible(false);
+            if (page != PageActivity) leftCardHost.SetAltStripVisible(false);
             activityFilterTabs.Visible = page == PageActivity;
             clearHistoryButton.Visible = page == PageActivity;
 
@@ -3837,6 +3845,8 @@ namespace PcActivityMonitor
                     List<TimelineEntry> entries = BuildTimelineEntries(shownEvents);
                     timelineView.SetEntries(entries, selectionKeys[PageActivity], preserveScroll);
                     if (!string.IsNullOrEmpty(timelineView.SelectedId)) selectionKeys[PageActivity] = timelineView.SelectedId;
+                    actScope.SetEntries(entries, timelineView.SelectedId);
+                    leftCardHost.SetAltStripVisible(page == PageActivity && entries.Count > 0);
                 }
             }
             finally
@@ -4781,6 +4791,8 @@ namespace PcActivityMonitor
             private Control _childB;
             private Control _strip;
             private bool _stripOn;
+            private Control _alt;
+            private bool _altOn;
             private readonly PointerSpotlightTracker _spotlight = new PointerSpotlightTracker();
             private readonly GridBeamField _gridBeam = new GridBeamField();
             private float _beamPaintAccum;
@@ -4868,6 +4880,22 @@ namespace PcActivityMonitor
                 LayoutChildren();
             }
 
+            public void SetAltStrip(Control strip)
+            {
+                _alt = strip;
+                strip.Visible = false;
+                Controls.Add(strip);
+                strip.BringToFront();
+                LayoutChildren();
+            }
+
+            public void SetAltStripVisible(bool on)
+            {
+                if (_alt == null || _altOn == on) return;
+                _altOn = on;
+                LayoutChildren();
+            }
+
             public void RelayoutChildren()
             {
                 LayoutChildren();
@@ -4903,6 +4931,18 @@ namespace PcActivityMonitor
                         contentBounds = new Rectangle(contentBounds.X, contentBounds.Y + dy, contentBounds.Width, Math.Max(40, contentBounds.Height - dy));
                     }
                     else _strip.Visible = false;
+                }
+                if (_alt != null)
+                {
+                    int altH = Theme.S(126);
+                    if (_altOn && Height - CaptionHeight > altH + Theme.S(170))
+                    {
+                        _alt.Bounds = new Rectangle(Theme.S(10), contentBounds.Y + Theme.S(2), Math.Max(40, Width - Theme.S(20)), altH);
+                        _alt.Visible = true;
+                        int ady = altH + Theme.S(10);
+                        contentBounds = new Rectangle(contentBounds.X, contentBounds.Y + ady, contentBounds.Width, Math.Max(40, contentBounds.Height - ady));
+                    }
+                    else _alt.Visible = false;
                 }
                 if (_childA != null) _childA.Bounds = contentBounds;
                 if (_childB != null) _childB.Bounds = contentBounds;

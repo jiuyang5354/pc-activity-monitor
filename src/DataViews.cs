@@ -1760,6 +1760,13 @@ namespace PcActivityMonitor
             }
         }
 
+        public void SelectExternal(string entryId) // Kora creative v9: selection driven by the activity scope
+        {
+            if (string.IsNullOrEmpty(entryId)) return;
+            for (int i = 0; i < _entries.Count; i++)
+                if (_entries[i] != null && _entries[i].Id == entryId) { SelectAt(i); return; }
+        }
+
         private void SelectById(string entryId)
         {
             if (IsDisposed || string.IsNullOrEmpty(entryId)) return;
