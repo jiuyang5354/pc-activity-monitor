@@ -2419,27 +2419,8 @@ namespace PcActivityMonitor
         // Kora creative v5: obsidian chamfered section tab with lime Signal Core diamond (VIS motif)
         private static int DrawKoraTab(Graphics g, int x, int y, string text)
         {
-            Font f = Theme.FontCardTitle;
-            TextFormatFlags mf = TextFormatFlags.NoPadding | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix;
-            int tw = TextRenderer.MeasureText(g, text, f, Size.Empty, mf).Width;
-            int h = Theme.S(20), padL = Theme.S(19), padR = Theme.S(10);
-            var r = new RectangleF(x, y, tw + padL + padR, h);
-            SmoothingMode oldSm = g.SmoothingMode;
-            g.SmoothingMode = SmoothingMode.AntiAlias;
-            using (GraphicsPath p = KoraChamfer(r, Theme.Sf(5f)))
-            using (var b = new SolidBrush(KpiBand))
-            {
-                g.FillPath(b, p);
-            }
-            float d = Theme.Sf(3.2f), dcx = x + Theme.Sf(9.5f), dcy = y + h * 0.5f;
-            using (var lb = new SolidBrush(Theme.Lime))
-            {
-                g.FillPolygon(lb, new[] { new PointF(dcx, dcy - d), new PointF(dcx + d, dcy), new PointF(dcx, dcy + d), new PointF(dcx - d, dcy) });
-            }
-            g.SmoothingMode = oldSm;
-            TextRenderer.DrawText(g, text, f, new Rectangle(x + padL, y, tw + 2, h), KpiInk, KpiBand,
-                TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix | TextFormatFlags.PreserveGraphicsClipping);
-            return (int)r.Width;
+            // Kora creative v9: single source of truth for section tabs (same band and ink as before)
+            return KoraChrome.DrawSectionTab(g, x, y, text);
         }
 
         // Kora creative v5: 270-degree open counter wheel built from discrete cells

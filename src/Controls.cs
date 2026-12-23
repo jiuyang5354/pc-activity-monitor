@@ -3244,7 +3244,7 @@ namespace PcActivityMonitor
                 RectangleF r = _itemRects[i];
                 bool selected = i == _selectedIndex;
                 bool active = selected || i == _hoveredIndex;
-                Color ink = selected ? Theme.TextPrimary : (active ? Theme.TextPrimary : Theme.TextMuted);
+                Color ink = selected ? Theme.TextPrimary : (active ? Theme.TextPrimary : Theme.TextSecondary); // Kora creative v9: readable unselected segment
                 Font font = selected ? Theme.FontBodyMedium : Theme.FontSmall;
 
                 bool iconOnlyItem = _compactIconsOnly && item.Icon != IconKind.None;
