@@ -3548,6 +3548,28 @@ namespace PcActivityMonitor
                 }
                 TextRenderer.DrawText(g, body, Theme.FontBody, new Rectangle(pad, Theme.S(60), Math.Max(Theme.S(40), Width - pad * 2), Math.Max(Theme.S(20), Height - Theme.S(76))),
                     Theme.TextMuted, TextFormatFlags.Left | TextFormatFlags.Top | TextFormatFlags.WordBreak | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix | TextFormatFlags.PreserveGraphicsClipping);
+                // Kora creative v9: empty inspector shows a viewfinder waiting for a target
+                int bodyH = TextRenderer.MeasureText(body, Theme.FontBody, new Size(Math.Max(Theme.S(40), Width - pad * 2), int.MaxValue),
+                    TextFormatFlags.WordBreak | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix).Height;
+                int vfS = Theme.S(56);
+                int vfY = Theme.S(60) + bodyH + Theme.S(28);
+                if (Height - vfY > vfS + Theme.S(34) && Width > vfS + pad * 2)
+                {
+                    int vfX = (Width - vfS) / 2;
+                    int arm = Theme.S(12);
+                    int r = vfX + vfS, b = vfY + vfS, cx = vfX + vfS / 2, cy = vfY + vfS / 2, ch = Theme.S(6);
+                    using (var vp = new Pen(Theme.HairlineStrong, Theme.Sf(1.5f)))
+                    {
+                        g.DrawLines(vp, new[] { new Point(vfX, vfY + arm), new Point(vfX, vfY), new Point(vfX + arm, vfY) });
+                        g.DrawLines(vp, new[] { new Point(r - arm, vfY), new Point(r, vfY), new Point(r, vfY + arm) });
+                        g.DrawLines(vp, new[] { new Point(vfX, b - arm), new Point(vfX, b), new Point(vfX + arm, b) });
+                        g.DrawLines(vp, new[] { new Point(r - arm, b), new Point(r, b), new Point(r, b - arm) });
+                        g.DrawLine(vp, cx - ch, cy, cx + ch, cy);
+                        g.DrawLine(vp, cx, cy - ch, cx, cy + ch);
+                    }
+                    TextRenderer.DrawText(g, "未选中", Theme.FontMonoMicro, new Rectangle(pad, b + Theme.S(10), Width - pad * 2, Theme.S(16)),
+                        Theme.TextMuted, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine);
+                }
                 return;
             }
 
@@ -3643,6 +3665,11 @@ namespace PcActivityMonitor
             {
                 g.DrawLine(sepPen, pad, headerBottom, Width - pad, headerBottom);
             }
+            // Kora creative v9: short accent segment marks the inspector header like a file tab
+            int accW = (int)Math.Round(Theme.S(44) * enter);
+            if (accW > 0)
+                using (var accB = new SolidBrush(Theme.IsDark ? Color.FromArgb(204, 255, 0) : Color.FromArgb(106, 138, 12)))
+                    g.FillRectangle(accB, pad, headerBottom - 1, accW, Theme.S(2));
 
             // Scrollable body (pure read-only render from precomputed RecalculateLayout state)
             Rectangle viewport = _viewport;
@@ -3773,6 +3800,9 @@ namespace PcActivityMonitor
                     for (int i = 0; i < _model.Specs.Count; i++)
                     {
                         InspectorPair pair = _model.Specs[i];
+                        if (i % 2 == 1) // Kora creative v9: ledger stripe on alternate spec rows
+                            using (var zb = new SolidBrush(FadeGdi(Theme.WithAlpha(Theme.Well, 170), enter)))
+                                g.FillRectangle(zb, leftX - Theme.S(6), y, contentW + Theme.S(12), rowH);
                         TextRenderer.DrawText(g, pair.Label, Theme.FontSmall, new Rectangle(leftX, y, labelColW, rowH),
                             FadeText(Theme.CardSurface, Theme.TextMuted, enter),
                             TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix | TextFormatFlags.PreserveGraphicsClipping);
