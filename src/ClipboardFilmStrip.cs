@@ -31,6 +31,7 @@ namespace PcActivityMonitor
         private string _topId;
         private float _flash;
         private float _selGlow = 1f;
+        private string _selId;
         private readonly EventHandler _themeHandler;
 
         public event EventHandler<int> FrameActivated;
@@ -63,16 +64,20 @@ namespace PcActivityMonitor
         {
             _entries = entries != null ? new List<ClipboardHistoryEntry>(entries) : new List<ClipboardHistoryEntry>();
             string top = _entries.Count > 0 ? _entries[0].Id : null;
-            if (_topId != null && top != null && top != _topId)
+            bool fresh = _topId != null && top != null && top != _topId;
+            if (fresh)
             {
                 _flash = 1f;
                 _target = 0f;
             }
             _topId = top;
             _selected = (selected >= 0 && selected < _entries.Count) ? selected : -1;
+            string sid = _selected >= 0 ? _entries[_selected].Id : null;
+            bool selMoved = sid != _selId;
+            _selId = sid;
             if (_hover >= _entries.Count) _hover = -1;
             Clamp();
-            EnsureVisible(_selected);
+            if (!fresh && selMoved) EnsureVisible(_selected); // Kora creative v9: follow the selected record only when it changes; a new capture rewinds to 01
             Invalidate();
             AnimationScheduler.Wake();
         }
@@ -82,6 +87,7 @@ namespace PcActivityMonitor
             int v = (index >= 0 && index < _entries.Count) ? index : -1;
             if (v == _selected) return;
             _selected = v;
+            _selId = v >= 0 ? _entries[v].Id : null;
             _selGlow = 0f;
             EnsureVisible(v);
             Invalidate();
@@ -131,7 +137,7 @@ namespace PcActivityMonitor
             float d = _target - _scroll;
             if (Math.Abs(d) > 0.5f) { _scroll += d * (1f - (float)Math.Exp(-dt * 14f)); live = true; }
             else if (d != 0f) { _scroll = _target; live = true; }
-            if (_flash > 0f) { _flash = Math.Max(0f, _flash - dt * 1.4f); live = true; }
+            if (_flash > 0f) { _flash = Math.Max(0f, _flash - dt * 0.7f); live = true; }
             if (_selGlow < 1f) { _selGlow = Math.Min(1f, _selGlow + dt * 4.5f); live = true; }
             if (live) Invalidate();
             return true;
@@ -142,6 +148,7 @@ namespace PcActivityMonitor
             if (i < 0 || i >= _entries.Count) return;
             if (i != _selected) _selGlow = 0f;
             _selected = i;
+            _selId = _entries[i].Id;
             EnsureVisible(i);
             Invalidate();
             AnimationScheduler.Wake();
