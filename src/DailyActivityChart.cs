@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Drawing;
+using System.Drawing.Drawing2D;
 using System.Windows.Forms;
 
 namespace PcActivityMonitor
@@ -127,8 +128,19 @@ namespace PcActivityMonitor
                     (hour == last ? TextFormatFlags.Right : TextFormatFlags.HorizontalCenter));
             }
             Rectangle track = new Rectangle(inset, Theme.S(48), w, Theme.S(25));
-            Fill(g, track, Theme.Field);
-            if (snapshot == null || snapshot.Sessions.Count == 0) return;
+            // Kora creative v9: chamfered tape track with hour graticule and a live now cursor
+            using (GraphicsPath tp = KoraChrome.Chamfer(new RectangleF(track.X, track.Y, track.Width, track.Height), Theme.Sf(4f)))
+            using (var tb = new SolidBrush(Theme.Field)) g.FillPath(tb, tp);
+            using (var gp = new Pen(Theme.WithAlpha(Theme.TextMuted, Theme.IsDark ? 220 : 140), 1f)) // Kora creative v9: dark canvas needs a brighter graticule
+            {
+                gp.DashPattern = new float[] { 1f, 2f };
+                for (int hh = first + 1; hh < last; hh++)
+                {
+                    int gx = inset + w * (hh - first) / span;
+                    g.DrawLine(gp, gx, track.Y, gx, track.Bottom);
+                }
+            }
+            if (snapshot == null || snapshot.Sessions.Count == 0) { DrawNowCursor(g, track, first, span, w); return; }
             foreach (DailyActivitySession s in snapshot.Sessions)
             {
                 double start = (s.Start - snapshot.Date).TotalHours;
@@ -138,11 +150,44 @@ namespace PcActivityMonitor
                 if (right <= x) continue;
                 Rectangle block = new Rectangle(x, track.Y, right - x, track.Height);
                 Fill(g, block, AppColor(s.App));
+                if (block.Width >= Theme.S(3))
+                {
+                    Fill(g, new Rectangle(block.X, block.Y, block.Width, Theme.S(2)), Color.FromArgb(70, 255, 255, 255));
+                    Fill(g, new Rectangle(block.Right - 1, block.Y, 1, block.Height), Theme.WithAlpha(Theme.Field, 200));
+                }
                 if (block.Width >= Theme.S(40))
                     DrawText(g, s.App, Rectangle.Inflate(block, -Theme.S(4), 0), Theme.FontSmall, Color.White, TextFormatFlags.HorizontalCenter);
                 hits.Add(new Hit { Bounds = block, Text = s.Start.ToString("HH:mm:ss") + "–" + s.End.ToString("HH:mm:ss") +
                     "  " + s.App + (string.IsNullOrEmpty(s.Title) ? "" : "\n" + s.Title) });
             }
+            // Kora creative v9: hour ticks stay readable on top of session blocks
+            using (var tk = new SolidBrush(Theme.WithAlpha(Theme.Field, 230)))
+                for (int hh = first + 1; hh < last; hh++)
+                {
+                    int gx = inset + w * (hh - first) / span;
+                    g.FillRectangle(tk, gx, track.Bottom - Theme.S(5), 1, Theme.S(5));
+                    g.FillRectangle(tk, gx, track.Y, 1, Theme.S(4));
+                }
+            DrawNowCursor(g, track, first, span, w);
+        }
+
+        private static Color HiInk { get { return Theme.IsDark ? Color.FromArgb(204, 255, 0) : Color.FromArgb(106, 138, 12); } }
+
+        private void DrawNowCursor(Graphics g, Rectangle track, int first, int span, int w)
+        {
+            if (snapshot != null && snapshot.Date.Date != DateTime.Today) return;
+            double nowH = (DateTime.Now - DateTime.Today).TotalHours;
+            if (span <= 0 || nowH < first || nowH > first + span) return;
+            int x = track.Left + (int)Math.Round((nowH - first) * w / span);
+            x = Math.Max(track.Left, Math.Min(track.Right - 1, x));
+            Color c = HiInk;
+            SmoothingMode prev = g.SmoothingMode;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            using (var pen = new Pen(c, Theme.Sf(1.6f))) g.DrawLine(pen, x, track.Y - Theme.S(3), x, track.Bottom + Theme.S(3));
+            float t = Theme.Sf(4f);
+            float ty = track.Y - Theme.S(3);
+            using (var br = new SolidBrush(c)) g.FillPolygon(br, new[] { new PointF(x - t, ty - t), new PointF(x + t, ty - t), new PointF(x, ty) });
+            g.SmoothingMode = prev;
         }
 
         private void DrawHours(Graphics g)
@@ -166,6 +211,9 @@ namespace PcActivityMonitor
             double max = peak < 0 ? 1 : snapshot.HourlyActiveSeconds[peak];
             int labelStep = w < Theme.S(260) ? 6 : (w < Theme.S(360) ? 4 : 3);
             int labelBoxW = Theme.S(22);
+            bool isToday = snapshot == null || snapshot.Date.Date == DateTime.Today;
+            double avgSum = 0; int avgN = 0;
+            if (snapshot != null) for (int ah = 0; ah < 24; ah++) if (snapshot.HourlyActiveSeconds[ah] > 0) { avgSum += snapshot.HourlyActiveSeconds[ah]; avgN++; }
             for (int h = 0; h < 24; h++)
             {
                 int x = inset + h * w / 24, width = Math.Max(1, inset + (h + 1) * w / 24 - x - Theme.S(2));
@@ -173,10 +221,19 @@ namespace PcActivityMonitor
                 int height = Math.Max(Theme.S(2), (int)Math.Round(available * seconds / max));
                 Rectangle bar = new Rectangle(x, bottom - height, width, height);
                 Fill(g, bar, seconds > 0 ? (h == peak ? Theme.Emerald : Theme.LerpColor(Theme.CardSurface, Theme.Emerald, 0.67f)) : Theme.HairlineStrong);
+                if (h == peak && seconds > 0) Fill(g, new Rectangle(bar.X, bar.Y - Theme.S(3), bar.Width, Theme.S(2)), HiInk); // Kora creative v9: peak cap
+                if (isToday && h == DateTime.Now.Hour) Fill(g, new Rectangle(x, bottom + Theme.S(1), width, Theme.S(2)), HiInk);
                 if (h % labelStep == 0) DrawText(g, h.ToString("00"), new Rectangle(x, bottom, Math.Max(labelBoxW, width * 2), Theme.S(20)),
                     Theme.FontMonoMicro, Theme.TextMuted, TextFormatFlags.Left);
                 hits.Add(new Hit { Bounds = new Rectangle(x, headingH, width, Math.Max(1, Height - headingH)),
                     Text = h.ToString("00") + ":00–" + (h + 1).ToString("00") + ":00  " + DailyActivityView.FormatDuration(TimeSpan.FromSeconds(seconds)) });
+            }
+            if (avgN > 1 && max > 0)
+            {
+                int ay = bottom - (int)Math.Round(available * (avgSum / avgN) / max);
+                using (var ap = new Pen(Theme.IsDark ? Theme.WithAlpha(Theme.TextPrimary, 150) : Theme.WithAlpha(Theme.TextMuted, 210), 1f)) { ap.DashPattern = new float[] { 3f, 3f }; g.DrawLine(ap, inset, ay, inset + w, ay); }
+                DrawText(g, "均 " + DailyActivityView.FormatDuration(TimeSpan.FromSeconds(avgSum / avgN)), new Rectangle(inset + w - Theme.S(96), ay - Theme.S(16), Theme.S(96), Theme.S(15)),
+                    Theme.FontMonoMicro, Theme.TextMuted, TextFormatFlags.Right);
             }
             Rectangle score = new Rectangle(Width - scoreWidth, inset, scoreWidth - inset, Height - inset * 2);
             DrawText(g, "专注评分", new Rectangle(score.X, score.Y, score.Width, Theme.S(23)), Theme.FontSmall, Theme.TextMuted, TextFormatFlags.Right);
