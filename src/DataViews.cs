@@ -182,7 +182,7 @@ namespace PcActivityMonitor
             if (!IsScrollable) return;
             RectangleF thumb = GetThumbBounds(track);
             Color fill = _dragging ? Theme.TextSecondary : (_hovered ? Theme.TextMuted : Theme.HairlineStrong);
-            using (GraphicsPath path = Theme.CreateRoundedRect(thumb, thumb.Width * 0.5f))
+            using (GraphicsPath path = KoraChrome.Flat(thumb)) // Kora creative v9: square thumb (1.5px chamfer read as round at 5px width)
             using (var brush = new SolidBrush(fill))
             {
                 g.FillPath(brush, path);
@@ -1004,14 +1004,14 @@ namespace PcActivityMonitor
                         {
                             int hoverAlpha = (int)Math.Round(255f * Math.Max(0f, Math.Min(1f, _hoverRowAlpha.Value)));
                             var hoverRect = new RectangleF(pillInsetX, hoverY + pillPadY, pillW, pillH);
-                            using (GraphicsPath hp = Theme.CreateRoundedRect(hoverRect, Theme.Sf(4f)))
+                            using (GraphicsPath hp = KoraChrome.Chamfer(hoverRect, Theme.Sf(5f)))
                             using (var hoverBrush = new SolidBrush(Theme.WithAlpha(Theme.RowHover, hoverAlpha)))
                             {
                                 g.FillPath(hoverBrush, hp);
                             }
                             float hBarW = Theme.Sf(2.0f);
                             var hBarRect = new RectangleF(hoverRect.X + Theme.Sf(0.5f), hoverRect.Y + Theme.Sf(5f), hBarW, Math.Max(4f, hoverRect.Height - Theme.Sf(10f)));
-                            using (GraphicsPath hbp = Theme.CreateRoundedRect(hBarRect, hBarW * 0.5f))
+                            using (GraphicsPath hbp = KoraChrome.Flat(hBarRect))
                             using (var hAccent = new SolidBrush(Theme.WithAlpha(Theme.Accent, (int)Math.Round(hoverAlpha * 0.85f))))
                             {
                                 g.FillPath(hAccent, hbp);
@@ -1034,7 +1034,7 @@ namespace PcActivityMonitor
                         if (selected)
                         {
                             var selRect = new RectangleF(pillInsetX, rowY + pillPadY, pillW - 1f, pillH - 1f);
-                            using (GraphicsPath sp = Theme.CreateRoundedRect(selRect, pillRadius))
+                            using (GraphicsPath sp = KoraChrome.Chamfer(selRect, Theme.Sf(6f)))
                             using (var selBrush = new SolidBrush(Theme.SelectedRow))
                             using (var selBorder = new Pen(Theme.WithAlpha(Theme.Accent, Theme.IsDark ? 68 : 54), 1f))
                             {
@@ -1043,8 +1043,8 @@ namespace PcActivityMonitor
                             }
                             float barW = Theme.Sf(2.5f);
                             var barRect = new RectangleF(pillInsetX + Theme.Sf(0.5f), rowY + Theme.Sf(8f), barW, RowHeight - Theme.Sf(16f));
-                            using (GraphicsPath bp = Theme.CreateRoundedRect(barRect, barW * 0.5f))
-                            using (var accentBrush = new SolidBrush(Theme.Accent))
+                            using (GraphicsPath bp = KoraChrome.Flat(barRect))
+                            using (var accentBrush = new SolidBrush(Theme.IsDark ? Theme.Lime : Theme.LimeInk))
                             {
                                 g.FillPath(accentBrush, bp);
                             }
@@ -1068,6 +1068,25 @@ namespace PcActivityMonitor
                 g.Restore(bodyState);
             }
 
+            // Kora creative v9: fade the cut-off last row into the card while more rows remain below
+            if (_scroll.IsScrollable && _scroll.ScrollOffset < _scroll.ContentHeight - _scroll.ViewportHeight - 1)
+            {
+                int fadeH = Theme.S(46);
+                int solidH = Theme.S(16);
+                var fadeRect = new Rectangle(0, body.Bottom - fadeH, Width, fadeH - solidH);
+                if (fadeRect.Height > 2 && fadeRect.Top > body.Top)
+                {
+                    using (var fade = new LinearGradientBrush(new Rectangle(fadeRect.X, fadeRect.Y - 1, fadeRect.Width, fadeRect.Height + 1),
+                        Theme.WithAlpha(Theme.CardSurface, 0), Theme.CardSurface, LinearGradientMode.Vertical))
+                    {
+                        g.FillRectangle(fade, fadeRect);
+                    }
+                    using (var solid = new SolidBrush(Theme.CardSurface))
+                    {
+                        g.FillRectangle(solid, 0, fadeRect.Bottom, Width, body.Bottom - fadeRect.Bottom);
+                    }
+                }
+            }
             _scroll.Draw(g, _scroll.GetTrackBounds(body));
             if (e.ClipRectangle.Top >= HeaderHeight) return;
 
@@ -1080,6 +1099,18 @@ namespace PcActivityMonitor
             using (var linePen = new Pen(Theme.Hairline, 1f))
             {
                 g.DrawLine(linePen, 0, HeaderHeight - 1, Width, HeaderHeight - 1);
+            }
+            // Kora creative v9: recorder ruler ticks under the table header
+            using (var tMinor = new Pen(Theme.WithAlpha(Theme.TextMuted, Theme.IsDark ? 90 : 70), 1f))
+            using (var tMajor = new Pen(Theme.WithAlpha(Theme.TextMuted, Theme.IsDark ? 160 : 140), 1f))
+            {
+                int ti = 0;
+                for (float tx = Theme.Sf(12f); tx < Width - Theme.Sf(8f); tx += Theme.Sf(8f), ti++)
+                {
+                    bool maj = ti % 5 == 0;
+                    float fx = (float)Math.Round(tx) + 0.5f;
+                    g.DrawLine(maj ? tMajor : tMinor, fx, HeaderHeight - 1, fx, HeaderHeight - 1 - (maj ? Theme.Sf(4f) : Theme.Sf(2f)));
+                }
             }
 
             int hx = padEdge;
@@ -1254,7 +1285,7 @@ namespace PcActivityMonitor
                 int barW = Math.Min(Theme.S(54), rect.Width);
                 float barH = Theme.Sf(3f);
                 var track = new RectangleF(rect.Right - barW, rect.Y + Theme.Sf(29f), barW, barH);
-                using (GraphicsPath tp = Theme.CreateRoundedRect(track, barH * 0.5f))
+                using (GraphicsPath tp = KoraChrome.Chamfer(track, Theme.Sf(1.5f)))
                 using (var tb = new SolidBrush(Theme.Well))
                 {
                     g.FillPath(tb, tp);
@@ -1266,7 +1297,7 @@ namespace PcActivityMonitor
                 {
                     var fillRect = new RectangleF(track.X, track.Y, fillW, track.Height);
                     Color barColor = cell.Fill.IsEmpty ? Theme.Accent : cell.Fill;
-                    using (GraphicsPath fp = Theme.CreateRoundedRect(fillRect, barH * 0.5f))
+                    using (GraphicsPath fp = KoraChrome.Flat(fillRect))
                     using (var fb = new SolidBrush(barColor))
                     {
                         g.FillPath(fb, fp);
@@ -1957,7 +1988,7 @@ namespace PcActivityMonitor
             {
                 fill = Theme.Well;
                 border = Theme.HairlineStrong;
-                ink = Theme.TextMuted;
+                ink = Theme.TextSecondary; // Kora creative v9: readable neutral tag
             }
         }
 
@@ -2013,7 +2044,7 @@ namespace PcActivityMonitor
                     string countStr = sec.Count + " 条";
                     int countW = TextRenderer.MeasureText(countStr, Theme.FontMonoMicro, new Size(int.MaxValue, int.MaxValue), measureFlags).Width + Theme.S(10);
                     var countRect = new RectangleF(labelX + labelW + Theme.Sf(6f), hdrY + (GroupHeaderHeight - Theme.Sf(16f)) * 0.5f, countW, Theme.Sf(16f));
-                    using (GraphicsPath cp = Theme.CreateRoundedRect(countRect, Theme.Sf(4f)))
+                    using (GraphicsPath cp = KoraChrome.Chamfer(countRect, Theme.Sf(4f)))
                     using (var cb = new SolidBrush(Theme.Well))
                     {
                         g.FillPath(cb, cp);
@@ -2053,14 +2084,14 @@ namespace PcActivityMonitor
                 {
                     int hoverAlpha = (int)Math.Round(255f * Math.Max(0f, Math.Min(1f, _hoverRowAlpha.Value)));
                     var hoverRect = new RectangleF(rowX, hoverY + Theme.S(3), rowW, ItemHeight - Theme.S(6));
-                    using (GraphicsPath hp = Theme.CreateRoundedRect(hoverRect, Theme.Sf(4f)))
+                    using (GraphicsPath hp = KoraChrome.Chamfer(hoverRect, Theme.Sf(5f)))
                     using (var hb = new SolidBrush(Theme.WithAlpha(Theme.RowHover, hoverAlpha)))
                     {
                         g.FillPath(hb, hp);
                     }
                     float tBarW = Theme.Sf(2.0f);
                     var tBarRect = new RectangleF(hoverRect.X + Theme.Sf(0.5f), hoverRect.Y + Theme.Sf(6f), tBarW, Math.Max(4f, hoverRect.Height - Theme.Sf(12f)));
-                    using (GraphicsPath tbp = Theme.CreateRoundedRect(tBarRect, tBarW * 0.5f))
+                    using (GraphicsPath tbp = KoraChrome.Flat(tBarRect))
                     using (var tAcc = new SolidBrush(Theme.WithAlpha(Theme.Accent, (int)Math.Round(hoverAlpha * 0.85f))))
                     {
                         g.FillPath(tAcc, tbp);
@@ -2088,7 +2119,7 @@ namespace PcActivityMonitor
                 if (selected)
                 {
                     var selRectF = new RectangleF(cardRect.X, cardRect.Y, cardRect.Width - 1f, cardRect.Height - 1f);
-                    using (GraphicsPath rp = Theme.CreateRoundedRect(selRectF, Theme.Sf(6f)))
+                    using (GraphicsPath rp = KoraChrome.Chamfer(selRectF, Theme.Sf(6f)))
                     using (var rb = new SolidBrush(Theme.SelectedRow))
                     using (var rPen = new Pen(Theme.WithAlpha(Theme.Accent, Theme.IsDark ? 68 : 54), 1f))
                     {
@@ -2097,7 +2128,7 @@ namespace PcActivityMonitor
                     }
                     float barW = Theme.Sf(2.5f);
                     var barRect = new RectangleF(cardRect.X + Theme.Sf(0.5f), cardRect.Y + Theme.Sf(7f), barW, cardRect.Height - Theme.Sf(14f));
-                    using (GraphicsPath bp = Theme.CreateRoundedRect(barRect, barW * 0.5f))
+                    using (GraphicsPath bp = KoraChrome.Flat(barRect))
                     using (var barBrush = new SolidBrush(Theme.Accent))
                     {
                         g.FillPath(barBrush, bp);
@@ -2118,9 +2149,13 @@ namespace PcActivityMonitor
                 using (var nodeTint = new SolidBrush(drawFill))
                 using (var nodePen = new Pen(drawBorder, 1f))
                 {
-                    g.FillEllipse(nodeBg, nodeRect);
-                    g.FillEllipse(nodeTint, nodeRect);
-                    g.DrawEllipse(nodePen, nodeRect);
+                    // Kora creative v9: chamfered octagon timeline node
+                    using (GraphicsPath np = KoraChrome.Chamfer(nodeRect, nodeR * 0.45f))
+                    {
+                        g.FillPath(nodeBg, np);
+                        g.FillPath(nodeTint, np);
+                        g.DrawPath(nodePen, np);
+                    }
                 }
                 Icons.Draw(g, item.Icon, new RectangleF(railX - nodeIconS * 0.5f, nodeY - nodeIconS * 0.5f, nodeIconS, nodeIconS), drawInk, Theme.Sf(1.35f));
 
@@ -2152,7 +2187,7 @@ namespace PcActivityMonitor
                 if (tagW > 0 && cardRect.X + Theme.S(12) + drawTitleW + Theme.S(6) + tagW <= cardRect.Right - timeW - Theme.S(16))
                 {
                     var badgeRect = new RectangleF(cardRect.X + Theme.S(12) + drawTitleW + Theme.Sf(6f), cardRect.Y + Theme.Sf(7f), tagW, Theme.Sf(17f));
-                    using (GraphicsPath tp = Theme.CreateRoundedRect(badgeRect, Theme.Sf(4f)))
+                    using (GraphicsPath tp = KoraChrome.Chamfer(badgeRect, Theme.Sf(4f)))
                     using (var tb = new SolidBrush(drawFill))
                     using (var tPen = new Pen(drawBorder, 1f))
                     {
@@ -3488,6 +3523,8 @@ namespace PcActivityMonitor
             Graphics g = e.Graphics;
             g.SmoothingMode = SmoothingMode.AntiAlias;
 
+            // Kora creative v9: chamfer corners show the parent canvas, not the card color
+            using (var cornerBg = new SolidBrush(Parent != null ? Parent.BackColor : Theme.Canvas)) g.FillRectangle(cornerBg, ClientRectangle);
             LatticeChrome.DrawLatticeCard(g, ClientRectangle, Theme.CardSurface, Theme.Hairline,
                 null, Theme.Accent, false, true, 4f);
 
@@ -3528,7 +3565,7 @@ namespace PcActivityMonitor
                         g.ScaleTransform(closeScale, closeScale);
                         g.TranslateTransform(-ccx, -ccy);
                     }
-                    using (GraphicsPath cp = Theme.CreateRoundedRect(_closeBounds, Theme.Sf(6f)))
+                    using (GraphicsPath cp = KoraChrome.Chamfer(_closeBounds, Theme.Sf(6f)))
                     using (var cBrush = new SolidBrush(_closePressed ? Theme.Picked : (_closeHovered ? Theme.RaisedHover : Theme.Well)))
                     {
                         g.FillPath(cBrush, cp);
@@ -3616,7 +3653,7 @@ namespace PcActivityMonitor
                 if (!string.IsNullOrEmpty(_model.AlertText) && !_alertRect.IsEmpty)
                 {
                     var drawAlert = new Rectangle(_alertRect.X + slideDx, _alertRect.Y, _alertRect.Width, _alertRect.Height);
-                    using (GraphicsPath ap = Theme.CreateRoundedRect(drawAlert, Theme.Sf(6f)))
+                    using (GraphicsPath ap = KoraChrome.Chamfer(drawAlert, Theme.Sf(6f)))
                     using (var ab = new SolidBrush(FadeGdi(Theme.AmberFill, enter)))
                     using (var aPen = new Pen(FadeGdi(Theme.AmberBorder, enter), 1f))
                     {
@@ -3683,7 +3720,7 @@ namespace PcActivityMonitor
                             }
 
                             var rectF = new RectangleF(btnRect.X, btnRect.Y, btnRect.Width - 1f, btnRect.Height - 1f);
-                            using (GraphicsPath bp = Theme.CreateRoundedRect(rectF, Theme.Sf(6f)))
+                            using (GraphicsPath bp = KoraChrome.Chamfer(rectF, Theme.Sf(6f)))
                             using (var bb = new SolidBrush(drawFill))
                             {
                                 g.FillPath(bb, bp);
@@ -3784,7 +3821,7 @@ namespace PcActivityMonitor
                                 g.TranslateTransform(-bcx, -bcy);
                             }
 
-                            using (GraphicsPath bp = Theme.CreateRoundedRect(btnRect, Theme.Sf(4f)))
+                            using (GraphicsPath bp = KoraChrome.Chamfer(btnRect, Theme.Sf(4f)))
                             using (var bb = new SolidBrush(FadeGdi(bFill, enter)))
                             using (var bPen = new Pen(FadeGdi(bBorder, enter), 1f))
                             {
@@ -3823,7 +3860,7 @@ namespace PcActivityMonitor
                     var boxRect = new Rectangle(layout.BoxRect.X + slideDx, layout.BoxRect.Y, layout.BoxRect.Width, layout.BoxRect.Height);
                     Color drawBoxFill = enter >= 0.999f ? Theme.Well : Theme.LerpColor(Theme.CardSurface, Theme.Well, enter);
 
-                    using (GraphicsPath kp = Theme.CreateRoundedRect(boxRect, Theme.Sf(6f)))
+                    using (GraphicsPath kp = KoraChrome.Chamfer(boxRect, Theme.Sf(6f)))
                     using (var kb = new SolidBrush(drawBoxFill))
                     using (var kPen = new Pen(FadeGdi(Theme.Hairline, enter), 1f))
                     {
@@ -3852,7 +3889,7 @@ namespace PcActivityMonitor
                         EndpointLayout epLayout = _endpointLayouts[i];
                         var epRect = new Rectangle(epLayout.CardRect.X + slideDx, epLayout.CardRect.Y, epLayout.CardRect.Width, epLayout.CardRect.Height);
 
-                        using (GraphicsPath epPath = Theme.CreateRoundedRect(epRect, Theme.Sf(6f)))
+                        using (GraphicsPath epPath = KoraChrome.Chamfer(epRect, Theme.Sf(6f)))
                         using (var epBrush = new SolidBrush(drawEpFill))
                         using (var epPen = new Pen(FadeGdi(Theme.Hairline, enter), 1f))
                         {

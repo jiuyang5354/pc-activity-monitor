@@ -983,7 +983,7 @@ namespace PcActivityMonitor
                     if (i == _hoveredVolumeIndex)
                     {
                         var rect = new RectangleF(tile.X, tile.Y, tile.Width - 1, tile.Height - 1);
-                        using (GraphicsPath path = Theme.CreateRoundedRect(rect, Theme.Sf(4)))
+                        using (GraphicsPath path = KoraChrome.Chamfer(rect, Theme.Sf(5f)))
                         using (var pen = new Pen(Theme.HairlineStrong, Theme.Sf(1.25f)))
                             g.DrawPath(pen, path);
                         LatticeChrome.DrawCornerCrosshairs(g, rect, Theme.Sf(3), Theme.AccentBright, .55f);
@@ -1001,7 +1001,14 @@ namespace PcActivityMonitor
         {
             Color fill = pressed ? Theme.Picked : (hovered ? Theme.RaisedHover : Theme.CardSurface);
             Color border = hovered || pressed ? Theme.HairlineStrong : Theme.Hairline;
-            Theme.DrawRoundedCard(g, bounds, Theme.Sf(6), fill, border, false);
+            // Kora creative v9: chamfer open button
+            using (GraphicsPath obp = KoraChrome.Chamfer(new RectangleF(bounds.X, bounds.Y, bounds.Width - 1f, bounds.Height - 1f), Theme.Sf(4f)))
+            using (var obf = new SolidBrush(fill))
+            using (var obPen = new Pen(border, 1f))
+            {
+                g.FillPath(obf, obp);
+                g.DrawPath(obPen, obp);
+            }
             float icon = Theme.Sf(12);
             Icons.Draw(g, IconKind.FolderOpen,
                 new RectangleF(bounds.X + Theme.Sf(9), bounds.Y + (bounds.Height - icon) * .5f, icon, icon),
@@ -1031,18 +1038,10 @@ namespace PcActivityMonitor
             int headerH = Theme.S(42);
             int padX = Theme.S(16);
             float iconS = Theme.Sf(16f);
-            Icons.Draw(g, icon, new RectangleF(card.X + padX, card.Y + (headerH - iconS) * 0.5f, iconS, iconS),
-                iconColor, Theme.Sf(1.5f));
-
-            int titleX = card.X + padX + Theme.S(24);
-            int titleW = TextRenderer.MeasureText(title, Theme.FontSection, new Size(int.MaxValue, int.MaxValue),
-                TextFormatFlags.NoPadding | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix).Width + Theme.S(6);
-            TextRenderer.DrawText(g, title, Theme.FontSection,
-                new Rectangle(titleX, card.Y, Math.Min(titleW, Math.Max(Theme.S(60), card.Width - padX * 2 - Theme.S(24))), headerH),
-                Theme.TextPrimary,
-                TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix | TextFormatFlags.PreserveGraphicsClipping);
-
-            rightAvailableX = titleX + titleW + Theme.S(8);
+            // Kora creative v9: black chamfer section tab replaces icon + plain title
+            int tabY = card.Y + (headerH - Theme.S(20)) / 2;
+            int tabW = KoraChrome.DrawSectionTab(g, card.X + padX, tabY, title);
+            rightAvailableX = card.X + padX + tabW + Theme.S(10);
 
             using (var sep = new Pen(Theme.Hairline, 1f))
             {
@@ -1305,7 +1304,7 @@ namespace PcActivityMonitor
 
                 int naturalTitleW = TextRenderer.MeasureText(titleText, Theme.FontBodyMedium, new Size(int.MaxValue, int.MaxValue),
                     TextFormatFlags.NoPadding | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix).Width + Theme.S(4);
-                int minTitleW = Theme.S(64);
+                int minTitleW = vol.LowSpaceWarning ? Theme.S(28) : Theme.S(64);
                 int availTitleW = Math.Max(minTitleW, maxLeftEnd - titleX - pillsTotalW);
                 int actualTitleW = Math.Min(naturalTitleW, availTitleW);
                 if (titleX + actualTitleW > maxLeftEnd) actualTitleW = Math.Max(Theme.S(24), maxLeftEnd - titleX);
@@ -1319,6 +1318,12 @@ namespace PcActivityMonitor
                 int tagH = Theme.S(18);
                 int tagY = topY + (topH - tagH) / 2;
 
+                // Kora creative v9: warning tag first so it is never dropped for lack of room
+                if (warnW > 0 && px + warnW <= maxLeftEnd)
+                {
+                    DrawFlatTag(g, new RectangleF(px, tagY, warnW, tagH), "空间不足", Theme.FontMicro, Theme.AmberFill, Theme.AmberBorder, Theme.Amber);
+                    px += warnW + Theme.S(5);
+                }
                 if (fsW > 0 && px + fsW <= maxLeftEnd)
                 {
                     DrawFlatTag(g, new RectangleF(px, tagY, fsW, tagH), fsText, Theme.FontMonoMicro, Theme.CardSurface, Theme.Hairline, Theme.TextMuted);
@@ -1329,10 +1334,7 @@ namespace PcActivityMonitor
                     DrawFlatTag(g, new RectangleF(px, tagY, remW, tagH), "外置", Theme.FontMicro, Theme.AccentFill, Theme.AccentBorder, Theme.Accent);
                     px += remW + Theme.S(5);
                 }
-                if (warnW > 0 && px + warnW <= maxLeftEnd)
-                {
-                    DrawFlatTag(g, new RectangleF(px, tagY, warnW, tagH), "空间不足", Theme.FontMicro, Theme.AmberFill, Theme.AmberBorder, Theme.Amber);
-                }
+
 
                 // Middle: crisp 5px usage bar
                 int barY = topY + topH + Theme.S(12);
@@ -1629,33 +1631,21 @@ namespace PcActivityMonitor
 
         private static void DrawFlatProgressBar(Graphics g, RectangleF rect, double fraction, Color fillColor)
         {
+            // Kora creative v9: discrete cell gauge (same cell language as the home counter wheels)
             if (rect.Width < 4f || rect.Height < 2f) return;
-            float r = rect.Height * 0.5f;
-            Color trackColor = Theme.IsDark ? Theme.Hairline : Theme.Field;
-            using (GraphicsPath trackPath = Theme.CreateRoundedRect(rect, r))
-            using (var trackBrush = new SolidBrush(trackColor))
-            {
-                g.FillPath(trackBrush, trackPath);
-            }
-
+            SmoothingMode oldSm = g.SmoothingMode;
+            g.SmoothingMode = SmoothingMode.None;
+            Color trackColor = Theme.WithAlpha(Theme.TextMuted, Theme.IsDark ? 70 : 72);
+            KoraChrome.DrawCellTrack(g, rect, trackColor);
             double clamped = fraction < 0.0 ? 0.0 : (fraction > 1.0 ? 1.0 : fraction);
-            float fillW = (float)(rect.Width * clamped);
-            if (fillW >= 1.5f)
-            {
-                var fillRect = new RectangleF(rect.X, rect.Y, Math.Max(rect.Height, fillW), rect.Height);
-                if (fillRect.Width > rect.Width) fillRect.Width = rect.Width;
-                using (GraphicsPath fillPath = Theme.CreateRoundedRect(fillRect, r))
-                using (var fillBrush = new SolidBrush(fillColor))
-                {
-                    g.FillPath(fillBrush, fillPath);
-                }
-            }
+            if (clamped > 0.004) KoraChrome.DrawCellFill(g, rect, (float)clamped, fillColor);
+            g.SmoothingMode = oldSm;
         }
 
         private static void DrawFlatTag(Graphics g, RectangleF rect, string text, Font font, Color fill, Color border, Color ink)
         {
             if (rect.Width < 6f || rect.Height < 6f) return;
-            using (GraphicsPath path = Theme.CreateRoundedRect(rect, Theme.Sf(4f)))
+            using (GraphicsPath path = KoraChrome.Chamfer(rect, Theme.Sf(4f)))
             using (var bg = new SolidBrush(fill))
             using (var pen = new Pen(border, 1f))
             {

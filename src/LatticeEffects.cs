@@ -242,16 +242,24 @@ namespace PcActivityMonitor
         /// </summary>
         public void DrawBeamsOnLines(Graphics g, RectangleF area, float[] hLines, float[] vLines, float strength = 1.0f)
         {
+            return; // edge flow light removed entirely (user request)
+#pragma warning disable 0162
             if (area.Width <= 0f || area.Height <= 0f) return;
+
+            // Idle = no light on the rails. Beams only appear during a burst (click, hotplug,
+            // entrance, telemetry pulse) and fade out with it, so borders stay calm at rest.
+            float vis = Math.Max(0f, Math.Min(1f, (BurstStrength - 0.06f) / 0.5f));
+            vis = vis * vis * (3f - 2f * vis);
+            if (vis <= 0.01f) return;
 
             float elapsed = _elapsed;
             float duration = 5.4f;
             float breathe = 0.86f + 0.22f * (float)Math.Sin(elapsed * 1.45f) + 0.09f * (float)Math.Sin(elapsed * 2.35f);
-            float gs = Math.Min(1.55f, strength * (1f + BurstStrength * 0.65f));
+            float gs = Math.Min(1.55f, strength * (1f + BurstStrength * 0.65f)) * vis;
 
             Color primary = Theme.Accent;
             Color bright = Theme.AccentBright;
-            Color secondary = Theme.TextSecondary;
+            Color secondary = Theme.Accent; // single signal colour, no grey second beam
 
             float[] hPos = hLines != null ? new float[hLines.Length] : null;
             float[] vPos = vLines != null ? new float[vLines.Length] : null;
@@ -509,7 +517,7 @@ namespace PcActivityMonitor
         {
             if (g == null || bounds.Width < 2 || bounds.Height < 2) return;
             var rect = new RectangleF(bounds.X, bounds.Y, bounds.Width - 1, bounds.Height - 1);
-            using (GraphicsPath path = Theme.CreateRoundedRect(rect, radius))
+            using (GraphicsPath path = KoraChrome.Chamfer(rect, radius))
             using (var brush = new SolidBrush(fill))
             {
                 g.FillPath(brush, path);
@@ -586,10 +594,11 @@ namespace PcActivityMonitor
             if (bounds.Width < 4 || bounds.Height < 4) return;
             var rect = new RectangleF(bounds.X, bounds.Y, bounds.Width - 1f, bounds.Height - 1f);
             // Kora v2.4 Bento rounded tile radius (16 DIP unified floor for clean rounded Bento cards)
-            float bentoDip = cornerRadiusDip <= 6f ? 16f : cornerRadiusDip;
+            // Kora creative v9: unified VIS chamfer for every lattice card
+            float bentoDip = 8f;
             float radius = Theme.Sf(bentoDip);
 
-            using (GraphicsPath path = Theme.CreateRoundedRect(rect, radius))
+            using (GraphicsPath path = KoraChrome.Chamfer(rect, radius))
             {
                 Color sheen = Theme.IsDark ? Color.FromArgb(active ? 16 : 6, active ? spotlightColor : Color.White) : Color.Transparent;
                 DrawCardSurface(g, bounds, radius, fill, sheen);
@@ -672,6 +681,8 @@ namespace PcActivityMonitor
         public static void DrawBorderSpotlight(Graphics g, GraphicsPath borderPath, float cx, float cy,
             float radius, Color color, float alpha)
         {
+            return; // cursor-following border glow removed
+#pragma warning disable 0162
             if (g == null || borderPath == null || borderPath.PointCount < 2) return;
             if (alpha <= 0.01f || radius < 8f || float.IsNaN(cx) || float.IsNaN(cy) || float.IsInfinity(cx) || float.IsInfinity(cy)) return;
             var rect = new RectangleF(cx - radius, cy - radius, radius * 2f, radius * 2f);
@@ -738,11 +749,7 @@ namespace PcActivityMonitor
             {
                 g.FillRectangle(bg, x1, yCenter - half, x2 - x1, thickness);
             }
-            using (var pen = new Pen(Theme.Hairline, 1f))
-            {
-                g.DrawLine(pen, x1, yCenter - half, x2, yCenter - half);
-                g.DrawLine(pen, x1, yCenter + half, x2, yCenter + half);
-            }
+            // doubled hairlines removed: adjacent cards already draw their own border
         }
 
         /// <summary>
@@ -828,6 +835,8 @@ namespace PcActivityMonitor
         /// </summary>
         public static void DrawFocusedBottomBeam(Graphics g, RectangleF rect, float phase, Color color, float intensity)
         {
+            return; // focused input bottom-edge travelling beam removed
+#pragma warning disable 0162
             if (intensity <= 0.01f || rect.Width < 20f) return;
             float t = phase % 1f;
             float cx = rect.Left + t * rect.Width;

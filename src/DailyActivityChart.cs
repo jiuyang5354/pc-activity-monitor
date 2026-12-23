@@ -96,6 +96,8 @@ namespace PcActivityMonitor
         private void DrawTimeline(Graphics g)
         {
             int inset = Theme.S(12);
+            // Kora creative v9: chamfer corners show the parent canvas, not the card color
+            using (var cornerBg = new SolidBrush(Parent != null ? Parent.BackColor : Theme.Canvas)) g.FillRectangle(cornerBg, ClientRectangle);
             LatticeChrome.DrawLatticeCard(g, ClientRectangle, Theme.CardSurface, Theme.Hairline, null, Theme.Accent, false, true, 4f);
             DrawText(g, "应用时间轴", new Rectangle(inset, Theme.S(4), Width - 2 * inset, Theme.S(24)),
                 Theme.FontSection, Theme.TextPrimary, TextFormatFlags.Left);
@@ -148,6 +150,8 @@ namespace PcActivityMonitor
             int inset = Theme.S(12);
             int scoreWidth = Width < Theme.S(460) ? Theme.S(86) : Theme.S(110);
             int w = Math.Max(1, Width - scoreWidth - 2 * inset);
+            // Kora creative v9: chamfer corners show the parent canvas, not the card color
+            using (var cornerBg = new SolidBrush(Parent != null ? Parent.BackColor : Theme.Canvas)) g.FillRectangle(cornerBg, ClientRectangle);
             LatticeChrome.DrawLatticeCard(g, ClientRectangle, Theme.CardSurface, Theme.Hairline, null, Theme.Accent, false, true, 4f);
             int headingW = Theme.S(112), headingH = Theme.S(25);
             DrawText(g, "每小时活跃时长", new Rectangle(inset, 0, Math.Min(headingW, w), headingH), Theme.FontSection,

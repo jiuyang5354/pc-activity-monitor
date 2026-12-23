@@ -294,7 +294,7 @@ namespace PcActivityMonitor
 
                 TextPrimary = Color.FromArgb(23, 22, 15);       // #17160F
                 TextSecondary = Color.FromArgb(94, 90, 80);     // #5E5A50
-                TextMuted = Color.FromArgb(154, 149, 138);      // #9A958A
+                TextMuted = Color.FromArgb(115, 111, 101);      // #736F65 (AA on alabaster)
 
                 Lime = Color.FromArgb(205, 242, 60);            // #CDF23C (Solid fills / primary CTA / active tiles)
                 OnLime = Color.FromArgb(21, 23, 5);             // #151705
@@ -357,7 +357,7 @@ namespace PcActivityMonitor
 
                 TextPrimary = Color.FromArgb(243, 241, 234);    // #F3F1EA
                 TextSecondary = Color.FromArgb(169, 164, 152);  // #A9A498
-                TextMuted = Color.FromArgb(111, 107, 98);       // #6F6B62
+                TextMuted = Color.FromArgb(146, 141, 130);      // #928D82 (AA on obsidian)
 
                 Lime = Color.FromArgb(205, 242, 60);            // #CDF23C
                 OnLime = Color.FromArgb(21, 23, 5);             // #151705
@@ -524,7 +524,7 @@ namespace PcActivityMonitor
         {
             if (g == null || bounds.Width < 2 || bounds.Height < 2) return;
             var rect = new RectangleF(bounds.X, bounds.Y, bounds.Width - 1f, bounds.Height - 1f);
-            using (GraphicsPath path = CreateRoundedRect(rect, radius))
+            using (GraphicsPath path = KoraChrome.Chamfer(rect, Math.Min(radius, Sf(8f))))
             using (var brush = new SolidBrush(fill))
             {
                 g.FillPath(brush, path);
@@ -551,7 +551,7 @@ namespace PcActivityMonitor
 
         public static void DrawBadge(Graphics g, RectangleF rect, string text, Font font, Color fill, Color border, Color ink)
         {
-            using (GraphicsPath path = CreateRoundedRect(rect, rect.Height * 0.5f))
+            using (GraphicsPath path = KoraChrome.Chamfer(rect, Theme.Sf(4f)))
             using (var brush = new SolidBrush(fill))
             using (var pen = new Pen(border, 1f))
             {
@@ -577,7 +577,7 @@ namespace PcActivityMonitor
             Color fill = IsDark ? Raised : Well;
             Color border = HairlineStrong;
             Color ink = fgOverride.HasValue ? fgOverride.Value : TextMuted;
-            using (GraphicsPath path = CreateRoundedRect(rect, Sf(4f)))
+            using (GraphicsPath path = KoraChrome.Chamfer(rect, Sf(3.5f)))
             using (var brush = new SolidBrush(fill))
             using (var pen = new Pen(border, 1f))
             {
@@ -601,7 +601,7 @@ namespace PcActivityMonitor
         public static void DrawSplitBadge(Graphics g, RectangleF rect, string label, string value, Color valueColor, Color? dotColor)
         {
             if (rect.Width < 12f || rect.Height < 10f) return;
-            using (GraphicsPath path = CreateRoundedRect(rect, Sf(6f)))
+            using (GraphicsPath path = KoraChrome.Chamfer(rect, Sf(5f)))
             using (var bg = new SolidBrush(CardSurface))
             using (var borderPen = new Pen(Hairline, 1f))
             {

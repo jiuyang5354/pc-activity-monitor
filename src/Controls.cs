@@ -431,7 +431,8 @@ namespace PcActivityMonitor
             Graphics g = e.Graphics;
             g.SmoothingMode = SmoothingMode.AntiAlias;
 
-            // 21st.dev Dashboard 10 + #24911 KBD in Button (crisp 5px architectural radius)
+            // Kora creative v9: chamfer button on its own bar-colored background
+            using (var btnBg = new SolidBrush(Theme.CardSurface)) g.FillRectangle(btnBg, ClientRectangle);
             float radius = Theme.Sf(5f);
             var rect = new RectangleF(0f, 0f, Width - 1f, Height - 1f);
 
@@ -484,7 +485,7 @@ namespace PcActivityMonitor
                     g.TranslateTransform(-cx, -cy);
                 }
 
-                using (GraphicsPath path = Theme.CreateRoundedRect(rect, radius))
+                using (GraphicsPath path = KoraChrome.Chamfer(rect, radius))
                 {
                     Color bg = _bgTween.Value;
                     if (bg.A > 0)
@@ -785,6 +786,8 @@ namespace PcActivityMonitor
         protected override void OnPaint(PaintEventArgs e)
         {
             Graphics g = e.Graphics;
+            // Kora creative v9: paint own background (was showing the parent default near-black)
+            using (var bgb = new SolidBrush(Theme.CardSurface)) g.FillRectangle(bgb, ClientRectangle);
             g.SmoothingMode = SmoothingMode.AntiAlias;
 
             float trackW = Theme.Sf(36f);
@@ -795,7 +798,7 @@ namespace PcActivityMonitor
             Color fill = _trackColor.Value;
             if (!_checked && _hovered) fill = Theme.LerpColor(fill, Theme.TextMuted, 0.25f);
 
-            using (GraphicsPath path = Theme.CreateRoundedRect(trackRect, trackH * 0.5f))
+            using (GraphicsPath path = KoraChrome.Chamfer(trackRect, Theme.Sf(5f)))
             using (var trackBrush = new SolidBrush(fill))
             {
                 g.FillPath(trackBrush, path);
@@ -815,7 +818,7 @@ namespace PcActivityMonitor
             Color thumbInk = (Theme.IsDark && _checked) ? Theme.OnLime : Color.White;
             using (var thumbBrush = new SolidBrush(thumbInk))
             {
-                g.FillEllipse(thumbBrush, thumbX, thumbY, thumbSize, thumbSize);
+                using (GraphicsPath tpath = KoraChrome.Chamfer(new RectangleF(thumbX, thumbY, thumbSize, thumbSize), Theme.Sf(3f))) g.FillPath(thumbBrush, tpath);
             }
 
             Color labelInk = _checked || _hovered ? Theme.TextPrimary : Theme.TextSecondary;
@@ -858,6 +861,9 @@ namespace PcActivityMonitor
                 ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
             AccessibleRole = AccessibleRole.Text;
             AccessibleName = "搜索进程名称或 PID";
+            // Kora creative v9: transparent backdrop so chamfer corners show the real parent surface
+            SetStyle(ControlStyles.SupportsTransparentBackColor, true);
+            BackColor = Color.Transparent;
             Size = Theme.SSize(280, 34);
             AnimationScheduler.Register(this);
             _themeHandler = delegate
@@ -1161,7 +1167,8 @@ namespace PcActivityMonitor
             g.SmoothingMode = SmoothingMode.AntiAlias;
 
             var rect = new RectangleF(0f, 0f, Width - 1f, Height - 1f);
-            using (GraphicsPath path = Theme.CreateRoundedRect(rect, Theme.Sf(5f)))
+            // Kora creative v9: chamfered search field
+            using (GraphicsPath path = KoraChrome.Chamfer(rect, Theme.Sf(6f)))
             using (var bgBrush = new SolidBrush(Theme.Well))
             using (var borderPen = new Pen(_borderTween.Value, 1f))
             {
@@ -1205,7 +1212,7 @@ namespace PcActivityMonitor
                 Rectangle cb = ClearButtonBounds();
                 if (_clearHovered)
                 {
-                    using (GraphicsPath cp = Theme.CreateRoundedRect(cb, Theme.Sf(4f)))
+                    using (GraphicsPath cp = KoraChrome.Chamfer(cb, Theme.Sf(3f)))
                     using (var cBrush = new SolidBrush(Theme.Raised))
                     {
                         g.FillPath(cBrush, cp);
@@ -1847,7 +1854,7 @@ namespace PcActivityMonitor
                 tg.Clear(Color.Transparent);
                 float dotD = Math.Max(1.3f, Theme.Sf(1.45f));
                 float off = (cell - dotD) * 0.5f;
-                int dotAlpha = Theme.IsDark ? 128 : 112;
+                int dotAlpha = Theme.IsDark ? 74 : 58;
                 using (var db = new SolidBrush(Theme.WithAlpha(color, dotAlpha)))
                 {
                     tg.FillEllipse(db, off, off, dotD, dotD);
@@ -1869,6 +1876,8 @@ namespace PcActivityMonitor
                 ? Theme.PickThresholdColor(_currentPercent.Value)
                 : baseAccent;
 
+            // Kora creative v9: chamfer corners show the parent canvas, not the card color
+            using (var cornerBg = new SolidBrush(Parent != null ? Parent.BackColor : Theme.Canvas)) g.FillRectangle(cornerBg, ClientRectangle);
             LatticeChrome.DrawLatticeCard(g, ClientRectangle, Theme.CardSurface, Theme.Hairline,
                 _spotlight, activeAccent, _scrubbing, _drawCrosshairs, 3f);
 
@@ -1902,10 +1911,8 @@ namespace PcActivityMonitor
 
             // Header row
             float iconS = Theme.Sf(14f);
-            Icons.Draw(g, _icon, new RectangleF(padX, Theme.Sf(12f), iconS, iconS), activeAccent, Theme.Sf(1.4f));
-            TextRenderer.DrawText(g, _title, Theme.FontCardTitle,
-                new Rectangle(Theme.S(36), Theme.S(10), Math.Max(40, Width - Theme.S(110)), Theme.S(20)),
-                Theme.TextSecondary, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix);
+            // Kora creative v5: obsidian section tab replaces icon + grey title
+            KoraChrome.DrawSectionTab(g, padX, Theme.S(9), _title);
 
             if (_scrubbing && _scrubIndex >= 0 && _scrubIndex < _timestamps.Length && !string.IsNullOrEmpty(_timestamps[_scrubIndex]))
             {
@@ -1948,9 +1955,14 @@ namespace PcActivityMonitor
 
             // Sparkline plot
             RectangleF plot = PlotBounds();
-            using (var basePen = new Pen(Theme.Hairline, 1f))
+            // Kora creative v5: recorder-tape ruler (dotted guides + tick scale) under the series
+            KoraChrome.DrawTapeRuler(g, plot);
+
+            // Sparse-history hint: tell the user the chart is still filling up
+            if (_primaryRaw.Length < 3 && !_barChartMode)
             {
-                g.DrawLine(basePen, plot.X, plot.Bottom - 0.5f, plot.Right, plot.Bottom - 0.5f);
+                TextRenderer.DrawText(g, "采样积累中…", Theme.FontSmall, Rectangle.Round(plot), Theme.TextMuted,
+                    TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix);
             }
 
             if (_barChartMode && _primaryRaw.Length >= 1)
@@ -2032,7 +2044,7 @@ namespace PcActivityMonitor
             {
                 float barH = Theme.Sf(3f);
                 var barTrack = new RectangleF(padX, Height - Theme.Sf(9f), Math.Max(20f, Width - padX * 2f), barH);
-                using (GraphicsPath tp = Theme.CreateRoundedRect(barTrack, barH * 0.5f))
+                using (GraphicsPath tp = KoraChrome.Chamfer(barTrack, Theme.Sf(1.5f)))
                 using (var tBrush = new SolidBrush(Theme.Well))
                 {
                     g.FillPath(tBrush, tp);
@@ -2042,7 +2054,7 @@ namespace PcActivityMonitor
                 if (fillW >= 2f)
                 {
                     var barFill = new RectangleF(barTrack.X, barTrack.Y, fillW, barTrack.Height);
-                    using (GraphicsPath fp = Theme.CreateRoundedRect(barFill, barH * 0.5f))
+                    using (GraphicsPath fp = KoraChrome.Flat(barFill))
                     using (var fBrush = new SolidBrush(activeAccent))
                     {
                         g.FillPath(fBrush, fp);
@@ -2093,7 +2105,7 @@ namespace PcActivityMonitor
             pts[curve.Length + 1] = new PointF(plot.X, plot.Bottom - 1f);
 
             // 21st.dev #39900 Tweenly Chart KPI: subtle flat wash + crisp 4x4 halftone dot pattern
-            using (var wash = new SolidBrush(Theme.WithAlpha(color, Theme.IsDark ? 24 : 20)))
+            using (var wash = new SolidBrush(Theme.WithAlpha(color, Theme.IsDark ? 18 : 14)))
             {
                 g.FillPolygon(wash, pts);
             }
@@ -3177,10 +3189,12 @@ namespace PcActivityMonitor
         {
             if (Width < 2 || Height < 2) return;
             Graphics g = e.Graphics;
+            // Kora creative v9: own background so chamfer corners match the bar
+            using (var segBg = new SolidBrush(Theme.CardSurface)) g.FillRectangle(segBg, ClientRectangle);
             g.SmoothingMode = SmoothingMode.AntiAlias;
 
             var outer = new RectangleF(0f, 0f, Width - 1f, Height - 1f);
-            using (GraphicsPath trackPath = Theme.CreateRoundedRect(outer, Theme.Sf(7f)))
+            using (GraphicsPath trackPath = KoraChrome.Chamfer(outer, Theme.Sf(7f)))
             using (var trackBg = new SolidBrush(Theme.Well))
             using (var trackBorder = new Pen(Theme.Hairline, 1f))
             {
@@ -3201,7 +3215,7 @@ namespace PcActivityMonitor
                 Color hColor = Theme.IsDark
                     ? Color.FromArgb((int)Math.Round(30f * hAlpha), 255, 255, 255)
                     : Theme.WithAlpha(Theme.TextPrimary, (int)Math.Round(18f * hAlpha));
-                using (GraphicsPath hp = Theme.CreateRoundedRect(hRect, innerR))
+                using (GraphicsPath hp = KoraChrome.Chamfer(hRect, innerR))
                 using (var hb = new SolidBrush(hColor))
                 {
                     g.FillPath(hb, hp);
@@ -3214,7 +3228,7 @@ namespace PcActivityMonitor
                 var aRect = new RectangleF(_activeX.Value, pad, _activeW.Value - 0.5f, itemH - 0.5f);
                 Color activeBg = Theme.IsDark ? Theme.Raised : Theme.CardSurface;
                 Color activeBorder = Focused && ShowFocusCues ? Theme.Accent : Theme.HairlineStrong;
-                using (GraphicsPath ap = Theme.CreateRoundedRect(aRect, innerR))
+                using (GraphicsPath ap = KoraChrome.Chamfer(aRect, innerR))
                 using (var ab = new SolidBrush(activeBg))
                 using (var aPen = new Pen(activeBorder, 1f))
                 {

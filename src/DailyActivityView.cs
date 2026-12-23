@@ -25,7 +25,7 @@ namespace PcActivityMonitor
         private readonly Label summary = new Label();
         private readonly Label empty = new Label();
         private readonly SegmentedTabControl tabs = new SegmentedTabControl();
-        private readonly DateTimePicker datePicker = new DateTimePicker();
+        private readonly KoraDateStepper datePicker = new KoraDateStepper(); // Kora creative v9
         private readonly ActionButtonControl exportCsv = new ActionButtonControl();
         private readonly DailyActivityChart timeline = new DailyActivityChart(false);
         private readonly DailyActivityChart hours = new DailyActivityChart(true);
@@ -79,8 +79,6 @@ namespace PcActivityMonitor
                 RefreshSelection();
             };
             datePicker.AccessibleName = "选择活动日期";
-            datePicker.Format = DateTimePickerFormat.Custom;
-            datePicker.CustomFormat = "yyyy-MM-dd";
             datePicker.MaxDate = datePicker.Value = today;
             datePicker.ValueChanged += delegate { if (!changingDate) RefreshSelection(); };
             exportCsv.Text = "导出 CSV";
@@ -120,6 +118,9 @@ namespace PcActivityMonitor
             grid.ColumnHeadersBorderStyle = DataGridViewHeaderBorderStyle.None;
             grid.ColumnHeadersHeightSizeMode = DataGridViewColumnHeadersHeightSizeMode.DisableResizing;
             grid.VirtualMode = true;
+            // Kora creative v9: dark scrollbars follow the theme
+            grid.HandleCreated += delegate { ApplyGridScrollTheme(); };
+            grid.VisibleChanged += delegate { ApplyGridScrollTheme(); };
             string[] headers = { "应用", "窗口标题", "活跃时长", "项目" };
             int[] weights = { 21, 44, 16, 19 };
             for (int i = 0; i < headers.Length; i++)
@@ -144,9 +145,15 @@ namespace PcActivityMonitor
                 e.Paint(e.ClipBounds, e.PaintParts);
                 ActivityRow row = rows[e.RowIndex];
                 Color color = e.ColumnIndex == 0 ? DailyActivityChart.AppColor(row.App) : rules.ColorFor(row.Project);
-                int size = Theme.S(7);
+                int size = Theme.S(9);
+                // Kora creative v9: chamfered square swatch instead of a round dot
+                var swatch = new RectangleF(e.CellBounds.Left + Theme.S(4), e.CellBounds.Top + (e.CellBounds.Height - size) / 2, size, size);
+                var oldMode = e.Graphics.SmoothingMode;
+                e.Graphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+                using (System.Drawing.Drawing2D.GraphicsPath sp = KoraChrome.Chamfer(swatch, Theme.Sf(1.5f)))
                 using (Brush brush = new SolidBrush(color))
-                    e.Graphics.FillEllipse(brush, e.CellBounds.Left + Theme.S(4), e.CellBounds.Top + (e.CellBounds.Height - size) / 2, size, size);
+                    e.Graphics.FillPath(brush, sp);
+                e.Graphics.SmoothingMode = oldMode;
                 e.Handled = true;
             };
             grid.KeyDown += delegate(object sender, KeyEventArgs e)
@@ -432,16 +439,62 @@ namespace PcActivityMonitor
             return "\"" + value.Replace("\"", "\"\"") + "\"";
         }
 
+        [System.Runtime.InteropServices.DllImport("uxtheme.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+        private static extern int SetWindowTheme(IntPtr hwnd, string appName, string idList);
+
+        // Undocumented uxtheme ordinals (Win10 1809+): without them DarkMode_Explorer is ignored for scrollbars
+        [System.Runtime.InteropServices.DllImport("uxtheme.dll", EntryPoint = "#135")]
+        private static extern int SetPreferredAppMode(int mode);
+        [System.Runtime.InteropServices.DllImport("uxtheme.dll", EntryPoint = "#133")]
+        private static extern bool AllowDarkModeForWindow(IntPtr hwnd, bool allow);
+        [System.Runtime.InteropServices.DllImport("user32.dll")]
+        private static extern IntPtr SendMessage(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam);
+        private static bool darkModeAllowed;
+
+        private static void ThemeScrollWindow(IntPtr hwnd, bool dark)
+        {
+            try { AllowDarkModeForWindow(hwnd, dark); } catch (EntryPointNotFoundException) { }
+            SetWindowTheme(hwnd, dark ? "DarkMode_Explorer" : "Explorer", null);
+            SendMessage(hwnd, 0x031A, IntPtr.Zero, IntPtr.Zero); // WM_THEMECHANGED
+        }
+
+        private void ApplyGridScrollTheme()
+        {
+            if (!grid.IsHandleCreated) return;
+            try
+            {
+                bool dark = Theme.IsDark;
+                if (!darkModeAllowed)
+                {
+                    darkModeAllowed = true;
+                    try { SetPreferredAppMode(1); } catch (EntryPointNotFoundException) { } // AllowDark
+                }
+                ThemeScrollWindow(grid.Handle, dark);
+                // DataGridView hosts its scrollbars as child ScrollBar controls
+                foreach (Control child in grid.Controls)
+                {
+                    if (child is ScrollBar && child.IsHandleCreated)
+                    {
+                        ThemeScrollWindow(child.Handle, dark);
+                        child.Invalidate();
+                    }
+                }
+                grid.Invalidate();
+            }
+            catch (DllNotFoundException) { }
+            catch (EntryPointNotFoundException) { }
+        }
+
         private void ThemeChanged(object sender, EventArgs e)
         {
+            ApplyGridScrollTheme();
             BackColor = Theme.Canvas;
             empty.BackColor = grid.BackgroundColor = Theme.CardSurface;
             heading.Font = Theme.FontDisplay;
             heading.ForeColor = Theme.TextPrimary;
             summary.Font = empty.Font = Theme.FontSmall;
             datePicker.Font = Theme.FontBody;
-            datePicker.CalendarMonthBackground = Theme.CardSurface;
-            datePicker.CalendarForeColor = Theme.TextPrimary;
+            datePicker.Invalidate();
             summary.ForeColor = empty.ForeColor = Theme.TextSecondary;
             grid.GridColor = Theme.Hairline;
             grid.DefaultCellStyle.BackColor = Theme.CardSurface;
@@ -475,7 +528,7 @@ namespace PcActivityMonitor
             int gap = Theme.S(6);
             int exportWidth = Math.Min(w, exportCsv.PreferredWidth(90));
             int tabWidth = Math.Min(w, tabs.PreferredWidth());
-            int dateWidth = Theme.S(120);
+            int dateWidth = Theme.S(150);
             int rowH = Theme.S(30);
             bool separateRow = w < dateWidth + tabWidth + exportWidth + Theme.S(134);
             exportCsv.SetBounds(leftX + w - exportWidth, pad, exportWidth, rowH);
@@ -506,8 +559,190 @@ namespace PcActivityMonitor
                 chartHeight = Math.Max(Theme.S(60), availBelow - Theme.S(96));
             }
             hours.SetBounds(leftX, Math.Max(gridTop, Height - pad - chartHeight), w, Math.Max(1, chartHeight));
-            grid.SetBounds(leftX, gridTop, w, Math.Max(1, hours.Top - Theme.S(8) - gridTop));
+            // Kora creative v9: snap grid height to whole rows so no half row peeks under the chart
+            int gridH = Math.Max(1, hours.Top - Theme.S(8) - gridTop);
+            int gridRowH = Math.Max(1, grid.RowTemplate.Height);
+            int bodyH = gridH - grid.ColumnHeadersHeight - Theme.S(2);
+            if (bodyH > gridRowH) gridH = grid.ColumnHeadersHeight + (bodyH / gridRowH) * gridRowH + Theme.S(2);
+            grid.SetBounds(leftX, gridTop, w, gridH);
             empty.SetBounds(leftX, gridTop + grid.ColumnHeadersHeight, w, Math.Max(1, grid.Height - grid.ColumnHeadersHeight));
+        }
+
+        // Kora creative v9: chamfered date stepper replaces the white system DateTimePicker
+        private sealed class KoraDateStepper : Control
+        {
+            private DateTime _value = DateTime.Today;
+            private DateTime _min = new DateTime(1753, 1, 1);
+            private DateTime _max = new DateTime(9998, 12, 31);
+            private int _hover = -1;
+            private ToolStripDropDown _drop;
+            public event EventHandler ValueChanged;
+
+            public KoraDateStepper()
+            {
+                SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint |
+                    ControlStyles.UserPaint | ControlStyles.ResizeRedraw | ControlStyles.Selectable, true);
+                TabStop = true;
+                Cursor = Cursors.Hand;
+                AccessibleRole = AccessibleRole.SpinButton;
+                AccessibleDescription = _value.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+            }
+
+            public int PreferredHeight { get { return Theme.S(28); } }
+            public DateTime MinDate { get { return _min; } set { _min = value.Date; if (_max < _min) _max = _min; Value = _value; } }
+            public DateTime MaxDate { get { return _max; } set { _max = value.Date; if (_min > _max) _min = _max; Value = _value; } }
+
+            public DateTime Value
+            {
+                get { return _value; }
+                set
+                {
+                    DateTime v = value.Date;
+                    if (v < _min) v = _min;
+                    if (v > _max) v = _max;
+                    if (v == _value) return;
+                    _value = v;
+                    AccessibleDescription = v.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+                    Invalidate();
+                    EventHandler h = ValueChanged;
+                    if (h != null) h(this, EventArgs.Empty);
+                }
+            }
+
+            private RectangleF ArrowRect(bool next)
+            {
+                float aw = Theme.Sf(22f);
+                return next ? new RectangleF(Width - aw, 0f, aw, Height) : new RectangleF(0f, 0f, aw, Height);
+            }
+
+            private int HitPart(Point p)
+            {
+                if (ArrowRect(false).Contains(p)) return 0;
+                if (ArrowRect(true).Contains(p)) return 2;
+                return 1;
+            }
+
+            protected override void OnPaint(PaintEventArgs e)
+            {
+                if (Width < 4 || Height < 4) return;
+                Graphics g = e.Graphics;
+                using (var bg = new SolidBrush(Parent != null ? Parent.BackColor : Theme.Canvas)) g.FillRectangle(bg, ClientRectangle);
+                g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+                var rect = new RectangleF(0f, 0f, Width - 1f, Height - 1f);
+                using (System.Drawing.Drawing2D.GraphicsPath path = KoraChrome.Chamfer(rect, Theme.Sf(5f)))
+                using (var fill = new SolidBrush(_hover == 1 ? Theme.RaisedHover : Theme.Well))
+                using (var pen = new Pen(Focused ? Theme.Accent : Theme.Hairline, 1f))
+                {
+                    g.FillPath(fill, path);
+                    g.DrawPath(pen, path);
+                }
+                RectangleF pr = ArrowRect(false), nr = ArrowRect(true);
+                using (var sep = new Pen(Theme.WithAlpha(Theme.TextMuted, 70), 1f))
+                {
+                    g.DrawLine(sep, pr.Right, Theme.Sf(6f), pr.Right, Height - Theme.Sf(6f));
+                    g.DrawLine(sep, nr.Left, Theme.Sf(6f), nr.Left, Height - Theme.Sf(6f));
+                }
+                DrawChevron(g, pr, false, _value > _min, _hover == 0);
+                DrawChevron(g, nr, true, _value < _max, _hover == 2);
+                var textRect = Rectangle.Round(new RectangleF(pr.Right, 0f, Math.Max(1f, nr.Left - pr.Right), Height));
+                TextRenderer.DrawText(g, _value.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture), Theme.FontMonoSmall, textRect, Theme.TextPrimary,
+                    TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix);
+                if (_value == DateTime.Today)
+                {
+                    float tw = Theme.Sf(18f);
+                    using (var lb = new SolidBrush(Theme.IsDark ? Theme.Lime : Theme.LimeInk))
+                        g.FillRectangle(lb, textRect.X + (textRect.Width - tw) * 0.5f, Height - Theme.Sf(5f), tw, Theme.Sf(2f));
+                }
+            }
+
+            private static void DrawChevron(Graphics g, RectangleF r, bool next, bool enabled, bool hot)
+            {
+                Color ink = !enabled ? Theme.WithAlpha(Theme.TextMuted, 165) : (hot ? Theme.Accent : Theme.TextSecondary);
+                float cx = r.X + r.Width * 0.5f, cy = r.Y + r.Height * 0.5f, k = Theme.Sf(3.5f);
+                float d = next ? 1f : -1f;
+                using (var pen = new Pen(ink, Theme.Sf(1.5f)))
+                {
+                    g.DrawLines(pen, new PointF[] { new PointF(cx - d * k * 0.5f, cy - k), new PointF(cx + d * k * 0.5f, cy), new PointF(cx - d * k * 0.5f, cy + k) });
+                }
+            }
+
+            protected override void OnMouseMove(MouseEventArgs e)
+            {
+                int h = HitPart(e.Location);
+                if (h != _hover) { _hover = h; Invalidate(); }
+                base.OnMouseMove(e);
+            }
+
+            protected override void OnMouseLeave(EventArgs e)
+            {
+                _hover = -1;
+                Invalidate();
+                base.OnMouseLeave(e);
+            }
+
+            protected override void OnMouseDown(MouseEventArgs e)
+            {
+                base.OnMouseDown(e);
+                if (e.Button != MouseButtons.Left) return;
+                Focus();
+                int part = HitPart(e.Location);
+                if (part == 0) Value = _value.AddDays(-1);
+                else if (part == 2) Value = _value.AddDays(1);
+                else OpenCalendar();
+            }
+
+            protected override bool IsInputKey(Keys keyData)
+            {
+                Keys k = keyData & Keys.KeyCode;
+                return k == Keys.Left || k == Keys.Right || k == Keys.Up || k == Keys.Down || base.IsInputKey(keyData);
+            }
+
+            protected override void OnKeyDown(KeyEventArgs e)
+            {
+                base.OnKeyDown(e);
+                switch (e.KeyCode)
+                {
+                    case Keys.Left: case Keys.Down: Value = _value.AddDays(-1); e.Handled = true; break;
+                    case Keys.Right: case Keys.Up: Value = _value.AddDays(1); e.Handled = true; break;
+                    case Keys.End: Value = _max; e.Handled = true; break;
+                    case Keys.Enter: case Keys.Space: case Keys.F4: OpenCalendar(); e.Handled = true; break;
+                }
+            }
+
+            protected override void OnGotFocus(EventArgs e) { Invalidate(); base.OnGotFocus(e); }
+            protected override void OnLostFocus(EventArgs e) { Invalidate(); base.OnLostFocus(e); }
+
+            private void OpenCalendar()
+            {
+                if (_drop != null)
+                {
+                    bool wasOpen = _drop.Visible;
+                    _drop.Dispose();
+                    _drop = null;
+                    if (wasOpen) return;
+                }
+                var cal = new MonthCalendar { MaxSelectionCount = 1, ShowToday = false };
+                cal.MinDate = _min;
+                cal.MaxDate = _max;
+                cal.SetDate(_value);
+                cal.BackColor = Theme.CardSurface;
+                cal.ForeColor = Theme.TextPrimary;
+                cal.TitleBackColor = Theme.Well;
+                cal.TitleForeColor = Theme.TextPrimary;
+                cal.TrailingForeColor = Theme.TextMuted;
+                var host = new ToolStripControlHost(cal) { Margin = Padding.Empty, Padding = Padding.Empty, AutoSize = false, Size = cal.Size };
+                var drop = new ToolStripDropDown { Padding = Padding.Empty };
+                drop.Items.Add(host);
+                cal.DateSelected += delegate(object sender, DateRangeEventArgs ev) { Value = ev.Start; drop.Close(); };
+                _drop = drop;
+                drop.Show(this, new Point(0, Height));
+            }
+
+            protected override void Dispose(bool disposing)
+            {
+                if (disposing && _drop != null) { _drop.Dispose(); _drop = null; }
+                base.Dispose(disposing);
+            }
         }
 
         protected override void Dispose(bool disposing)

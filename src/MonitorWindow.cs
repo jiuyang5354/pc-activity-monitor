@@ -44,9 +44,9 @@ namespace PcActivityMonitor
             get
             {
                 if (IsSidebarCompact()) return Theme.S(60);
-                if (ClientSize.Width >= Theme.S(1680)) return Theme.S(236);
-                if (ClientSize.Width > 0 && ClientSize.Width < Theme.S(1060)) return Theme.S(204);
-                return Theme.S(224);
+                if (ClientSize.Width >= Theme.S(1680)) return Theme.S(256);
+                if (ClientSize.Width > 0 && ClientSize.Width < Theme.S(1060)) return Theme.S(216);
+                return Theme.S(244);
             }
         }
         private static int TopBarHeight { get { return Theme.S(50); } }
@@ -353,6 +353,27 @@ namespace PcActivityMonitor
                 bool wantDark = string.Equals(themeTabs.SelectedValue, "DARK", StringComparison.Ordinal);
                 if (wantDark != Theme.IsDark)
                 {
+                    // Circular reveal: freeze old theme in an overlay, switch underneath, then open a growing hole
+                    ThemeRevealOverlay reveal = null;
+                    try
+                    {
+                        if (Visible && WindowState != FormWindowState.Minimized && ClientSize.Width > 0 && ClientSize.Height > 0)
+                        {
+                            Point scrOrigin = PointToScreen(Point.Empty);
+                            Rectangle scr = new Rectangle(scrOrigin, ClientSize);
+                            Bitmap snap = ThemeRevealOverlay.CaptureClient(this);
+                            Point o = PointToClient(themeTabs.PointToScreen(new Point(themeTabs.Width / 2, themeTabs.Height / 2)));
+                            reveal = new ThemeRevealOverlay(snap, scr, o);
+                            reveal.Show(this);
+                            reveal.Update();
+                        }
+                    }
+                    catch (Exception)
+                    {
+                        if (reveal != null) reveal.Dispose();
+                        reveal = null;
+                    }
+
                     Theme.ApplyMode(wantDark);
                     BackColor = Theme.Canvas;
                     ForeColor = Theme.TextPrimary;
@@ -360,6 +381,8 @@ namespace PcActivityMonitor
                     LayoutShell();
                     NativeChrome.Apply(this, Theme.IsDark);
                     Invalidate(true);
+                    Update();
+                    if (reveal != null) reveal.Begin();
                 }
             };
             hudButton.Click += delegate
@@ -2573,6 +2596,19 @@ namespace PcActivityMonitor
             {
                 g.DrawLine(sep, left, topH - 1, ClientSize.Width, topH - 1);
             }
+            // Kora creative v7: telemetry ruler ticks along the top bar edge
+            using (var tickMinor = new Pen(Theme.WithAlpha(Theme.TextMuted, Theme.IsDark ? 90 : 70), 1f))
+            using (var tickMajor = new Pen(Theme.WithAlpha(Theme.TextMuted, Theme.IsDark ? 160 : 140), 1f))
+            {
+                float tStep = Theme.Sf(8f);
+                int ti = 0;
+                for (float tx = left + Theme.Sf(16f); tx < ClientSize.Width - Theme.Sf(8f); tx += tStep, ti++)
+                {
+                    bool maj = ti % 5 == 0;
+                    float fx = (float)Math.Round(tx) + 0.5f;
+                    g.DrawLine(maj ? tickMajor : tickMinor, fx, topH - 1, fx, topH - 1 - (maj ? Theme.Sf(4f) : Theme.Sf(2f)));
+                }
+            }
 
             if (subBarRows > 0)
             {
@@ -2656,6 +2692,13 @@ namespace PcActivityMonitor
                 new Rectangle(x, 0, titleBudget, topH),
                 Theme.TextPrimary,
                 TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix);
+            // Kora creative v7: lime underline marks the current page on the ruler
+            int ulStart = x - iconBoxW - iconGap;
+            int ulW = iconBoxW + iconGap + Math.Min(titleW, titleBudget);
+            using (var ul = new SolidBrush(Theme.IsDark ? Theme.Lime : Theme.LimeInk))
+            {
+                g.FillRectangle(ul, ulStart, topH - Theme.S(10), ulW, Theme.S(2));
+            }
         }
 
         private void LayoutShell()
@@ -2678,8 +2721,8 @@ namespace PcActivityMonitor
 
             int padRight = Theme.S(16);
             int padLeft = Theme.S(16);
-            int btnGap = Theme.S(6);
-            int ctxGap = Theme.S(10);
+            int btnGap = Theme.S(8);
+            int ctxGap = Theme.S(12);
             int desiredLeftW = Theme.S(160);
             int minLeftW = Theme.S(108);
 
@@ -4830,6 +4873,8 @@ namespace PcActivityMonitor
                 Graphics g = e.Graphics;
                 g.SmoothingMode = SmoothingMode.AntiAlias;
 
+                // Kora creative v9: chamfer corners show the parent canvas, not the card color
+                using (var cornerBg = new SolidBrush(Parent != null ? Parent.BackColor : Theme.Canvas)) g.FillRectangle(cornerBg, ClientRectangle);
                 LatticeChrome.DrawLatticeCard(g, ClientRectangle, Theme.CardSurface, Theme.Hairline,
                     _spotlight, Theme.Accent, false, true, 4f);
 
@@ -4846,6 +4891,12 @@ namespace PcActivityMonitor
                         TextFormatFlags.NoPadding | TextFormatFlags.SingleLine).Width + Theme.S(12);
 
                 var capRect = new Rectangle(padX, 0, Math.Max(Theme.S(40), Width - padX * 2 - hintW), CaptionHeight - 1);
+                // Kora creative v9: caption reads as a chamfered section tab when it fits
+                int capTw = string.IsNullOrEmpty(_caption) ? 0 : TextRenderer.MeasureText(g, _caption, Theme.FontCardTitle, Size.Empty,
+                    TextFormatFlags.NoPadding | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix).Width;
+                if (capTw > 0 && capTw + Theme.S(29) <= capRect.Width)
+                    KoraChrome.DrawSectionTab(g, padX, (CaptionHeight - 1 - Theme.S(20)) / 2, _caption);
+                else
                 TextRenderer.DrawText(g, _caption, Theme.FontSmall, capRect, Theme.TextSecondary,
                     TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding);
 

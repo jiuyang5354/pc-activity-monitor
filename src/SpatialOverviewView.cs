@@ -140,6 +140,8 @@ namespace PcActivityMonitor
         private string _selectedDeviceKey;
         private int _hoveredKpi = -1;
         private int _hoveredSlot = -1;
+        private readonly ToolTip _slotTip = new ToolTip();
+        private string _slotTipText = "";
         private int _focusedSlot = -1;
         private int _pressedSlot = -1;
         private int _pressAnimSlot = -1;
@@ -1529,6 +1531,15 @@ namespace PcActivityMonitor
 
                 _hoveredKpi = nextKpi;
                 _hoveredSlot = nextSlot;
+                {
+                    string tipText = "";
+                    if (_hoveredSlot >= 0 && _hoveredSlot < _slots.Count && _slots[_hoveredSlot].Port != null)
+                    {
+                        var tp = _slots[_hoveredSlot].Port;
+                        tipText = string.IsNullOrEmpty(tp.Device) ? "" : tp.Device;
+                    }
+                    if (tipText != _slotTipText) { _slotTipText = tipText; _slotTip.SetToolTip(this, tipText); }
+                }
                 _hoveredProcRow = nextProc;
                 _hoveredEvRow = nextEv;
                 _hoveredProcMore = nextProcMore;
@@ -2078,12 +2089,8 @@ namespace PcActivityMonitor
             LatticeChrome.DrawLatticeCard(g, box, Theme.Card, Theme.Hairline, null, Theme.Accent, false, true, 4f);
             var inner = Rectangle.Inflate(box, -1, -1);
             float midX = box.X + box.Width * .5f, midY = box.Y + box.Height * .54f;
-            using (var axisPen = new Pen(Theme.WithAlpha(Theme.Hairline, Theme.IsDark ? 155 : 130), 1f))
-            {
-                g.DrawLine(axisPen, inner.Left, midY, inner.Right - 1, midY);
-                g.DrawLine(axisPen, midX, inner.Top, midX, inner.Bottom - 1);
-            }
-            Bitmap tile = GetDotGridTile(Math.Max(12, Theme.S(22)), Theme.Sf(1.5f), Theme.DotGrid);
+            // axis cross removed (declutter topology)
+            Bitmap tile = GetDotGridTile(Math.Max(12, Theme.S(26)), Theme.Sf(1.2f), Theme.LerpColor(Theme.DotGrid, Theme.Card, 0.45f));
             using (var dots = new TextureBrush(tile, WrapMode.Tile))
             {
                 dots.TranslateTransform(box.X + Theme.S(16), box.Y + Theme.S(16));
@@ -2124,6 +2131,16 @@ namespace PcActivityMonitor
             {
                 return _alertPolicy.EvaluateSeverity(MonitorMetricId.MemUsage, _memPercent);
             }
+            return MetricSeverity.Normal;
+        }
+
+        // Severity of the headline value itself (usage), so orange marks only the triggering reading
+        private MetricSeverity KpiValueSeverity(int i)
+        {
+            if (_alertPolicy == null || !_alertPolicy.ColorHighlightEnabled) return MetricSeverity.Normal;
+            if (i == 0) return _alertPolicy.EvaluateSeverity(MonitorMetricId.CpuUsage, _cpuPercent);
+            if (i == 1) return _alertPolicy.EvaluateSeverity(MonitorMetricId.GpuUsage, _gpuPercent);
+            if (i == 2) return _alertPolicy.EvaluateSeverity(MonitorMetricId.MemUsage, _memPercent);
             return MetricSeverity.Normal;
         }
 
@@ -2182,14 +2199,13 @@ namespace PcActivityMonitor
                 Font kpiFont = Theme.PickFittedMonoHeadlineFont(g, rollText, valRect.Width, true);
                 MetricSeverity cellSev = KpiSeverity(i);
                 // Kora v2.4 3-level state rule: Critical fills entire cell in Signal Orange with OnSignal inverted ink
-                Color valInk = cellSev == MetricSeverity.Critical ? Theme.OnSignal
-                    : (cellSev == MetricSeverity.Warning ? Theme.Signal : Theme.TextPrimary);
+                Color valInk = KpiValueSeverity(i) != MetricSeverity.Normal ? Theme.Signal : KpiInk;
                 _kpiRollers[i].Draw(g, valRect, kpiFont, valInk, ContentAlignment.MiddleLeft);
 
                 if (showSpark)
                 {
                     var sparkRect = new RectangleF(cell.Right - padX - sparkW, cell.Y + Theme.S(33), sparkW, Math.Max(Theme.S(22), cell.Height - Theme.S(43)));
-                    Color sparkInk = cellSev == MetricSeverity.Critical ? Theme.OnSignal : KpiAccent(i);
+                    Color sparkInk = KpiValueSeverity(i) != MetricSeverity.Normal ? KpiAccent(i) : Theme.Lime;
                     if (i == 0)
                     {
                         LatticeChrome.DrawMicroSpikeSparkline(g, sparkRect, _cpuHistArr, 100.0, sparkInk, pulsePhase);
@@ -2209,7 +2225,7 @@ namespace PcActivityMonitor
                     else if (i == 2)
                     {
                         // Kora v2.4 signature 40-dot Memory Matrix (10 cols x 4 rows, each dot = 2.5% RAM)
-                        DrawMemoryDotMatrix40(g, sparkRect, _memPercent ?? 0.0, cellSev);
+                        DrawMemoryDotMatrix40(g, sparkRect, _memPercent ?? 0.0, KpiValueSeverity(2));
                     }
                     else
                     {
@@ -2222,11 +2238,22 @@ namespace PcActivityMonitor
         private void PaintKpiLabels(Graphics g, Rectangle box)
         {
             // Outer Dashboard 10 joined hairline lattice container
-            LatticeChrome.DrawLatticeCard(g, box, Theme.CardSurface, Theme.Hairline,
-                null, Theme.Accent, _hoveredKpi >= 0, true, 4f);
+            // Kora creative v4: obsidian instrument band with chamfered corners
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            using (GraphicsPath band = KoraChamfer(new RectangleF(box.X + 0.5f, box.Y + 0.5f, box.Width - 1f, box.Height - 1f), Theme.Sf(10f)))
+            using (var bb = new SolidBrush(KpiBand))
+            using (var be = new Pen(Theme.IsDark ? Color.FromArgb(62, 61, 56) : KpiBand, 1f))
+            {
+                g.FillPath(bb, band);
+                g.DrawPath(be, band);
+            }
+            using (var core = new SolidBrush(Theme.Lime))
+            {
+                g.FillRectangle(core, box.X + Theme.S(12), box.Bottom - Theme.S(4), Theme.S(28), Theme.S(2));
+            }
 
             // Inner 1px cell dividers
-            using (var divPen = new Pen(Theme.Hairline, 1f))
+            using (var divPen = new Pen(KpiDivider, 1f))
             {
                 if (_kpiTwoByTwo)
                 {
@@ -2291,11 +2318,11 @@ namespace PcActivityMonitor
                 bool hovered = _hoveredKpi == i;
                 MetricSeverity sev = KpiSeverity(i);
 
-                bool isCrit = sev == MetricSeverity.Critical;
+                bool isCrit = false && sev == MetricSeverity.Critical;
                 if (isCrit)
                 {
                     // Kora v2.4: Critical state fills entire KPI cell in solid Signal Orange
-                    using (var cb = new SolidBrush(Theme.Signal))
+                    using (var cb = new SolidBrush(Theme.WithAlpha(Theme.Signal, 62)))
                     using (GraphicsPath cp = Theme.CreateRoundedRect(new RectangleF(cell.X + 2f, cell.Y + 2f, Math.Max(2f, cell.Width - 4f), Math.Max(2f, cell.Height - 4f)), Theme.Sf(12f)))
                     {
                         g.FillPath(cb, cp);
@@ -2303,23 +2330,23 @@ namespace PcActivityMonitor
                 }
                 else if (hovered)
                 {
-                    using (var hb = new SolidBrush(Theme.WithAlpha(Theme.RowHover, Theme.IsDark ? 185 : 155)))
+                    using (var hb = new SolidBrush(Color.FromArgb(18, 255, 255, 255)))
                     {
                         g.FillRectangle(hb, cell.X + 1, cell.Y + 1, Math.Max(1, cell.Width - 2), Math.Max(1, cell.Height - 2));
                     }
                 }
-                else if (sev == MetricSeverity.Warning)
+                else if (false && sev == MetricSeverity.Warning)
                 {
-                    using (var ab = new SolidBrush(Theme.WithAlpha(Theme.Signal, Theme.IsDark ? 22 : 16)))
+                    using (var ab = new SolidBrush(Theme.WithAlpha(Theme.Signal, 34)))
                     {
                         g.FillRectangle(ab, cell.X + 1, cell.Y + 1, Math.Max(1, cell.Width - 2), Math.Max(1, cell.Height - 2));
                     }
                 }
-                if ((hovered || sev == MetricSeverity.Warning) && !isCrit)
+                if (hovered || sev != MetricSeverity.Normal)
                 {
-                    using (var topPen = new Pen(accents[i], Theme.Sf(1.8f)))
+                    using (var topPen = new Pen(accents[i], Theme.Sf(2.4f)))
                     {
-                        g.DrawLine(topPen, cell.X + Theme.S(10), cell.Y + 1, cell.Right - Theme.S(10), cell.Y + 1);
+                        g.DrawLine(topPen, cell.X + Theme.S(10), cell.Y + 1, (sev != MetricSeverity.Normal && !hovered) ? cell.X + Theme.S(34) : cell.Right - Theme.S(10), cell.Y + 1);
                     }
                 }
 
@@ -2327,24 +2354,156 @@ namespace PcActivityMonitor
                 int topY = cell.Y + Theme.S(9);
                 float iconS = Theme.Sf(12.5f);
                 Icons.Draw(g, icons[i], new RectangleF(cell.X + padX, topY + Theme.Sf(1.5f), iconS, iconS),
-                    isCrit ? Theme.OnSignal : ((hovered || sev != MetricSeverity.Normal) ? accents[i] : Theme.TextMuted), Theme.Sf(1.35f));
+                    ((hovered || sev != MetricSeverity.Normal) ? accents[i] : KpiSec), Theme.Sf(1.35f));
 
                 int tagMaxW = Math.Max(Theme.S(36), cell.Width / 2 - padX);
                 TextRenderer.DrawText(g, titles[i], Theme.FontSmall,
                     new Rectangle(cell.X + padX + Theme.S(17), topY, Math.Max(Theme.S(40), cell.Width - padX * 2 - Theme.S(17) - tagMaxW), Theme.S(16)),
-                    isCrit ? Theme.OnSignal : Theme.TextSecondary,
+                    KpiSec,
                     TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix | TextFormatFlags.PreserveGraphicsClipping);
 
-                Color tagColor = isCrit ? Theme.WithAlpha(Theme.OnSignal, 225)
-                    : (sev == MetricSeverity.Warning ? Theme.Signal
+                Color tagColor = (i == 2 && KpiValueSeverity(2) != MetricSeverity.Normal) ? Theme.Signal
                     : ((i == 0 && cpuTag.StartsWith("↑")) ? Theme.Signal
-                    : ((i == 0 && cpuTag.StartsWith("↓")) ? Theme.LimeInk : Theme.TextMuted)));
-                TextRenderer.DrawText(g, tags[i], Theme.FontMonoMicro,
-                    new Rectangle(cell.Right - padX - tagMaxW, topY, tagMaxW, Theme.S(16)),
-                    tagColor,
-                    TextFormatFlags.Right | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix | TextFormatFlags.PreserveGraphicsClipping);
+                    : ((i == 0 && cpuTag.StartsWith("↓")) ? Theme.Lime : KpiMuted));
+                MetricSeverity tempSev = MetricSeverity.Normal;
+                if (_alertPolicy != null && _alertPolicy.ColorHighlightEnabled)
+                {
+                    if (i == 0) tempSev = _alertPolicy.EvaluateSeverity(MonitorMetricId.CpuTemp, _cpuTempC);
+                    else if (i == 1) tempSev = _alertPolicy.EvaluateSeverity(MonitorMetricId.GpuTemp, _gpuTempC);
+                }
+                TextFormatFlags tagFlags = TextFormatFlags.Right | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix | TextFormatFlags.PreserveGraphicsClipping;
+                var tagRect = new Rectangle(cell.Right - padX - tagMaxW, topY, tagMaxW, Theme.S(16));
+                int sepIdx = tags[i].IndexOf(" · ", StringComparison.Ordinal);
+                if ((i == 0 || i == 1) && sepIdx > 0 && tempSev != MetricSeverity.Normal)
+                {
+                    // Orange marks only the triggering temperature reading
+                    string tempPart = i == 0 ? tags[i].Substring(sepIdx + 3) : tags[i].Substring(0, sepIdx);
+                    string restPart = i == 0 ? tags[i].Substring(0, sepIdx) + " ·" : "· " + tags[i].Substring(sepIdx + 3);
+                    string rightPart = i == 0 ? tempPart : restPart;
+                    string leftPart = i == 0 ? restPart : tempPart;
+                    Color rightInk = i == 0 ? Theme.Signal : KpiMuted;
+                    Color leftInk = i == 0 ? KpiMuted : Theme.Signal;
+                    TextFormatFlags mf = TextFormatFlags.NoPadding | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix;
+                    int rw = TextRenderer.MeasureText(g, rightPart, Theme.FontMonoMicro, Size.Empty, mf).Width;
+                    TextRenderer.DrawText(g, rightPart, Theme.FontMonoMicro, tagRect, rightInk, tagFlags);
+                    var leftRect = new Rectangle(tagRect.X, tagRect.Y, Math.Max(1, tagRect.Width - rw - Theme.S(4)), tagRect.Height);
+                    TextRenderer.DrawText(g, leftPart, Theme.FontMonoMicro, leftRect, leftInk, tagFlags);
+                }
+                else
+                {
+                    TextRenderer.DrawText(g, tags[i], Theme.FontMonoMicro, tagRect, tagColor, tagFlags);
+                }
 
             }
+        }
+
+        private static Color KpiBand { get { return Theme.IsDark ? Color.FromArgb(10, 10, 9) : Color.FromArgb(20, 20, 19); } }
+        private static Color KpiInk { get { return Color.FromArgb(244, 243, 238); } }
+        private static Color KpiSec { get { return Color.FromArgb(170, 167, 158); } }
+        private static Color KpiMuted { get { return Color.FromArgb(130, 127, 119); } }
+        private static Color KpiDivider { get { return Color.FromArgb(48, 47, 43); } }
+
+        private static GraphicsPath KoraChamfer(RectangleF r, float c)
+        {
+            c = Math.Max(1f, Math.Min(c, Math.Min(r.Width, r.Height) * 0.3f));
+            var p = new GraphicsPath();
+            p.AddPolygon(new[]
+            {
+                new PointF(r.Left + c, r.Top), new PointF(r.Right - c, r.Top), new PointF(r.Right, r.Top + c),
+                new PointF(r.Right, r.Bottom - c), new PointF(r.Right - c, r.Bottom), new PointF(r.Left + c, r.Bottom),
+                new PointF(r.Left, r.Bottom - c), new PointF(r.Left, r.Top + c)
+            });
+            return p;
+        }
+
+        // Kora creative v5: obsidian chamfered section tab with lime Signal Core diamond (VIS motif)
+        private static int DrawKoraTab(Graphics g, int x, int y, string text)
+        {
+            Font f = Theme.FontCardTitle;
+            TextFormatFlags mf = TextFormatFlags.NoPadding | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix;
+            int tw = TextRenderer.MeasureText(g, text, f, Size.Empty, mf).Width;
+            int h = Theme.S(20), padL = Theme.S(19), padR = Theme.S(10);
+            var r = new RectangleF(x, y, tw + padL + padR, h);
+            SmoothingMode oldSm = g.SmoothingMode;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            using (GraphicsPath p = KoraChamfer(r, Theme.Sf(5f)))
+            using (var b = new SolidBrush(KpiBand))
+            {
+                g.FillPath(b, p);
+            }
+            float d = Theme.Sf(3.2f), dcx = x + Theme.Sf(9.5f), dcy = y + h * 0.5f;
+            using (var lb = new SolidBrush(Theme.Lime))
+            {
+                g.FillPolygon(lb, new[] { new PointF(dcx, dcy - d), new PointF(dcx + d, dcy), new PointF(dcx, dcy + d), new PointF(dcx - d, dcy) });
+            }
+            g.SmoothingMode = oldSm;
+            TextRenderer.DrawText(g, text, f, new Rectangle(x + padL, y, tw + 2, h), KpiInk, KpiBand,
+                TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix | TextFormatFlags.PreserveGraphicsClipping);
+            return (int)r.Width;
+        }
+
+        // Kora creative v5: 270-degree open counter wheel built from discrete cells
+        private static void DrawCounterWheel(Graphics g, int colX, int colW, int top, int diam, int cells,
+            float frac, bool alert, string valText, string title, string detail, bool face)
+        {
+            float stroke = Theme.Sf(diam < Theme.S(64) ? 4.5f : 7f);
+            float r = diam * 0.5f - stroke * 0.5f - Theme.Sf(1.5f);
+            float cx = colX + colW * 0.5f, cy = top + diam * 0.5f;
+            var rect = new RectangleF(cx - r, cy - r, r * 2f, r * 2f);
+            float gapDeg = cells > 24 ? 2.2f : 3.2f;
+            float segDeg = (270f - gapDeg * (cells - 1)) / cells;
+            float fr = Math.Max(0f, Math.Min(1f, frac));
+            float litF = fr * cells;
+            int full = Math.Min(cells, (int)Math.Floor(litF));
+            float part = litF - full;
+            SmoothingMode oldSm = g.SmoothingMode;
+            var oldHint = g.TextRenderingHint;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            if (face)
+            {
+                using (var tp = new Pen(Theme.WithAlpha(Theme.TextMuted, Theme.IsDark ? 112 : 50), stroke))
+                {
+                    for (int i = 0; i < cells; i++) g.DrawArc(tp, rect, 135f + i * (segDeg + gapDeg), segDeg);
+                }
+                g.SmoothingMode = oldSm;
+                return;
+            }
+            Color ink = alert ? Theme.Signal : Theme.TextPrimary;
+            using (var lp = new Pen(ink, stroke))
+            {
+                for (int i = 0; i < full; i++) g.DrawArc(lp, rect, 135f + i * (segDeg + gapDeg), segDeg);
+            }
+            int lead; float leadSweep;
+            if (part > 0.05f && full < cells) { lead = full; leadSweep = segDeg * part; }
+            else { lead = full - 1; leadSweep = segDeg; }
+            if (lead >= 0 && fr > 0.004f)
+            {
+                float a0 = 135f + lead * (segDeg + gapDeg);
+                using (var under = new Pen(Theme.IsDark ? Color.FromArgb(10, 10, 9) : Color.FromArgb(20, 20, 19), stroke + Theme.Sf(2.6f)))
+                using (var lime = new Pen(alert ? Theme.Signal : Theme.Lime, stroke))
+                {
+                    if (!alert) g.DrawArc(under, rect, a0, leadSweep);
+                    g.DrawArc(lime, rect, a0, leadSweep);
+                }
+            }
+            g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
+            Font[] cands = new Font[] { Theme.FontNumberLarge, Theme.FontNumberMedium, Theme.FontMonoBody, Theme.FontMonoSmall };
+            Font vf = cands[cands.Length - 1];
+            foreach (Font c in cands)
+            {
+                if (c != null && g.MeasureString(valText, c).Width <= r * 1.45f) { vf = c; break; }
+            }
+            using (var sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
+            using (var vb = new SolidBrush(ink))
+            using (var tb = new SolidBrush(Theme.TextSecondary))
+            using (var mb = new SolidBrush(Theme.TextMuted))
+            {
+                g.DrawString(valText, vf, vb, new RectangleF(cx - r, cy - r * 0.55f, r * 2f, r * 1.0f), sf);
+                g.DrawString(title, Theme.FontMicro, tb, new RectangleF(cx - r * 0.7f, cy + r * 0.52f, r * 1.4f, r * 0.5f), sf);
+                g.DrawString(detail, Theme.FontMonoMicro, mb, new RectangleF(colX, top + diam + Theme.Sf(2f), colW, Theme.Sf(16f)), sf);
+            }
+            g.TextRenderingHint = oldHint;
+            g.SmoothingMode = oldSm;
         }
 
         private static string ComputeTrendTag(double[] arr, string suffix)
@@ -2374,11 +2533,8 @@ namespace PcActivityMonitor
             float startX = rect.Right - totalW;
             float startY = rect.Top + (rect.Height - totalH) * 0.5f;
 
-            Color onColor = sev == MetricSeverity.Critical ? Theme.OnSignal
-                : (sev == MetricSeverity.Warning ? Theme.Signal : Theme.TextPrimary);
-            Color offColor = sev == MetricSeverity.Critical
-                ? Theme.WithAlpha(Theme.OnSignal, 56)
-                : (Theme.IsDark ? Color.FromArgb(46, 43, 38) : Color.FromArgb(228, 224, 214));
+            Color onColor = sev != MetricSeverity.Normal ? Theme.Signal : Theme.TextPrimary;
+            Color offColor = (Theme.IsDark ? Color.FromArgb(46, 43, 38) : Color.FromArgb(228, 224, 214));
 
             using (var onBrush = new SolidBrush(onColor))
             using (var offBrush = new SolidBrush(offColor))
@@ -2420,7 +2576,7 @@ namespace PcActivityMonitor
                 float hThis = scanHot ? (barH + Theme.Sf(2f)) : barH;
                 float yThis = y - (hThis - barH);
                 using (var br = new SolidBrush(c))
-                using (GraphicsPath gp = Theme.CreateRoundedRect(new RectangleF(x, yThis, segW, hThis), Theme.Sf(1.5f)))
+                using (GraphicsPath gp = KoraChrome.Chamfer(new RectangleF(x, yThis, segW, hThis), Theme.Sf(0.8f))) // Kora creative v9: flat signal segment
                 {
                     g.FillPath(br, gp);
                 }
@@ -2464,7 +2620,7 @@ namespace PcActivityMonitor
                 widths[i] = Theme.MeasureSplitBadgeWidth(labels[i], values[i], dotColors[i].HasValue) + (i == 3 ? Theme.S(2) : 0);
             }
 
-            int gap = Theme.S(8);
+            int gap = Theme.S(12);
             int countToDraw = 4;
             int totalW = widths[0] + widths[1] + widths[2] + widths[3] + gap * 3;
             if (totalW > areaW)
@@ -2552,7 +2708,7 @@ namespace PcActivityMonitor
             if (bounds.Width <= 0 || bounds.Height <= 0) return;
 
             // Live concentric telemetry heartbeat radar rings behind workstation
-            if (_isLive)
+            if (false && _isLive)
             {
                 float rcx = bounds.X + bounds.Width * 0.5f;
                 float rcy = bounds.Y + bounds.Height * 0.42f;
@@ -2633,104 +2789,74 @@ namespace PcActivityMonitor
 
         private void PaintScreen(Graphics g, Rectangle bounds)
         {
-            // Display stand & base below screen
+            // Kora creative v4: host backplate (obsidian chassis, port slots, signal core) replaces monitor illustration
             int screenH = (int)Math.Round(bounds.Height * 0.78);
-            var screenOuter = new Rectangle(bounds.X, bounds.Y, bounds.Width, screenH);
-            int standW = Theme.S(26);
-            int standH = bounds.Height - screenH;
-            var standRect = new Rectangle(bounds.X + (bounds.Width - standW) / 2, screenOuter.Bottom - 1, standW, Math.Max(Theme.S(10), standH - Theme.S(6)));
-            int baseW = Math.Max(Theme.S(76), (int)Math.Round(bounds.Width * 0.42));
-            var baseRect = new Rectangle(bounds.X + (bounds.Width - baseW) / 2, bounds.Bottom - Theme.S(6), baseW, Theme.S(6));
-
-            Color metal = Theme.IsDark ? Color.FromArgb(62, 60, 55) : Color.FromArgb(208, 205, 196);
-            Color metalBorder = Theme.IsDark ? Color.FromArgb(88, 85, 78) : Color.FromArgb(184, 180, 170);
-            using (var standBrush = new SolidBrush(metal))
-            using (var standPen = new Pen(metalBorder, 1f))
+            var chassis = new RectangleF(bounds.X + 0.5f, bounds.Y + 0.5f, bounds.Width - 1f, screenH - 1f);
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            Color body = Color.FromArgb(20, 20, 19);
+            using (GraphicsPath cp = KoraChamfer(chassis, Theme.Sf(14f)))
+            using (var bb = new SolidBrush(body))
+            using (var be = new Pen(Theme.IsDark ? Color.FromArgb(78, 76, 69) : body, 1.2f))
             {
-                g.FillRectangle(standBrush, standRect);
-                using (GraphicsPath bp = Theme.CreateRoundedRect(baseRect, Theme.Sf(3f)))
-                {
-                    g.FillPath(standBrush, bp);
-                    g.DrawPath(standPen, bp);
-                }
+                g.FillPath(bb, cp);
+                g.DrawPath(be, cp);
             }
-
-            // Screen bezel
-            using (GraphicsPath bezel = Theme.CreateRoundedRect(screenOuter, Theme.Sf(8f)))
-            using (var bezelBrush = new SolidBrush(Color.FromArgb(22, 21, 18)))
-            using (var bezelPen = new Pen(Theme.IsDark ? Color.FromArgb(74, 71, 65) : Color.FromArgb(54, 52, 46), 1.2f))
-            {
-                g.FillPath(bezelBrush, bezel);
-                g.DrawPath(bezelPen, bezel);
-            }
-
-            // Inner wallpaper screen (pure-flat architectural mountain silhouette, rectangular clip for Win11 26H2 GDI+ safety)
             int inset = Theme.S(5);
-            var inner = new Rectangle(screenOuter.X + inset, screenOuter.Y + inset, Math.Max(20, screenOuter.Width - inset * 2), Math.Max(20, screenOuter.Height - inset * 2));
-            GraphicsState st = g.Save();
-            try
+            var inner = new Rectangle(bounds.X + inset, bounds.Y + inset, Math.Max(20, bounds.Width - inset * 2), Math.Max(20, screenH - inset * 2));
+            int step = Math.Max(5, Theme.S(8));
+            using (var dot = new SolidBrush(Color.FromArgb(44, 43, 39)))
             {
-                g.SetClip(inner);
-                Color skyColor = Theme.IsDark ? Color.FromArgb(44, 42, 37) : Color.FromArgb(232, 229, 220);
-                using (var sky = new SolidBrush(skyColor))
-                {
-                    g.FillRectangle(sky, inner);
-                }
-
-                // Back mountain silhouette
-                var ridgeBack = new[]
-                {
-                    new PointF(inner.X, inner.Bottom),
-                    new PointF(inner.X, inner.Y + inner.Height * 0.62f),
-                    new PointF(inner.X + inner.Width * 0.24f, inner.Y + inner.Height * 0.44f),
-                    new PointF(inner.X + inner.Width * 0.52f, inner.Y + inner.Height * 0.58f),
-                    new PointF(inner.X + inner.Width * 0.78f, inner.Y + inner.Height * 0.36f),
-                    new PointF(inner.Right, inner.Y + inner.Height * 0.52f),
-                    new PointF(inner.Right, inner.Bottom)
-                };
-                using (var m1 = new SolidBrush(Theme.IsDark ? Color.FromArgb(66, 63, 56) : Color.FromArgb(164, 159, 146)))
-                {
-                    g.FillPolygon(m1, ridgeBack);
-                }
-
-                // Front mountain silhouette
-                var ridgeFront = new[]
-                {
-                    new PointF(inner.X, inner.Bottom),
-                    new PointF(inner.X, inner.Y + inner.Height * 0.76f),
-                    new PointF(inner.X + inner.Width * 0.32f, inner.Y + inner.Height * 0.60f),
-                    new PointF(inner.X + inner.Width * 0.66f, inner.Y + inner.Height * 0.74f),
-                    new PointF(inner.Right, inner.Y + inner.Height * 0.64f),
-                    new PointF(inner.Right, inner.Bottom)
-                };
-                using (var m2 = new SolidBrush(Theme.IsDark ? Color.FromArgb(90, 86, 77) : Color.FromArgb(112, 108, 98)))
-                {
-                    g.FillPolygon(m2, ridgeFront);
-                }
-
-                // Subtle live activity indicator bar at bottom of screen
-                int dockW = (int)Math.Round(inner.Width * 0.46);
-                int dockH = Theme.S(6);
-                var dockRect = new RectangleF(inner.X + (inner.Width - dockW) * 0.5f, inner.Bottom - dockH - Theme.S(4), dockW, dockH);
-                using (GraphicsPath dp = Theme.CreateRoundedRect(dockRect, Theme.Sf(3f)))
-                using (var db = new SolidBrush(Color.FromArgb(175, 255, 255, 255)))
-                {
-                    g.FillPath(db, dp);
-                }
+                for (int y = inner.Y + step; y < inner.Bottom - step / 2; y += step)
+                    for (int x = inner.X + step; x < inner.Right - step / 2; x += step)
+                        g.FillRectangle(dot, x, y, 1, 1);
             }
-            finally
+            var oldHint = g.TextRenderingHint;
+            g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
+            float hy = inner.Y + Theme.Sf(5f);
+            using (var lb = new SolidBrush(Color.FromArgb(150, 147, 138)))
             {
-                g.Restore(st);
+                g.DrawString("KORA / HOST", Theme.FontMonoMicro, lb, inner.X + Theme.Sf(9f), hy);
             }
-
-            // Power status dot on bottom bezel/base
-            Color powerColor = _isLive ? Theme.Emerald : Theme.Amber;
+            g.TextRenderingHint = oldHint;
+            float d = Theme.Sf(4.5f);
+            float dcx = inner.Right - Theme.Sf(13f), dcy = hy + Theme.Sf(7f);
+            using (var lime = new SolidBrush(_isLive ? Theme.Lime : Theme.Amber))
+            {
+                g.FillPolygon(lime, new[] { new PointF(dcx, dcy - d), new PointF(dcx + d, dcy), new PointF(dcx, dcy + d), new PointF(dcx - d, dcy) });
+            }
+            int cols = Math.Max(4, Math.Min(10, (inner.Width - Theme.S(18)) / Theme.S(22)));
+            float gap = Theme.Sf(5f);
+            float slotW = Math.Min(Theme.Sf(16f), (inner.Width - Theme.Sf(18f) - gap * (cols - 1)) / cols);
+            float slotH = Math.Max(Theme.Sf(5f), slotW * 0.55f);
+            float rowW = cols * slotW + (cols - 1) * gap;
+            float sx = inner.X + (inner.Width - rowW) * 0.5f;
+            float sy = inner.Y + inner.Height * 0.30f;
+            using (var slotPen = new Pen(Color.FromArgb(86, 84, 77), 1f))
+            using (var slotFill = new SolidBrush(Color.FromArgb(10, 10, 9)))
+            using (var litPen = new Pen(Theme.Lime, 1f))
+            {
+                for (int row = 0; row < 2; row++)
+                    for (int c = 0; c < cols; c++)
+                    {
+                        var sr = new RectangleF(sx + c * (slotW + gap), sy + row * (slotH + gap), slotW, slotH);
+                        g.FillRectangle(slotFill, sr);
+                        g.DrawRectangle(row == 0 && c == 0 ? litPen : slotPen, sr.X, sr.Y, sr.Width, sr.Height);
+                    }
+            }
+            float railY = bounds.Bottom - Theme.Sf(5f);
+            float railW = bounds.Width * 0.62f;
+            Color metal = Theme.IsDark ? Color.FromArgb(62, 60, 55) : Color.FromArgb(196, 193, 184);
+            using (var mb = new SolidBrush(metal))
+            {
+                g.FillRectangle(mb, bounds.X + bounds.Width * 0.24f, chassis.Bottom, Theme.Sf(3f), railY - chassis.Bottom);
+                g.FillRectangle(mb, bounds.Right - bounds.Width * 0.24f - Theme.Sf(3f), chassis.Bottom, Theme.Sf(3f), railY - chassis.Bottom);
+                g.FillRectangle(mb, bounds.X + (bounds.Width - railW) * 0.5f, railY, railW, Theme.Sf(3f));
+            }
             float pr = Theme.Sf(2.5f);
-            using (var pb = new SolidBrush(powerColor))
+            using (var pb = new SolidBrush(_isLive ? Theme.Lime : Theme.Amber))
             {
-                g.FillEllipse(pb, bounds.X + bounds.Width * 0.5f - pr, baseRect.Y + (baseRect.Height - pr * 2f) * 0.5f, pr * 2f, pr * 2f);
+                g.FillEllipse(pb, bounds.X + bounds.Width * 0.5f - pr, railY - pr * 2.6f, pr * 2f, pr * 2f);
             }
-
         }
 
         private void DrawDeviceCard(Graphics g, DeviceCardSlot slot, int slotIndex, bool hovered, bool focused)
@@ -2814,7 +2940,7 @@ namespace PcActivityMonitor
                 Color moreBorder = focused ? Theme.Accent : (hovered ? Theme.HairlineStrong : Theme.Hairline);
                 Color moreInk = hovered ? Theme.TextPrimary : Theme.TextMuted;
 
-                using (GraphicsPath mp = Theme.CreateRoundedRect(r, Theme.Sf(10f)))
+                using (GraphicsPath mp = KoraChrome.Chamfer(r, Theme.Sf(8f)))
                 using (var bg = new SolidBrush(moreBg))
                 using (var pen = new Pen(moreBorder, focused ? 1.5f : 1.4f))
                 {
@@ -2847,7 +2973,7 @@ namespace PcActivityMonitor
             int thumbPad = (r.Height - thumbS) / 2;
             var thumbRect = new Rectangle(r.X + thumbPad, r.Y + thumbPad, thumbS, thumbS);
             Color thumbBg = selected ? Theme.CardSurface : (isCrit ? Theme.WithAlpha(Theme.Red, Theme.IsDark ? 42 : 28) : (isWarn ? Theme.AmberFill : Theme.Well));
-            using (GraphicsPath tp = Theme.CreateRoundedRect(thumbRect, Theme.Sf(6f)))
+            using (GraphicsPath tp = KoraChrome.Chamfer(thumbRect, Theme.Sf(6f)))
             using (var tb = new SolidBrush(thumbBg))
             {
                 g.FillPath(tb, tp);
@@ -2860,7 +2986,7 @@ namespace PcActivityMonitor
                 iconInk, Theme.Sf(1.45f));
 
             int textX = thumbRect.Right + Theme.S(10);
-            int rightReserve = btHasBattery ? Theme.S(50) : (hasHint ? Theme.S(22) : Theme.S(10));
+            int rightReserve = btHasBattery ? Theme.S(40) : (hasHint ? Theme.S(20) : Theme.S(8));
             int titleW = Math.Max(Theme.S(36), r.Right - textX - rightReserve);
             int subW = Math.Max(Theme.S(36), r.Right - textX - (btHasBattery ? Theme.S(50) : Theme.S(10)));
 
@@ -3019,10 +3145,7 @@ namespace PcActivityMonitor
             LatticeChrome.DrawLatticeCard(g, bounds, Theme.CardSurface, Theme.Hairline,
                 null, Theme.Accent, false, true, 3f);
             int padX = bounds.Width < Theme.S(220) ? Theme.S(10) : Theme.S(14);
-            TextRenderer.DrawText(g, "资源分布", Theme.FontCardTitle,
-                new Rectangle(bounds.X + padX, bounds.Y + Theme.S(9), Theme.S(80), Theme.S(18)),
-                Theme.TextSecondary,
-                TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix | TextFormatFlags.PreserveGraphicsClipping);
+            DrawKoraTab(g, bounds.X + padX, bounds.Y + Theme.S(8), "资源占用");
 
             bool highLoad = (_cpuPercent.HasValue && _cpuPercent.Value >= 80.0) || (_memPercent.HasValue && _memPercent.Value >= 85.0);
             string insight = highLoad ? "负载偏高" : "运行平稳";
@@ -3046,64 +3169,26 @@ namespace PcActivityMonitor
 
         private void PaintRingGauges(Graphics g, Rectangle bounds, bool face)
         {
+            // Kora creative v5: three counter wheels; each has its own denominator, no shared-share bar
             int padX = bounds.Width < Theme.S(220) ? Theme.S(10) : Theme.S(14);
-            // Dashboard 10 (#1604) Segmented Horizontal Distribution Bar (CPU | Memory | USB proportional load strip)
-            int segTop = bounds.Y + Theme.S(31);
             int innerW = Math.Max(Theme.S(90), bounds.Width - padX * 2);
-            bool showSegBar = bounds.Height >= Theme.S(126);
-            int gaugeTop = bounds.Y + Theme.S(34);
-            if (showSegBar && !face)
-            {
-                float barH = Theme.Sf(7f);
-                float cVal = Math.Max(0.06f, _cpuRing.Value);
-                float mVal = Math.Max(0.06f, _memRing.Value);
-                float uVal = Math.Max(0.06f, _usbRing.Value);
-                float sum = cVal + mVal + uVal;
-                float gap = Theme.Sf(3f);
-                float availW = Math.Max(Theme.Sf(30f), innerW - gap * 2f);
-                float w0 = Math.Max(Theme.Sf(10f), availW * (cVal / sum));
-                float w1 = Math.Max(Theme.Sf(10f), availW * (mVal / sum));
-                float w2 = Math.Max(Theme.Sf(8f), availW - w0 - w1);
-
-                Color c0 = _cpuPercent.HasValue ? Theme.PickThresholdColor(_cpuPercent.Value) : Theme.Emerald;
-                if (_cpuPercent.HasValue && _cpuPercent.Value < 75.0) c0 = Theme.Emerald;
-                Color c1 = Theme.Accent;
-                Color c2 = Theme.IsDark ? Color.FromArgb(118, 114, 104) : Color.FromArgb(156, 152, 142);
-
-                float bx = bounds.X + padX;
-                using (GraphicsPath p0 = Theme.CreateRoundedRect(new RectangleF(bx, segTop, w0, barH), barH * 0.5f))
-                using (var b0 = new SolidBrush(c0)) { g.FillPath(b0, p0); }
-                bx += w0 + gap;
-                using (GraphicsPath p1 = Theme.CreateRoundedRect(new RectangleF(bx, segTop, w1, barH), barH * 0.5f))
-                using (var b1 = new SolidBrush(c1)) { g.FillPath(b1, p1); }
-                bx += w1 + gap;
-                using (GraphicsPath p2 = Theme.CreateRoundedRect(new RectangleF(bx, segTop, w2, barH), barH * 0.5f))
-                using (var b2 = new SolidBrush(c2)) { g.FillPath(b2, p2); }
-
-            }
-            if (showSegBar) gaugeTop = segTop + Theme.S(14);
-
+            int gaugeTop = bounds.Y + Theme.S(38);
             int colW = innerW / 3;
-            int maxOuterH = Math.Max(Theme.S(34), bounds.Bottom - gaugeTop - Theme.S(34));
-            int maxOuterW = Math.Max(Theme.S(34), colW - Theme.S(4));
-            int outerDiam = Math.Min(Theme.S(94), Math.Min(maxOuterW, maxOuterH));
-
-            Color cpuColor = _cpuPercent.HasValue ? Theme.PickThresholdColor(_cpuPercent.Value) : Theme.Emerald;
-            if (_cpuPercent.HasValue && _cpuPercent.Value < 75.0) cpuColor = Theme.Emerald;
-            Color memColor = _memPercent.HasValue ? Theme.PickThresholdColor(_memPercent.Value) : Theme.Accent;
-
-            string cpuPctText = _cpuPercent.HasValue ? ((int)Math.Round(_cpuPercent.Value) + "%") : "—";
-            string cpuDetail = _gpuPercent.HasValue ? ("GPU " + ((int)Math.Round(_gpuPercent.Value)) + "%") : "实时负载";
-            DrawSingleRing(g, bounds.X + padX, colW, gaugeTop, outerDiam, _cpuRing.Value, cpuColor, cpuPctText, "CPU", cpuDetail, face);
-
-            string memPctText = _memPercent.HasValue ? ((int)Math.Round(_memPercent.Value) + "%") : "—";
+            int maxOuterH = Math.Max(Theme.S(34), bounds.Bottom - gaugeTop - Theme.S(24));
+            int maxOuterW = Math.Max(Theme.S(34), colW - Theme.S(8));
+            int diam = Math.Min(Theme.S(108), Math.Min(maxOuterW, maxOuterH));
+            gaugeTop += Math.Max(0, (maxOuterH - diam) / 2);
+            int usbCells = _totalPorts > 0 ? Math.Max(4, Math.Min(32, _totalPorts)) : 20;
+            string cpuTxt = _cpuPercent.HasValue ? _cpuPercent.Value.ToString("0") + "%" : "—";
+            string memTxt = _memPercent.HasValue ? _memPercent.Value.ToString("0") + "%" : "—";
+            string usbTxt = _totalPorts > 0 ? (_connectedUsbCount + "/" + _totalPorts) : "—";
             string memDetail = string.IsNullOrEmpty(_memSummary) ? "物理内存" : _memSummary;
-            DrawSingleRing(g, bounds.X + padX + colW, colW, gaugeTop, outerDiam, _memRing.Value, memColor, memPctText, "内存", memDetail, face);
-
-            int usbPct = _totalPorts > 0 ? Math.Min(100, (int)Math.Round(_connectedUsbCount * 100.0 / _totalPorts)) : 0;
-            string usbPctText = _totalPorts > 0 ? (usbPct + "%") : "—";
-            string usbDetail = _connectedUsbCount + "/" + _totalPorts;
-            DrawSingleRing(g, bounds.X + padX + colW * 2, colW, gaugeTop, outerDiam, _usbRing.Value, Theme.Emerald, usbPctText, "USB", usbDetail, face);
+            DrawCounterWheel(g, bounds.X + padX, colW, gaugeTop, diam, 20, _cpuRing.Value,
+                KpiValueSeverity(0) != MetricSeverity.Normal, cpuTxt, "CPU", "20 格 · 每格 5%", face);
+            DrawCounterWheel(g, bounds.X + padX + colW, colW, gaugeTop, diam, 20, _memRing.Value,
+                KpiValueSeverity(2) != MetricSeverity.Normal, memTxt, "内存", memDetail, face);
+            DrawCounterWheel(g, bounds.X + padX + colW * 2, colW, gaugeTop, diam, usbCells, _usbRing.Value,
+                false, usbTxt, "USB", "一格一个端口", face);
         }
 
         // 21st.dev #47563 Radial Progress (infiniterraetincelle): precision 36-tick radial gauge
@@ -3204,7 +3289,7 @@ namespace PcActivityMonitor
             if (active)
             {
                 var rect = new RectangleF(bounds.X, bounds.Y, bounds.Width - 1, bounds.Height - 1);
-                using (GraphicsPath path = Theme.CreateRoundedRect(rect, Theme.Sf(3)))
+                using (GraphicsPath path = KoraChrome.Chamfer(rect, Theme.Sf(4f)))
                 using (var border = new Pen(Theme.Hairline, Theme.Sf(1.25f)))
                     g.DrawPath(border, path);
                 LatticeChrome.DrawCornerCrosshairs(g, rect, Theme.Sf(3), Theme.AccentBright, .55f);
@@ -3228,12 +3313,12 @@ namespace PcActivityMonitor
             try
             {
                 g.SetClip(rows, CombineMode.Intersect);
-                using (GraphicsPath shape = Theme.CreateRoundedRect(glide, Theme.Sf(4)))
+                using (GraphicsPath shape = KoraChrome.Chamfer(glide, Theme.Sf(5f)))
                     g.SetClip(shape, CombineMode.Intersect);
                 DrawBandLayer(g, bounds, ref layer, ref dirty, paint, alpha, hasNativeText: true);
                 float pad = Theme.Sf(indicatorPad);
                 var bar = new RectangleF(glide.X + Theme.Sf(1), glide.Y + pad, Theme.Sf(2.2f), Math.Max(4f, glide.Height - 2 * pad));
-                using (GraphicsPath line = Theme.CreateRoundedRect(bar, Theme.Sf(1.1f)))
+                using (GraphicsPath line = KoraChrome.Chamfer(bar, Theme.Sf(0.6f))) // Kora creative v9: flat-ended glide bar
                 using (var ink = new SolidBrush(Theme.WithAlpha(Theme.Accent, (int)Math.Round(Math.Min(1f, alpha) * 255))))
                     g.FillPath(ink, line);
             }
@@ -3251,6 +3336,65 @@ namespace PcActivityMonitor
             return width >= Theme.S(16) ? new RectangleF(left, row.Y + (row.Height - height) * .5f, width, height) : RectangleF.Empty;
         }
 
+        // Kora creative v8: process <-> activity cross-link by PID
+        private string HoveredLinkPid()
+        {
+            if (_hoveredProcRow >= 0 && _hoveredProcRow < _topProcesses.Count && _hoveredProcRow < _procRows.Count)
+                return "PID " + _topProcesses[_hoveredProcRow].Id;
+            if (_hoveredEvRow >= 0 && _hoveredEvRow < _recentEvents.Count)
+            {
+                string w = _recentEvents[_hoveredEvRow].Where;
+                if (!string.IsNullOrEmpty(w) && w.StartsWith("PID ", StringComparison.Ordinal)) return w;
+            }
+            return null;
+        }
+
+        private static void DrawLinkMark(Graphics g, Rectangle r)
+        {
+            if (r.Width <= 2 || r.Height <= 2) return;
+            SmoothingMode old = g.SmoothingMode;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            var rf = new RectangleF(r.X + 0.5f, r.Y + 0.5f, r.Width - 1f, r.Height - 1f);
+            Color ink = Theme.IsDark ? Theme.Lime : Theme.LimeInk;
+            using (GraphicsPath p = KoraChrome.Chamfer(rf, Theme.Sf(5f)))
+            using (var fill = new SolidBrush(Theme.WithAlpha(ink, Theme.IsDark ? 44 : 38)))
+            using (var pen = new Pen(Theme.WithAlpha(ink, 210), Theme.Sf(1.25f)))
+            {
+                g.FillPath(fill, p);
+                g.DrawPath(pen, p);
+            }
+            using (var b = new SolidBrush(ink))
+            {
+                g.FillPolygon(b, KoraChrome.Diamond(r.X + Theme.Sf(1f), r.Y + r.Height * 0.5f, Theme.Sf(3.2f)));
+            }
+            g.SmoothingMode = old;
+        }
+
+        private void DrawEventLinks(Graphics g)
+        {
+            // Hovering a process marks its events; hovering an event marks its start/exit sibling
+            string pid = HoveredLinkPid();
+            if (pid == null) return;
+            int n = Math.Min(_evRowBounds.Count, _recentEvents.Count);
+            for (int i = 0; i < n; i++)
+            {
+                if (i == _hoveredEvRow) continue;
+                if (string.Equals(_recentEvents[i].Where, pid, StringComparison.Ordinal)) DrawLinkMark(g, _evRowBounds[i]);
+            }
+        }
+
+        private void DrawProcessLinks(Graphics g)
+        {
+            if (_hoveredEvRow < 0) return;
+            string pid = HoveredLinkPid();
+            if (pid == null) return;
+            int n = Math.Min(_procRows.Count, _topProcesses.Count);
+            for (int i = 0; i < n; i++)
+            {
+                if (string.Equals("PID " + _topProcesses[i].Id, pid, StringComparison.Ordinal)) DrawLinkMark(g, _procRows[i].Bounds);
+            }
+        }
+
         private void DrawProcessBars(Graphics g)
         {
             int count = Math.Min(_procRows.Count, Math.Min(_topProcesses.Count, _procBarTweens.Length));
@@ -3265,9 +3409,7 @@ namespace PcActivityMonitor
                 double procCpu = _topProcesses[i].Cpu ?? 0.0;
                 Color barColor = procCpu >= 75.0 ? Theme.Signal
                     : (i == 0 ? Theme.LimeInk : (Theme.IsDark ? Color.FromArgb(128, 122, 112) : Color.FromArgb(148, 143, 132)));
-                using (GraphicsPath path = Theme.CreateRoundedRect(fill, track.Height * .5f))
-                using (var brush = new SolidBrush(barColor))
-                    g.FillPath(brush, path);
+                KoraChrome.DrawCellFill(g, track, width / Math.Max(1f, track.Width), barColor);
             }
         }
 
@@ -3330,6 +3472,7 @@ namespace PcActivityMonitor
             }
             DrawListLight(g, bounds, _hoveredProcRow >= 0);
             DrawProcessBars(g);
+            DrawProcessLinks(g);
             DrawListLink(g, _procMoreBounds, _hoveredProcMore);
         }
 
@@ -3358,12 +3501,7 @@ namespace PcActivityMonitor
             }
 
             int pad = Theme.S(16);
-            Icons.Draw(g, IconKind.Process, new RectangleF(bounds.X + pad, bounds.Y + Theme.Sf(13f), Theme.Sf(14f), Theme.Sf(14f)),
-                Theme.Accent, Theme.Sf(1.4f));
-            TextRenderer.DrawText(g, "活跃进程", Theme.FontCardTitle,
-                new Rectangle(bounds.X + Theme.S(36), bounds.Y + Theme.S(10), Theme.S(120), Theme.S(20)),
-                Theme.TextSecondary,
-                TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix | TextFormatFlags.PreserveGraphicsClipping);
+            DrawKoraTab(g, bounds.X + pad, bounds.Y + Theme.S(9), "活跃进程");
 
             if (_topProcesses.Count == 0 || _procRows.Count == 0)
             {
@@ -3384,16 +3522,19 @@ namespace PcActivityMonitor
 
                 int nameW;
                 RectangleF barTrack = ProcessBarBounds(rowRect, out nameW);
+                // Kora creative v6: ledger rank numeral
+                TextRenderer.DrawText(g, (i + 1).ToString("00"), Theme.FontMonoMicro,
+                    new Rectangle(rowRect.X + Theme.S(6), rowRect.Y, Theme.S(20), rowH),
+                    i == 0 ? Theme.LimeInk : Theme.TextMuted,
+                    TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix | TextFormatFlags.PreserveGraphicsClipping);
                 TextRenderer.DrawText(g, p.Name, Theme.FontBody,
-                    new Rectangle(rowRect.X + Theme.S(8), rowRect.Y, nameW, rowH),
+                    new Rectangle(rowRect.X + Theme.S(30), rowRect.Y, Math.Max(Theme.S(20), nameW - Theme.S(22)), rowH),
                     Theme.TextPrimary,
                     TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix | TextFormatFlags.PreserveGraphicsClipping);
 
                 if (!barTrack.IsEmpty)
                 {
-                    using (GraphicsPath bt = Theme.CreateRoundedRect(barTrack, barTrack.Height * .5f))
-                    using (var tb = new SolidBrush(Theme.Field))
-                        g.FillPath(tb, bt);
+                    KoraChrome.DrawCellTrack(g, barTrack, Theme.Field);
                 }
 
                 TextRenderer.DrawText(g, FormatPercent(p.Cpu), Theme.FontMonoSmall,
@@ -3422,6 +3563,7 @@ namespace PcActivityMonitor
             }
             DrawListLight(g, bounds, _hoveredEvRow >= 0);
             DrawEventPacket(g, bounds);
+            DrawEventLinks(g);
             DrawListLink(g, _eventsMoreBounds, _hoveredEventsMore);
         }
 
@@ -3450,12 +3592,7 @@ namespace PcActivityMonitor
             }
 
             int pad = Theme.S(16);
-            Icons.Draw(g, IconKind.Timeline, new RectangleF(bounds.X + pad, bounds.Y + Theme.Sf(13f), Theme.Sf(14f), Theme.Sf(14f)),
-                Theme.Accent, Theme.Sf(1.4f));
-            TextRenderer.DrawText(g, "最近活动", Theme.FontCardTitle,
-                new Rectangle(bounds.X + Theme.S(36), bounds.Y + Theme.S(10), Theme.S(76), Theme.S(20)),
-                Theme.TextSecondary,
-                TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix | TextFormatFlags.PreserveGraphicsClipping);
+            DrawKoraTab(g, bounds.X + pad, bounds.Y + Theme.S(9), "最近活动");
 
             // Top-right #518 Split Badges: TCP | count and UDP | count
             int badgeLeftLimit = bounds.X + Theme.S(104);
@@ -3514,7 +3651,7 @@ namespace PcActivityMonitor
             {
                 float firstCenterY = startY + rowH * 0.5f;
                 float lastCenterY = startY + (visibleEvents - 1) * (rowH + rowGap) + rowH * 0.5f;
-                using (var spinePen = new Pen(Theme.Hairline, 1f))
+                using (var spinePen = new Pen(Theme.WithAlpha(Theme.TextMuted, Theme.IsDark ? 170 : 150), Theme.Sf(1.25f)) { DashStyle = DashStyle.Dot })
                 {
                     g.DrawLine(spinePen, spineX, firstCenterY, spineX, lastCenterY);
                 }
@@ -3557,13 +3694,15 @@ namespace PcActivityMonitor
                 }
 
                 var markerRect = new RectangleF(spineX - markerR, centerY - markerR, markerD, markerD);
+                // Kora creative v6: Signal Core diamond markers instead of circles
+                var dia = new[] { new PointF(spineX, centerY - markerR), new PointF(spineX + markerR, centerY), new PointF(spineX, centerY + markerR), new PointF(spineX - markerR, centerY) };
                 using (var baseBg = new SolidBrush(Theme.CardSurface))
                 using (var tintBg = new SolidBrush(mFill))
                 using (var mPen = new Pen(mBorder, 1f))
                 {
-                    g.FillEllipse(baseBg, markerRect);
-                    g.FillEllipse(tintBg, markerRect);
-                    g.DrawEllipse(mPen, markerRect);
+                    g.FillPolygon(baseBg, dia);
+                    g.FillPolygon(tintBg, dia);
+                    g.DrawPolygon(mPen, dia);
                 }
                 float iconS = Theme.Sf(11f);
                 Icons.Draw(g, ev.Icon, new RectangleF(spineX - iconS * 0.5f, centerY - iconS * 0.5f, iconS, iconS),
@@ -3592,7 +3731,7 @@ namespace PcActivityMonitor
                 if (tagW > 0 && contentX + drawTitleW + Theme.S(6) + tagW <= contentRight - timeW - Theme.S(4))
                 {
                     var tagRect = new RectangleF(contentX + drawTitleW + Theme.Sf(6f), y + Theme.Sf(3f), tagW, Theme.Sf(16f));
-                    using (GraphicsPath tp = Theme.CreateRoundedRect(tagRect, Theme.Sf(4f)))
+                    using (GraphicsPath tp = KoraChrome.Chamfer(tagRect, Theme.Sf(4f)))
                     using (var tb = new SolidBrush(mFill))
                     using (var tPen = new Pen(mBorder, 1f))
                     {

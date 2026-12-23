@@ -58,6 +58,7 @@ namespace PcActivityMonitor
         private int _hoveredNav = -1;
         private bool _hoveredPc;
         private int _hoveredDev = -1;
+        private bool _devTipShown;
         private int _pressedNav = -1;
         private bool _pressedPc;
         private int _pressedDev = -1;
@@ -123,7 +124,7 @@ namespace PcActivityMonitor
             _initialized = true;
 
             BackColor = Theme.Chrome;
-            Width = Theme.S(224);
+            Width = Theme.S(244);
 
             AnimationScheduler.Register(this);
             _themeHandler = delegate
@@ -1324,6 +1325,17 @@ namespace PcActivityMonitor
             {
                 _hoveredDev = nextDev;
                 UpdateDeviceHoverTarget();
+                if (_hoveredDev >= 0 && _hoveredDev < _devices.Count)
+                {
+                    var hp = _devices[_hoveredDev];
+                    UpdateTip(hp == null ? null : (hp.Device ?? (hp.IsBluetooth ? "蓝牙外设" : "USB 设备")));
+                    _devTipShown = true;
+                }
+                else if (_devTipShown)
+                {
+                    UpdateTip(null);
+                    _devTipShown = false;
+                }
                 Invalidate(vp);
             }
             if (toggleChanged)
@@ -1546,7 +1558,7 @@ namespace PcActivityMonitor
             float rowRadius = Math.Max(Theme.Sf(10f), NavRowH() * 0.5f);
 
             // Kora v2.4 high-contrast capsule pill selection (TextPrimary fill + Canvas inverted ink)
-            Color selectedNavFill = Theme.TextPrimary;
+            Color selectedNavFill = Theme.IsDark ? Theme.Picked : Theme.TextPrimary; // Kora creative v9: raised dark plate in dark theme
             Color hoverNavFill = Theme.IsDark ? Color.FromArgb(20, 243, 241, 234) : Color.FromArgb(14, 23, 22, 15);
 
             // 1. Architectural Workspace Header (58 DIP)
@@ -1587,7 +1599,7 @@ namespace PcActivityMonitor
                         Color bInk = hasUpd
                             ? (_hoveredUpdateBadge ? Theme.OnSignal : Theme.Signal)
                             : (_hoveredUpdateBadge ? Theme.TextPrimary : Theme.TextMuted);
-                        using (GraphicsPath bp = Theme.CreateRoundedRect(badgeRect, badgeRect.Height * 0.5f))
+                        using (GraphicsPath bp = KoraChrome.Chamfer(badgeRect, Theme.Sf(4f)))
                         using (var bb = new SolidBrush(bFill))
                         using (var bpen = new Pen(bBorder, 1f))
                         {
@@ -1633,7 +1645,7 @@ namespace PcActivityMonitor
                         if (ha > 1)
                         {
                             var hoverRect = new RectangleF(navX, _navHoverY.Value, navW, _navHoverH.Value);
-                            using (GraphicsPath hp = Theme.CreateRoundedRect(hoverRect, rowRadius))
+                            using (GraphicsPath hp = KoraChrome.Chamfer(hoverRect, Theme.Sf(6f)))
                             using (var hb = new SolidBrush(Color.FromArgb(ha, hoverNavFill.R, hoverNavFill.G, hoverNavFill.B)))
                             {
                                 g.FillPath(hb, hp);
@@ -1658,10 +1670,19 @@ namespace PcActivityMonitor
                                 insetY = p * Theme.Sf(0.5f);
                             }
                             activeNavRect = new RectangleF(navX + insetX, _activeNavY.Value + insetY, navW - insetX * 2f, rowH - insetY * 2f);
-                            using (GraphicsPath ap = Theme.CreateRoundedRect(activeNavRect, rowRadius))
+                            // Kora creative v7: chamfered active nav plate + lime signal edge
+                            float navC = Theme.Sf(6f);
+                            using (GraphicsPath ap = KoraChrome.Chamfer(activeNavRect, navC))
                             using (var ab = new SolidBrush(Color.FromArgb(aa, selectedNavFill.R, selectedNavFill.G, selectedNavFill.B)))
                             {
                                 g.FillPath(ab, ap);
+                            }
+                            if (!_compactMode)
+                            {
+                                using (var lb = new SolidBrush(Theme.WithAlpha(Theme.Lime, aa)))
+                                {
+                                    g.FillRectangle(lb, activeNavRect.X, activeNavRect.Y + navC, Theme.Sf(2.5f), Math.Max(1f, activeNavRect.Height - navC * 2f));
+                                }
                             }
                         }
                     }
@@ -1682,7 +1703,7 @@ namespace PcActivityMonitor
                             if (pa > 1)
                             {
                                 var pressRect = new RectangleF(pressTarget.X, pressTarget.Y, pressTarget.Width, pressTarget.Height);
-                                using (GraphicsPath pp = Theme.CreateRoundedRect(pressRect, rowRadius))
+                                using (GraphicsPath pp = KoraChrome.Chamfer(pressRect, Theme.Sf(6f)))
                                 using (var pb = new SolidBrush(Theme.WithAlpha(Color.Black, pa)))
                                 {
                                     g.FillPath(pb, pp);
@@ -1715,8 +1736,8 @@ namespace PcActivityMonitor
                         DrawFocusRing(g, rowRect);
                     }
 
-                    Color iconInk = selected ? Theme.Canvas : (hovered ? Theme.TextPrimary : Theme.TextSecondary);
-                    Color textInk = selected ? Theme.Canvas : (hovered ? Theme.TextPrimary : Theme.TextSecondary);
+                    Color iconInk = selected ? (Theme.IsDark ? Theme.Lime : Theme.Canvas) : (hovered ? Theme.TextPrimary : Theme.TextSecondary);
+                    Color textInk = selected ? (Theme.IsDark ? Theme.TextPrimary : Theme.Canvas) : (hovered ? Theme.TextPrimary : Theme.TextSecondary);
                     float iconS = Theme.Sf(_compactMode ? 16f : 15f);
                     if (_compactMode)
                     {
@@ -1889,7 +1910,7 @@ namespace PcActivityMonitor
                             var dHoverRect = new RectangleF(devX, hy, devW, devRowH);
                             if (dHoverRect.Bottom > vp.Top && dHoverRect.Top < vp.Bottom)
                             {
-                                using (GraphicsPath hp = Theme.CreateRoundedRect(dHoverRect, rowRadius))
+                                using (GraphicsPath hp = KoraChrome.Chamfer(dHoverRect, rowRadius))
                                 using (var hb = new SolidBrush(Color.FromArgb(ha, hoverNavFill.R, hoverNavFill.G, hoverNavFill.B)))
                                 {
                                     g.FillPath(hb, hp);
@@ -1931,7 +1952,7 @@ namespace PcActivityMonitor
                             var dPressRect = new RectangleF(devX, py, devW, devRowH);
                             if (dPressRect.Bottom > vp.Top && dPressRect.Top < vp.Bottom)
                             {
-                                using (GraphicsPath pp = Theme.CreateRoundedRect(dPressRect, rowRadius))
+                                using (GraphicsPath pp = KoraChrome.Chamfer(dPressRect, rowRadius))
                                 using (var pb = new SolidBrush(Theme.WithAlpha(Color.Black, pa)))
                                 {
                                     g.FillPath(pb, pp);
@@ -1994,14 +2015,14 @@ namespace PcActivityMonitor
                         {
                             spdInk = hasWarning ? Theme.Amber : Theme.TextMuted;
                         }
-                        int spdW = port.IsBluetooth ? Theme.S(42) : Theme.S(34);
+                        int spdW = port.IsBluetooth ? Theme.S(34) : Theme.S(28);
                         TextRenderer.DrawText(g, spd, Theme.FontMonoMicro,
-                            new Rectangle(dRect.Right - spdW - Theme.S(6), dRect.Y, spdW, devRowH),
+                            new Rectangle(dRect.Right - spdW - Theme.S(4), dRect.Y, spdW, devRowH),
                             spdInk,
                             TextFormatFlags.Right | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix | TextFormatFlags.PreserveGraphicsClipping);
 
                         TextRenderer.DrawText(g, port.Device ?? (port.IsBluetooth ? "蓝牙外设" : "USB 设备"), selected ? Theme.FontBodyMedium : Theme.FontBody,
-                            new Rectangle(dRect.X + Theme.S(26), dRect.Y, Math.Max(Theme.S(36), dRect.Width - Theme.S(34) - spdW), devRowH),
+                            new Rectangle(dRect.X + Theme.S(26), dRect.Y, Math.Max(Theme.S(36), dRect.Width - Theme.S(30) - spdW), devRowH),
                             (selected || hasWarning || hovered) ? Theme.TextPrimary : Theme.TextSecondary,
                             TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix | TextFormatFlags.PreserveGraphicsClipping);
                     }
@@ -2023,10 +2044,12 @@ namespace PcActivityMonitor
 
         private static void DrawNavBadge(Graphics g, RectangleF rect, string text, bool active)
         {
-            Color fill = active ? Theme.WithAlpha(Theme.Canvas, Theme.IsDark ? 36 : 44) : Theme.Well;
-            Color border = active ? Color.Transparent : Theme.Hairline;
-            Color ink = active ? Theme.Canvas : Theme.TextMuted;
-            using (GraphicsPath bp = Theme.CreateRoundedRect(rect, Theme.Sf(5f)))
+            // Kora creative v9: dark theme active badge reads as lime signal on the raised plate
+            bool darkActive = active && Theme.IsDark;
+            Color fill = darkActive ? Theme.WithAlpha(Theme.Lime, 30) : (active ? Theme.WithAlpha(Theme.Canvas, 44) : Theme.Well);
+            Color border = darkActive ? Theme.WithAlpha(Theme.Lime, 96) : (active ? Color.Transparent : Theme.Hairline);
+            Color ink = darkActive ? Theme.Lime : (active ? Theme.Canvas : Theme.TextMuted);
+            using (GraphicsPath bp = KoraChrome.Chamfer(rect, Theme.Sf(4f)))
             using (var bb = new SolidBrush(fill))
             {
                 g.FillPath(bb, bp);
@@ -2051,7 +2074,7 @@ namespace PcActivityMonitor
             float barH = Math.Max(Theme.Sf(6f), pillRect.Height - insetY * 2f);
             float barY = pillRect.Y + (pillRect.Height - barH) * 0.5f;
             var barRect = new RectangleF(pillRect.X, barY, barW, barH);
-            using (GraphicsPath bp = Theme.CreateRoundedRect(barRect, barW * 0.5f))
+            using (GraphicsPath bp = KoraChrome.Flat(barRect))
             using (var bb = new SolidBrush(Theme.WithAlpha(Theme.Accent, a)))
             {
                 g.FillPath(bb, bp);
@@ -2086,7 +2109,7 @@ namespace PcActivityMonitor
                 g.DrawLine(topPen, 0, sb.Y, Width - 1, sb.Y);
             }
 
-            Color dotColor = _statusTone == StatusPillControl.StatusTone.Live ? Theme.Emerald
+            Color dotColor = _statusTone == StatusPillControl.StatusTone.Live ? (Theme.IsDark ? Theme.Lime : Theme.LimeInk)
                 : (_statusTone == StatusPillControl.StatusTone.Error ? Theme.Red : Theme.Amber);
             float dotCx = _compactMode ? ((Width - 1) * 0.5f) : Theme.Sf(18f);
             float dotCy = _compactMode ? (sb.Y + Theme.Sf(48f)) : (sb.Y + sb.Height * 0.5f);
@@ -2101,13 +2124,13 @@ namespace PcActivityMonitor
                 {
                     using (var rp = new Pen(Theme.WithAlpha(dotColor, alpha), Theme.Sf(1.2f)))
                     {
-                        g.DrawEllipse(rp, dotCx - ringR, dotCy - ringR, ringR * 2f, ringR * 2f);
+                        g.DrawPolygon(rp, KoraChrome.Diamond(dotCx, dotCy, ringR * 1.25f));
                     }
                 }
             }
             using (var db = new SolidBrush(dotColor))
             {
-                g.FillEllipse(db, dotCx - dotR, dotCy - dotR, dotR * 2f, dotR * 2f);
+                g.FillPolygon(db, KoraChrome.Diamond(dotCx, dotCy, dotR * 1.45f));
             }
 
             Rectangle toggleRect = ToggleButtonRect();
