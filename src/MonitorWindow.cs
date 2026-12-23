@@ -152,6 +152,7 @@ namespace PcActivityMonitor
 
         // Pages 2..5 main views
         private readonly CardFramePanel leftCardHost = new CardFramePanel();
+        private readonly ClipboardFilmStrip clipFilm = new ClipboardFilmStrip(); // Kora creative v9: clipboard film strip
         private readonly MonitorTableView tableView = new MonitorTableView();
         private readonly ActivityTimelineView timelineView = new ActivityTimelineView();
         private readonly InspectorPanelControl inspector = new InspectorPanelControl();
@@ -575,7 +576,7 @@ namespace PcActivityMonitor
             {
                 if (updatingRows || tableView.SelectedIndex < 0) return;
                 if (page == PageProcesses) userSelectedProcess = true;
-                selectionKeys[page] = RowKey(tableView.SelectedIndex);
+                selectionKeys[page] = RowKey(tableView.SelectedIndex); if (page == PageClipboard) clipFilm.SetSelectedSilently(tableView.SelectedIndex);
                 ShowDetails(true);
             };
             tableView.HeaderClicked += delegate(object sender, int col)
@@ -594,6 +595,12 @@ namespace PcActivityMonitor
 
             leftCardHost.AccessibleName = "主数据容器";
             leftCardHost.AddContentControls(tableView, timelineView);
+            leftCardHost.SetStrip(clipFilm);
+            clipFilm.FrameActivated += delegate(object sender, int idx)
+            {
+                if (page != PageClipboard || idx < 0 || idx >= tableView.RowCount) return;
+                tableView.SelectedIndex = idx;
+            };
 
             _toast.Visible = false;
             _toast.SizeChanged += delegate
@@ -3609,6 +3616,7 @@ namespace PcActivityMonitor
             clipFilterTabs.Visible = page == PageClipboard;
             clipPauseSwitch.Visible = page == PageClipboard;
             clearClipButton.Visible = page == PageClipboard;
+            if (page != PageClipboard) leftCardHost.SetStripVisible(false);
             activityFilterTabs.Visible = page == PageActivity;
             clearHistoryButton.Visible = page == PageActivity;
 
@@ -3808,6 +3816,8 @@ namespace PcActivityMonitor
                     int sel = FindSelectedIndex(count, PageClipboard);
                     if (sel >= 0) selectionKeys[PageClipboard] = RowKey(sel);
                     tableView.SetData(count, sel, ProvideClipboardCell, preserveScroll);
+                clipFilm.SetEntries(shownClipboard, sel);
+                leftCardHost.SetStripVisible(count > 0);
                 }
                 else
                 {
@@ -4769,6 +4779,8 @@ namespace PcActivityMonitor
             private string _hint = "";
             private Control _childA;
             private Control _childB;
+            private Control _strip;
+            private bool _stripOn;
             private readonly PointerSpotlightTracker _spotlight = new PointerSpotlightTracker();
             private readonly GridBeamField _gridBeam = new GridBeamField();
             private float _beamPaintAccum;
@@ -4840,6 +4852,22 @@ namespace PcActivityMonitor
                 LayoutChildren();
             }
 
+            public void SetStrip(Control strip)
+            {
+                _strip = strip;
+                strip.Visible = false;
+                Controls.Add(strip);
+                strip.BringToFront();
+                LayoutChildren();
+            }
+
+            public void SetStripVisible(bool on)
+            {
+                if (_strip == null || _stripOn == on) return;
+                _stripOn = on;
+                LayoutChildren();
+            }
+
             public void RelayoutChildren()
             {
                 LayoutChildren();
@@ -4864,6 +4892,18 @@ namespace PcActivityMonitor
             private void LayoutChildren()
             {
                 var contentBounds = new Rectangle(1, CaptionHeight, Math.Max(40, Width - 2), Math.Max(40, Height - CaptionHeight - Theme.S(8)));
+                if (_strip != null)
+                {
+                    int stripH = Theme.S(132);
+                    if (_stripOn && Height - CaptionHeight > stripH + Theme.S(170))
+                    {
+                        _strip.Bounds = new Rectangle(Theme.S(10), CaptionHeight + Theme.S(2), Math.Max(40, Width - Theme.S(20)), stripH);
+                        _strip.Visible = true;
+                        int dy = stripH + Theme.S(10);
+                        contentBounds = new Rectangle(contentBounds.X, contentBounds.Y + dy, contentBounds.Width, Math.Max(40, contentBounds.Height - dy));
+                    }
+                    else _strip.Visible = false;
+                }
                 if (_childA != null) _childA.Bounds = contentBounds;
                 if (_childB != null) _childB.Bounds = contentBounds;
             }
