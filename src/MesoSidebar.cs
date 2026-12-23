@@ -1932,7 +1932,7 @@ namespace PcActivityMonitor
                             if (candidate.Bottom > vp.Top && candidate.Top < vp.Bottom)
                             {
                                 activeDevRect = candidate;
-                                using (GraphicsPath ap = Theme.CreateRoundedRect(activeDevRect, rowRadius))
+                                using (GraphicsPath ap = KoraChrome.Chamfer(activeDevRect, Theme.Sf(4f))) // Kora creative v9: chamfered active device
                                 using (var ab = new SolidBrush(Theme.WithAlpha(Theme.SelectedRow, aa)))
                                 {
                                     g.FillPath(ab, ap);
@@ -2084,7 +2084,7 @@ namespace PcActivityMonitor
         private static void DrawFocusRing(Graphics g, Rectangle rect)
         {
             var focusRect = new RectangleF(rect.X + 0.5f, rect.Y + 0.5f, rect.Width - 1f, rect.Height - 1f);
-            using (GraphicsPath fp = Theme.CreateRoundedRect(focusRect, Theme.Sf(6f)))
+            using (GraphicsPath fp = KoraChrome.Chamfer(focusRect, Theme.Sf(5f)))
             using (var focusPen = new Pen(Theme.AccentBorder, 1.5f))
             {
                 g.DrawPath(focusPen, fp);
@@ -2148,7 +2148,7 @@ namespace PcActivityMonitor
                 if (_hoveredToggle || _pressedToggle)
                 {
                     Color tFill = _pressedToggle ? Theme.Picked : Theme.RaisedHover;
-                    using (GraphicsPath tp = Theme.CreateRoundedRect(toggleRect, Theme.Sf(5f)))
+                    using (GraphicsPath tp = KoraChrome.Chamfer(toggleRect, Theme.Sf(4f)))
                     using (var tb = new SolidBrush(tFill))
                     {
                         g.FillPath(tb, tp);
