@@ -4974,7 +4974,37 @@ namespace PcActivityMonitor
                 // Kora creative v9: caption reads as a chamfered section tab when it fits
                 int capTw = string.IsNullOrEmpty(_caption) ? 0 : TextRenderer.MeasureText(g, _caption, Theme.FontCardTitle, Size.Empty,
                     TextFormatFlags.NoPadding | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix).Width;
-                if (capTw > 0 && capTw + Theme.S(29) <= capRect.Width)
+                // Kora creative v9: "main | extra | warning" captions become a section tab plus readout chips;
+                // signal orange marks only the chip that carries a warning count
+                string[] capParts = _caption.Split(new[] { " | " }, StringSplitOptions.RemoveEmptyEntries);
+                int mainTw = capParts.Length < 2 ? 0 : TextRenderer.MeasureText(g, capParts[0], Theme.FontCardTitle, Size.Empty,
+                    TextFormatFlags.NoPadding | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix).Width;
+                int chipGap = Theme.S(6), chipPad = Theme.S(8), chipH = Theme.S(20);
+                int[] chipW = new int[Math.Max(0, capParts.Length - 1)];
+                int chipsW = 0;
+                for (int ci = 1; ci < capParts.Length; ci++)
+                {
+                    chipW[ci - 1] = TextRenderer.MeasureText(capParts[ci], Theme.FontMicro, new Size(int.MaxValue, int.MaxValue),
+                        TextFormatFlags.NoPadding | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix).Width + chipPad * 2;
+                    chipsW += chipW[ci - 1] + chipGap;
+                }
+                if (mainTw > 0 && mainTw + Theme.S(29) + chipsW <= capRect.Width)
+                {
+                    int tabY = (CaptionHeight - 1 - chipH) / 2;
+                    KoraChrome.DrawSectionTab(g, padX, tabY, capParts[0]);
+                    float chipX = padX + mainTw + Theme.S(29) + chipGap;
+                    for (int ci = 1; ci < capParts.Length; ci++)
+                    {
+                        bool warn = capParts[ci].Contains("告警");
+                        var chipRect = new RectangleF(chipX, tabY, chipW[ci - 1], chipH);
+                        Theme.DrawBadge(g, chipRect, capParts[ci], Theme.FontMicro,
+                            warn ? Theme.SignalSoft : Theme.Well,
+                            warn ? Theme.WithAlpha(Theme.Signal, 120) : Theme.Hairline,
+                            warn ? Theme.Signal : Theme.TextSecondary);
+                        chipX += chipW[ci - 1] + chipGap;
+                    }
+                }
+                else if (capTw > 0 && capTw + Theme.S(29) <= capRect.Width)
                     KoraChrome.DrawSectionTab(g, padX, (CaptionHeight - 1 - Theme.S(20)) / 2, _caption);
                 else
                 TextRenderer.DrawText(g, _caption, Theme.FontSmall, capRect, Theme.TextSecondary,
