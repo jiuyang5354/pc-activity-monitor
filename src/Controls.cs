@@ -20,6 +20,9 @@ namespace PcActivityMonitor
 
     internal sealed class ActionButtonControl : Control, IAnimatable
     {
+        // Kora creative v9: when true, chamfer corners take the parent background instead of the bar color
+        public bool CornerUsesParentBack { get; set; }
+        private Color CornerBack { get { return CornerUsesParentBack && Parent != null ? Parent.BackColor : Theme.CardSurface; } }
         public enum ButtonVariant
         {
             Secondary,
@@ -432,7 +435,7 @@ namespace PcActivityMonitor
             g.SmoothingMode = SmoothingMode.AntiAlias;
 
             // Kora creative v9: chamfer button on its own bar-colored background
-            using (var btnBg = new SolidBrush(Theme.CardSurface)) g.FillRectangle(btnBg, ClientRectangle);
+            using (var btnBg = new SolidBrush(CornerBack)) g.FillRectangle(btnBg, ClientRectangle);
             float radius = Theme.Sf(5f);
             var rect = new RectangleF(0f, 0f, Width - 1f, Height - 1f);
 
@@ -2843,6 +2846,9 @@ namespace PcActivityMonitor
 
     internal sealed class SegmentedTabControl : Control, IAnimatable
     {
+        // Kora creative v9: when true, chamfer corners take the parent background instead of the bar color
+        public bool CornerUsesParentBack { get; set; }
+        private Color CornerBack { get { return CornerUsesParentBack && Parent != null ? Parent.BackColor : Theme.CardSurface; } }
         private readonly List<SegmentedTabItem> _items = new List<SegmentedTabItem>();
         private RectangleF[] _itemRects = new RectangleF[0];
         private int _selectedIndex;
@@ -3190,7 +3196,7 @@ namespace PcActivityMonitor
             if (Width < 2 || Height < 2) return;
             Graphics g = e.Graphics;
             // Kora creative v9: own background so chamfer corners match the bar
-            using (var segBg = new SolidBrush(Theme.CardSurface)) g.FillRectangle(segBg, ClientRectangle);
+            using (var segBg = new SolidBrush(CornerBack)) g.FillRectangle(segBg, ClientRectangle);
             g.SmoothingMode = SmoothingMode.AntiAlias;
 
             var outer = new RectangleF(0f, 0f, Width - 1f, Height - 1f);

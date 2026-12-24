@@ -93,6 +93,10 @@ namespace PcActivityMonitor
             assign.AccessibleName = "将选中的活动归入项目";
             assign.Click += delegate { EditSelected(); };
             ConfigureGrid();
+            // Kora creative v9: these controls sit on the canvas, not on a card
+            exportCsv.CornerUsesParentBack = true;
+            assign.CornerUsesParentBack = true;
+            tabs.CornerUsesParentBack = true;
             Controls.AddRange(new Control[] { heading, summary, datePicker, tabs, exportCsv, timeline, chips, assign, grid, empty, hours, projects, heatmap });
             empty.BringToFront();
             rules.Changed += RulesChanged;
