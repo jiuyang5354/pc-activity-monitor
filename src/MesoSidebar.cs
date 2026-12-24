@@ -1963,7 +1963,7 @@ namespace PcActivityMonitor
 
                     if (activeDevRect.Width > 0f && activeDevRect.Height > 0f)
                     {
-                        DrawVerticalAccentBar(g, activeDevRect, activeDevAlpha);
+                        DrawVerticalAccentBar(g, activeDevRect, activeDevAlpha, Theme.Sf(4f));
                     }
 
                     for (int i = first; i <= last; i++)
@@ -2065,12 +2065,13 @@ namespace PcActivityMonitor
                 TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix | TextFormatFlags.PreserveGraphicsClipping);
         }
 
-        private static void DrawVerticalAccentBar(Graphics g, RectangleF pillRect, float alpha)
+        private static void DrawVerticalAccentBar(Graphics g, RectangleF pillRect, float alpha, float chamfer = -1f)
         {
             int a = (int)Math.Round(255f * Clamp01(alpha));
             if (a <= 2) return;
             float barW = Theme.Sf(2.5f);
-            float insetY = Theme.Sf(6f);
+            // Kora creative v9: when the row is chamfered, the bar spans exactly its straight left edge
+            float insetY = chamfer >= 0f ? chamfer : Theme.Sf(6f);
             float barH = Math.Max(Theme.Sf(6f), pillRect.Height - insetY * 2f);
             float barY = pillRect.Y + (pillRect.Height - barH) * 0.5f;
             var barRect = new RectangleF(pillRect.X, barY, barW, barH);
