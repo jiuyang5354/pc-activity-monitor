@@ -1262,6 +1262,13 @@ namespace PcActivityMonitor
 
                 LatticeChrome.DrawLatticeCard(g, tile, Theme.Well, Theme.Hairline,
                     null, vol.LowSpaceWarning ? Theme.Amber : Theme.Accent, false, false, 4f);
+                // Kora creative v9: filing spine on the tile edge (accent for external, muted for internal)
+                {
+                    Color spineInk = vol.IsRemovable ? (Theme.IsDark ? Color.FromArgb(204, 255, 0) : Color.FromArgb(106, 138, 12)) : Theme.WithAlpha(Theme.TextMuted, Theme.IsDark ? 150 : 130);
+                    float spInset = Theme.Sf(8f);
+                    using (var spb = new SolidBrush(spineInk))
+                        g.FillRectangle(spb, tile.X + 1f, tile.Y + spInset, Theme.Sf(3f), Math.Max(2f, tile.Height - spInset * 2f));
+                }
 
                 int pad = Theme.S(12);
                 Rectangle btnRect = ShiftToClient(slot.OpenButtonBounds);
@@ -1342,6 +1349,18 @@ namespace PcActivityMonitor
                 double usedFrac = Math.Max(0.0, Math.Min(1.0, vol.UsedPercent / 100.0));
                 Color barFill = Theme.PickThresholdColor(vol.UsedPercent);
                 DrawFlatProgressBar(g, new RectangleF(tile.X + pad, barY, tile.Width - pad * 2, barH), usedFrac, barFill);
+                // Kora creative v9: quarter ticks under the cell gauge
+                using (var qPen = new Pen(Theme.WithAlpha(Theme.TextMuted, Theme.IsDark ? 170 : 150), 1f))
+                {
+                    float gw = tile.Width - pad * 2;
+                    for (int q = 0; q <= 4; q++)
+                    {
+                        float qx = (float)Math.Round(tile.X + pad + gw * q / 4f) + 0.5f;
+                        if (q == 4) qx -= 1f;
+                        float qh = (q == 2) ? Theme.Sf(4f) : Theme.Sf(2.5f);
+                        g.DrawLine(qPen, qx, barY + barH + Theme.Sf(1.5f), qx, barY + barH + Theme.Sf(1.5f) + qh);
+                    }
+                }
 
                 // Bottom row: used/total on left, free (free%) on right
                 int bottomY = barY + barH + Theme.S(8);
