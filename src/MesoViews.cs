@@ -1162,11 +1162,40 @@ namespace PcActivityMonitor
                 heroInk,
                 TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix | TextFormatFlags.PreserveGraphicsClipping);
 
+            // Kora creative v9: mains trace beside the AC hero when there is no battery
+            if (p != null && !p.HasBattery)
+            {
+                int acW = TextRenderer.MeasureText(heroText, Theme.FontMonoHero, new Size(int.MaxValue, int.MaxValue),
+                    TextFormatFlags.NoPadding | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix).Width;
+                float wx = heroX + acW + Theme.Sf(10f), ww = Theme.Sf(36f);
+                float wcy = bodyY - Theme.S(2) + Theme.Sf(15f), amp = Theme.Sf(5f);
+                if (wx + ww <= card.Right - Theme.S(16))
+                {
+                    using (var axp = new Pen(Theme.WithAlpha(Theme.TextMuted, Theme.IsDark ? 110 : 95), 1f))
+                        g.DrawLine(axp, wx, wcy, wx + ww, wcy);
+                    var wpts = new PointF[25];
+                    for (int k = 0; k < wpts.Length; k++)
+                    {
+                        float t = k / 24f;
+                        wpts[k] = new PointF(wx + ww * t, wcy - amp * (float)Math.Sin(t * Math.PI * 4.0));
+                    }
+                    using (var wp = new Pen(Theme.Accent, Theme.Sf(1.5f))) g.DrawLines(wp, wpts);
+                }
+            }
+
             if (showBar)
             {
                 int barY = bodyY + Theme.S(34);
                 int barH = Theme.S(6);
-                DrawFlatProgressBar(g, new RectangleF(heroX, barY, heroW - Theme.S(8), barH), barPct / 100.0, barColor);
+                // Kora creative v9: battery shell with a terminal nub around the cell gauge
+                float nubW = Theme.Sf(3f), shellPad = Theme.Sf(2f);
+                var shell = new RectangleF(heroX, barY - shellPad, heroW - Theme.S(8) - nubW, barH + shellPad * 2f);
+                using (GraphicsPath shp = KoraChrome.Chamfer(shell, Theme.Sf(2f)))
+                using (var shPen = new Pen(Theme.TextMuted, Theme.Sf(1.2f))) // Kora creative v9: readable battery shell
+                    g.DrawPath(shPen, shp);
+                using (var nb = new SolidBrush(Theme.TextMuted))
+                    g.FillRectangle(nb, shell.Right + 1f, shell.Y + shell.Height * 0.3f, nubW - 1f, shell.Height * 0.4f);
+                DrawFlatProgressBar(g, new RectangleF(shell.X + shellPad, barY, shell.Width - shellPad * 2f, barH), barPct / 100.0, barColor);
             }
             else
             {
