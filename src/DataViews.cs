@@ -1285,24 +1285,11 @@ namespace PcActivityMonitor
                 int barW = Math.Min(Theme.S(54), rect.Width);
                 float barH = Theme.Sf(3f);
                 var track = new RectangleF(rect.Right - barW, rect.Y + Theme.Sf(29f), barW, barH);
-                using (GraphicsPath tp = KoraChrome.Chamfer(track, Theme.Sf(1.5f)))
-                using (var tb = new SolidBrush(Theme.Well))
-                {
-                    g.FillPath(tb, tp);
-                }
-
+                // Kora creative v9: bar metric drawn as a cell gauge, matching the hardware page
+                KoraChrome.DrawCellTrack(g, track, Theme.WithAlpha(Theme.TextMuted, Theme.IsDark ? 72 : 58)); // Kora creative v9: unlit cells readable on selected rows
                 float frac = (float)Math.Max(0.0, Math.Min(1.0, cell.BarFraction));
-                float fillW = track.Width * frac;
-                if (fillW >= 1.5f)
-                {
-                    var fillRect = new RectangleF(track.X, track.Y, fillW, track.Height);
-                    Color barColor = cell.Fill.IsEmpty ? Theme.Accent : cell.Fill;
-                    using (GraphicsPath fp = KoraChrome.Flat(fillRect))
-                    using (var fb = new SolidBrush(barColor))
-                    {
-                        g.FillPath(fb, fp);
-                    }
-                }
+                if (track.Width * frac >= 1.5f)
+                    KoraChrome.DrawCellFill(g, track, frac, cell.Fill.IsEmpty ? Theme.Accent : cell.Fill);
                 return;
             }
 
@@ -1313,6 +1300,23 @@ namespace PcActivityMonitor
         private void DrawEmptyState(Graphics g, Rectangle body)
         {
             int cy = body.Y + body.Height / 2;
+            // Kora creative v9: empty table shows the same viewfinder as the empty inspector
+            int vfS = Theme.S(48);
+            int vfY = cy - Theme.S(34) - vfS;
+            if (vfY > body.Top + Theme.S(12) && Width > vfS + Theme.S(48))
+            {
+                int vfX = (Width - vfS) / 2, vr = vfX + vfS, vb = vfY + vfS, arm = Theme.S(10);
+                int vcx = vfX + vfS / 2, vcy = vfY + vfS / 2, ch = Theme.S(5);
+                using (var vp = new Pen(Theme.TextMuted, Theme.Sf(1.5f))) // Kora creative v9: viewfinder readable on both themes
+                {
+                    g.DrawLines(vp, new[] { new Point(vfX, vfY + arm), new Point(vfX, vfY), new Point(vfX + arm, vfY) });
+                    g.DrawLines(vp, new[] { new Point(vr - arm, vfY), new Point(vr, vfY), new Point(vr, vfY + arm) });
+                    g.DrawLines(vp, new[] { new Point(vfX, vb - arm), new Point(vfX, vb), new Point(vfX + arm, vb) });
+                    g.DrawLines(vp, new[] { new Point(vr - arm, vb), new Point(vr, vb), new Point(vr, vb - arm) });
+                    g.DrawLine(vp, vcx - ch, vcy, vcx + ch, vcy);
+                    g.DrawLine(vp, vcx, vcy - ch, vcx, vcy + ch);
+                }
+            }
             TextRenderer.DrawText(g, _emptyTitle, Theme.FontSection, new Rectangle(Theme.S(24), cy - Theme.S(24), Math.Max(Theme.S(40), Width - Theme.S(48)), Theme.S(24)),
                 Theme.TextSecondary, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix | TextFormatFlags.PreserveGraphicsClipping);
             if (!string.IsNullOrEmpty(_emptySubtitle))
@@ -3558,7 +3562,7 @@ namespace PcActivityMonitor
                     int vfX = (Width - vfS) / 2;
                     int arm = Theme.S(12);
                     int r = vfX + vfS, b = vfY + vfS, cx = vfX + vfS / 2, cy = vfY + vfS / 2, ch = Theme.S(6);
-                    using (var vp = new Pen(Theme.HairlineStrong, Theme.Sf(1.5f)))
+                    using (var vp = new Pen(Theme.TextMuted, Theme.Sf(1.5f))) // Kora creative v9: viewfinder readable on both themes
                     {
                         g.DrawLines(vp, new[] { new Point(vfX, vfY + arm), new Point(vfX, vfY), new Point(vfX + arm, vfY) });
                         g.DrawLines(vp, new[] { new Point(r - arm, vfY), new Point(r, vfY), new Point(r, vfY + arm) });
