@@ -231,7 +231,7 @@ namespace PcActivityMonitor
                 Color bFill = _isUpdateAvailable ? Theme.EmeraldFill : Theme.AccentFill;
                 Color bBorder = _isUpdateAvailable ? Theme.EmeraldBorder : Theme.AccentBorder;
                 Color bInk = _isUpdateAvailable ? Theme.Emerald : Theme.Accent;
-                using (GraphicsPath bp = Theme.CreateRoundedRect(badgeRect, badgeH * 0.5f))
+                using (GraphicsPath bp = KoraChrome.Chamfer(badgeRect, Theme.Sf(4f))) // Kora creative v9: chamfered version tag
                 using (var bg = new SolidBrush(bFill))
                 using (var pen = new Pen(bBorder, 1f))
                 {
