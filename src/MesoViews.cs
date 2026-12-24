@@ -1434,10 +1434,26 @@ namespace PcActivityMonitor
                     g.DrawLine(sep, rowRect.X, rowRect.Y, rowRect.Right, rowRect.Y);
                 }
 
-                float iconS = Theme.Sf(15f);
-                Icons.Draw(g, IconKind.Display,
-                    new RectangleF(rowRect.X, rowRect.Y + (rowRect.Height - iconS) * 0.5f, iconS, iconS),
-                    disp.IsPrimary ? Theme.Accent : Theme.TextSecondary, Theme.Sf(1.45f));
+                // Kora creative v9: miniature screen drawn at the monitor real aspect ratio
+                {
+                    float boxW = Theme.Sf(18f), boxH = Theme.Sf(14f);
+                    float ar = (disp.WidthPx > 0 && disp.HeightPx > 0) ? (float)disp.WidthPx / (float)disp.HeightPx : 16f / 9f;
+                    float sw = boxW, sh = boxW / ar;
+                    if (sh > boxH) { sh = boxH; sw = boxH * ar; }
+                    float sx = rowRect.X + (boxW - sw) * 0.5f;
+                    float sy = rowRect.Y + (rowRect.Height - sh) * 0.5f - Theme.Sf(2f);
+                    Color scrInk = disp.IsPrimary ? Theme.Accent : Theme.TextSecondary;
+                    var scr = new RectangleF(sx, sy, sw, sh);
+                    using (GraphicsPath sp = KoraChrome.Chamfer(scr, Theme.Sf(2f)))
+                    using (var spen = new Pen(scrInk, Theme.Sf(1.4f)))
+                    {
+                        if (disp.IsPrimary) using (var sfb = new SolidBrush(Theme.WithAlpha(scrInk, 46))) g.FillPath(sfb, sp);
+                        g.DrawPath(spen, sp);
+                        float scx = sx + sw * 0.5f;
+                        g.DrawLine(spen, scx, sy + sh, scx, sy + sh + Theme.Sf(2.5f));
+                        g.DrawLine(spen, scx - Theme.Sf(3.5f), sy + sh + Theme.Sf(2.5f), scx + Theme.Sf(3.5f), sy + sh + Theme.Sf(2.5f));
+                    }
+                }
 
                 // Right-aligned Refresh Hz badge + bold resolution
                 string hzText = disp.RefreshHz.ToString(CultureInfo.InvariantCulture) + " Hz";
@@ -1527,7 +1543,14 @@ namespace PcActivityMonitor
             int bannerY = card.Y + headerH + Theme.S(14);
             int bannerH = Theme.S(52);
             var bannerRect = new Rectangle(card.X + padX, bannerY, card.Width - padX * 2, bannerH);
-            Theme.DrawRoundedCard(g, bannerRect, Theme.Sf(8f), Theme.Well, Theme.Hairline, false);
+            // Kora creative v9: chamfered throughput banner
+            using (GraphicsPath bnp = KoraChrome.Chamfer(new RectangleF(bannerRect.X, bannerRect.Y, bannerRect.Width - 1f, bannerRect.Height - 1f), Theme.Sf(6f)))
+            using (var bnb = new SolidBrush(Theme.Well))
+            using (var bnPen = new Pen(Theme.Hairline, 1f))
+            {
+                g.FillPath(bnb, bnp);
+                g.DrawPath(bnPen, bnp);
+            }
 
             int midX = bannerRect.X + bannerRect.Width / 2;
             using (var vSep = new Pen(Theme.Hairline, 1f))
@@ -1537,6 +1560,26 @@ namespace PcActivityMonitor
 
             double downBps = _snapshot == null ? 0.0 : _snapshot.TotalDownloadBps;
             double upBps = _snapshot == null ? 0.0 : _snapshot.TotalUploadBps;
+            // Kora creative v9: down/up share strip along the banner floor
+            {
+                double tot = downBps + upBps;
+                float stripH = Theme.Sf(2f);
+                float sx0 = bannerRect.X + Theme.Sf(8f), sxw = bannerRect.Width - Theme.Sf(16f);
+                float sy0 = bannerRect.Bottom - Theme.Sf(5f);
+                if (tot > 1.0 && sxw > 8f)
+                {
+                    float dw = (float)(sxw * downBps / tot);
+                    using (var db = new SolidBrush(Theme.Accent)) g.FillRectangle(db, sx0, sy0, dw, stripH);
+                    // Kora creative v9: upload segment in a neutral tone with a seam gap so the split reads at a glance
+                    float gap = Theme.Sf(2f);
+                    float uw = sxw - dw - gap;
+                    if (uw > 0.5f) using (var ub = new SolidBrush(Theme.WithAlpha(Theme.TextPrimary, Theme.IsDark ? 150 : 120))) g.FillRectangle(ub, sx0 + dw + gap, sy0, uw, stripH);
+                }
+                else if (sxw > 8f)
+                {
+                    using (var eb = new SolidBrush(Theme.WithAlpha(Theme.TextMuted, 60))) g.FillRectangle(eb, sx0, sy0, sxw, stripH);
+                }
+            }
 
             int halfPad = Theme.S(12);
             int leftHalfW = Math.Max(Theme.S(60), midX - bannerRect.X - halfPad * 2);
